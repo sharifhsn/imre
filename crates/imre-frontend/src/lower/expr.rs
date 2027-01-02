@@ -225,7 +225,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.ssa.put(key, missing);
             }
         }
-        let list = self.ssa.emit(Op::List, &[], at);
+        let list = if c.generators().get(1).is_none() {
+            self.ssa.emit(Op::ListBuilder, &[first], at)
+        } else {
+            self.ssa.emit(Op::List, &[], at)
+        };
         self.comp_loop(c, 0, first, list);
         for (key, old, previous) in saved {
             self.cells.remove(&key);

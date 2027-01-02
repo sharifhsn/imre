@@ -28,6 +28,24 @@ pub enum NumberPath {
     TypeError,
 }
 
+/// Capacity is advisory. It may be invalidated by mutation while
+/// iterating and never changes the number of visits or stored items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    None,
+    Length,
+    WordRange,
+}
+impl Hint {
+    pub(crate) fn for_source(source: &Layout) -> Self {
+        match source {
+            Layout::Range(Ty::WORD) => Self::WordRange,
+            Layout::List(_) | Layout::Tuple(_) | Layout::Argv => Self::Length,
+            _ => Self::None,
+        }
+    }
+}
+
 /// Storage precision and descriptor binding are independent. A Python
 /// function in a class binds self, the same value in a field does not.
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +99,7 @@ pub enum Action {
     Truth,
     Tuple,
     List,
+    ListBuilder(Hint),
     Set,
     Dict,
     Index,
@@ -582,6 +601,10 @@ impl Selector<'_> {
             Op::Truth => Action::Truth,
             Op::Tuple => Action::Tuple,
             Op::List => Action::List,
+            Op::ListBuilder => {
+                let x = self.choose(frame.fact(args[0]))?;
+                Action::ListBuilder(Hint::for_source(self.types.get(x)))
+            }
             Op::SetLiteral => Action::Set,
             Op::Dict => Action::Dict,
             Op::Index | Op::SetIndex | Op::DeleteIndex

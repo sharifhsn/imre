@@ -37,6 +37,22 @@ static inline word mul64(word a, word b) { return signed_bits((bits)a * (bits)b)
 static inline word neg64(word a) { return signed_bits(0 - (bits)a); }
 static inline word abs64(word a) { return a < 0 ? neg64(a) : a; }
 
+// The mathematical difference and the magnitude of a negative step
+// can each exceed INT64_MAX. An inclusive last index avoids wrapping
+// distance + stride - 1. range() has already rejected a zero step.
+static inline bits range_count(word start,word stop,word step) {
+    if (!step) fail("ValueError","range() arg 3 must not be zero");
+    if (step>0 ? start>=stop : start<=stop) return 0;
+    bits distance=step>0 ? (bits)stop-(bits)start : (bits)start-(bits)stop;
+    bits stride=step>0 ? (bits)step : 0-(bits)step;
+    return (distance-1)/stride+1;
+}
+static inline word range_length(word start, word stop, word step) {
+    bits n=range_count(start,stop,step);
+    if (n>INT64_MAX) fail("OverflowError","Python int too large to convert to C ssize_t");
+    return (word)n;
+}
+
 static inline word floor64(word a, word b) {
     if (!b) fail("ZeroDivisionError", "division by zero");
     if (b == -1) return neg64(a);

@@ -41,6 +41,9 @@ pub enum Op {
     Call,
     CallNamed(Keywords),
     List,
+    /// Empty builder for a single iterable. The operand may supply
+    /// a capacity estimate only. Every actual append remains explicit.
+    ListBuilder,
     Tuple,
     SetLiteral,
     Dict,
@@ -176,10 +179,9 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
             | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
             | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_) | Unary(_) | Truth
-            | Unpack(_) | Iter | Advance | Ready | Item | Project(_) | ReadCell | DeleteCell => {
-                arity == 1
-            }
+            ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
+            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)
+            | ReadCell | DeleteCell => arity == 1,
             Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex | StoreCell => {
                 arity == 2
             }

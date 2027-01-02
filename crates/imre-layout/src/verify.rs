@@ -353,6 +353,14 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
                             conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
                         }
+                        Action::ListBuilder(hint) => {
+                            if body.op(v) != Op::ListBuilder
+                                || !matches!(p.types.get(inst.ty), Layout::List(_))
+                                || *hint != crate::Hint::for_source(p.types.get(plan.ty(args[0])))
+                            {
+                                return Err(err("invalid list construction hint".into()));
+                            }
+                        }
                         Action::Binary(bin, path) => {
                             if !matches!(body.op(v),Op::Binary(b)|Op::Augment(b) if b==*bin)
                                 || p.types

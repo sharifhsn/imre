@@ -6,6 +6,15 @@ impl Emit<'_> {
             Layout::List(_) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
             Layout::Argv => "((word)im_argc)".into(),
+            Layout::Range(n) => {
+                let f = if *n == Ty::WORD {
+                    "range_length"
+                } else {
+                    "int_range_length"
+                };
+                let s = &x.code;
+                format!("{f}(({s}).start,({s}).stop,({s}).step)")
+            }
             Layout::Text => format!("text_len({})", x.code),
             _ => return Err(format!("unsupported length for {:?}", self.layout(x.ty))),
         })
@@ -93,6 +102,15 @@ impl Emit<'_> {
                 } else {
                     format!("({id}){{{}}}", values.join(","))
                 }
+            }
+            ListBuilder(hint) => {
+                let s = &src().code;
+                let suggested = match hint {
+                    Hint::None => "0".to_string(),
+                    Hint::Length => self.length(src())?,
+                    Hint::WordRange => format!("range_count({s}.start,{s}.stop,{s}.step)"),
+                };
+                format!("new_{id}(list_hint((bits)({suggested}),sizeof(*{v}->data)))")
             }
             List | Set | Dict => {
                 match self.layout(dst.ty) {
@@ -245,22 +263,33 @@ impl Emit<'_> {
                 match self.layout(x.ty) {
                     Layout::Range(n) => {
                         let local = format!("r_{v}");
-                        let ready = self.truth(&View::new(x.ty, &local))?;
                         let value =
                             self.convert(&View::new(*n, format!("{local}.start")), *elem)?;
-                        writeln!(out, " {v}=new_{id}(0); {} {local}={s};", t(x.ty)).unwrap();
-                        writeln!(out, " while ({ready}) {{ append_{id}({v},{value});").unwrap();
+                        let count = self.length(x)?;
+                        writeln!(
+                            out,
+                            " word count_{v}={count}; {v}=new_{id}(count_{v}); {} {local}={s};",
+                            t(x.ty)
+                        )
+                        .unwrap();
+                        writeln!(out," {v}->n=count_{v}; for(word i=0;i<count_{v};i++) {{ {v}->data[i]={value};").unwrap();
                         if *n == Ty::WORD {
-                            writeln!(out," if (__builtin_add_overflow({local}.start,{local}.step,&{local}.start)) break;").unwrap();
-                        } else {
-                            writeln!(out, " {local}.start=int_add({local}.start,{local}.step);")
+                            // Every consumed index fits. The unused final step
+                            // may cross either signed boundary.
+                            writeln!(out, " {local}.start=add64({local}.start,{local}.step);")
                                 .unwrap();
+                        } else {
+                            writeln!(
+                                out,
+                                " if(i+1<{v}->n) {local}.start=int_add({local}.start,{local}.step);"
+                            )
+                            .unwrap();
                         }
                         out.push_str(" }\n");
                     }
                     Layout::List(a) => {
                         let value = self.convert(&View::new(*a, format!("{s}->data[i]")), *elem)?;
-                        writeln!(out," {v}=new_{id}({s}->n); for (word i=0;i<{s}->n;i++) append_{id}({v},{value});").unwrap();
+                        writeln!(out," {v}=new_{id}({s}->n); {v}->n={s}->n; for (word i=0;i<{s}->n;i++) {v}->data[i]={value};").unwrap();
                     }
                     _ => return Err("unsupported input to list".into()),
                 }

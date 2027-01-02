@@ -18,3 +18,9 @@ static inline size_t bytes_for(word n, size_t stride) {
         fail("MemoryError","native allocation size overflow");
     return size;
 }
+// A comprehension may filter every item or mutate its input. Avoid
+// speculative, unbounded reservations even for an enormous range.
+static inline word list_hint(bits n,size_t width) {
+    bits cap=4096/width;
+    return (word)(n<cap ? n : cap);
+}

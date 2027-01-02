@@ -40,6 +40,17 @@ static inline int int_cmp(integer x, integer y) {
     // A wide operand is always strictly outside the complete word interval.
     return x.z ? mpz_sgn(x.z) : -mpz_sgn(y.z);
 }
+static inline word int_range_length(integer start, integer stop, integer step) {
+    if (!start.z && !stop.z && !step.z) return range_length(start.w,stop.w,step.w);
+    if (!int_truth(step)) fail("ValueError","range() arg 3 must not be zero");
+    int sign=int_cmp(step,small(0));
+    if (sign>0 ? int_cmp(start,stop)>=0 : int_cmp(start,stop)<=0) return 0;
+    mpz_ptr n=fresh_z();
+    mpz_sub(n,as_z(stop),as_z(start));
+    mpz_cdiv_q(n,n,as_z(step));
+    if (!mpz_fits_slong_p(n)) fail("OverflowError","Python int too large to convert to C ssize_t");
+    return mpz_get_si(n);
+}
 static inline integer int_neg(integer x) {
     if (!x.z && x.w != INT64_MIN) return small(-x.w);
     mpz_ptr out=fresh_z();

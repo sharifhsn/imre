@@ -81,8 +81,5 @@ static inline bits below64(bits bound) {
 }
 static inline word draw_range(word start,word stop,word step) {
     if (!step) fail("ValueError","zero step for randrange()");
-    if (step>0 ? start>=stop : start<=stop) fail("ValueError","empty range for randrange()");
-    bits distance=step>0 ? (bits)stop-(bits)start : (bits)start-(bits)stop;
-    bits stride=step>0 ? (bits)step : 0-(bits)step;
-    return signed_bits((bits)start + below64((distance-1)/stride+1)*(bits)step);
+    return signed_bits((bits)start + below64(range_count(start,stop,step))*(bits)step);
 }

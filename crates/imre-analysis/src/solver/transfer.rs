@@ -196,6 +196,13 @@ impl Solver<'_> {
             }
             Op::Truth => Fact::boolean(args[0].truth()),
             Op::Call | Op::CallNamed(_) => self.call(site, op, args),
+            Op::ListBuilder => {
+                self.effect(Obs::Allocate(site));
+                if args[0].kind() == Some(Kind::List) {
+                    self.observe_roots(&args[0], |s| Obs::Read(Place::Length(s)));
+                }
+                Fact::object(Kind::List, site)
+            }
             Op::Tuple | Op::List | Op::SetLiteral | Op::Dict => {
                 let kind = match op {
                     Op::Tuple => Kind::Tuple(args.len() as u32),

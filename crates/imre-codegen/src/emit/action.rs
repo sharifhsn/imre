@@ -437,8 +437,8 @@ impl Emit<'_> {
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
             Truth => self.truth(&args[0])?,
-            Tuple | List | Set | Dict | Index | SetIndex | Unpack(_) | Project(_) | Iterator
-            | Advance | Ready | Item => {
+            Tuple | List | ListBuilder(_) | Set | Dict | Index | SetIndex | Unpack(_)
+            | Project(_) | Iterator | Advance | Ready | Item => {
                 return self.collection(&inst.action, args, result, out);
             }
         };

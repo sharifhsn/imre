@@ -22,6 +22,34 @@ def lines(*rows):
 
 
 SAME = {
+    "range-materialize": """
+        a=-9223372036854775808
+        b=9223372036854775807
+        for start,stop,step in [(a,b,b),(b,a,a),(5,5,3),(b,b-13,-3),(a,a+10,4),(b,a,1),(a,b,-1)]:
+            span=range(start,stop,step)
+            result=list(span)
+            print(len(span),len(result))
+            for i in result:print(i)
+            for i in span:print(i)
+    """,
+    "builder-mutation": """
+        source=[1,2,3]
+        def extend_one(n):
+            if n<5:
+                source.append(n+10)
+            return n
+        items=[extend_one(k) for k in source if k!=2]
+        items.append(22)
+        source.clear()
+        print(len(source),len(items))
+        for x in items:print(x)
+        matrix=[x+y for x in range(3) for y in range(x+1)]
+        print(len(matrix),matrix[5])
+    """,
+    "builder-at-minimum": """
+        for i in range(1):
+            print(len([j for j in range(-9223372036854775808,-9223372036854775803)]))
+    """,
     "dynamic-exponent": """
         for e in [-5, -1, 0, 2, 7]:
             print(pow(-2,e),(-2)**e)
@@ -742,6 +770,19 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "range-high-start": (
+        """
+        n=2**112
+        s=range(n+1,n+10,3)
+        print(len(s))
+        for x in list(s):print(x)
+        d=range(n+10,n+1,-4)
+        print(len(d))
+        for x in list(d):print(x)
+    """,
+        [],
+        b"3\n1\n4\n7\n3\n10\n6\n2\n",
+    ),
     "feedback-boundary": (
         """
         def move(start):
@@ -818,6 +859,24 @@ CASES = {
     ),
 }
 ERRORS = {
+    "range-len-overflow": (
+        """
+        print(len(range(-9223372036854775808,9223372036854775807)))
+    """,
+        "OverflowError",
+    ),
+    "range-list-overflow": (
+        """
+        print(len(list(range(-9223372036854775808,9223372036854775807))))
+    """,
+        "OverflowError",
+    ),
+    "range-comprehension-first": (
+        """
+        print(len([1//(i-i) for i in range(-9223372036854775808,9223372036854775807)]))
+    """,
+        "ZeroDivisionError",
+    ),
     "invalid-floating-operator": (
         """
         print(1.0 & 7)

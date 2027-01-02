@@ -1545,3 +1545,14 @@ and [#124299](https://github.com/python/cpython/pull/124299) illustrate
 the transition to argument-specific math errors. Preserve the special
 case for logarithms of large integers. Use the same evaluation order
 and Lanczos coefficients as CPython 3.14.5 for lgamma.
+
+### Text operations at the native boundary
+
+[CPython #107374](https://github.com/python/cpython/pull/107374)
+weighs whitespace tests, line splitting and the cost of materializing
+intermediate strings. [#156659](https://github.com/python/cpython/pull/156659)
+shows why the Unicode default cannot replace an explicit character set.
+Keep line boundaries, Python whitespace and explicit delimiters distinct.
+Use the same typed traversal as sequence construction for joins, with a
+direct two-pass path over homogeneous native storage. A producer that
+raises after yielding an incompatible item must still run.

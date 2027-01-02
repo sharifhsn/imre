@@ -143,7 +143,11 @@ impl<'a> Replay<'a> {
                                         .calls
                                         .get(&v)
                                         .is_some_and(|calls| calls.iter().any(|c| c.target == k)),
-                                    Kind::Member(Member::Affix(_)) | Kind::Native(_) => true,
+                                    Kind::Member(Member::Span(m)) => matches!(
+                                        m.op,
+                                        crate::SpanOp::StartsWith | crate::SpanOp::EndsWith
+                                    ),
+                                    Kind::Native(_) => true,
                                     _ => false,
                                 })
                                 && !self.a.barriers.contains(&Site::new(f, v))

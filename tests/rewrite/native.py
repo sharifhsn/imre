@@ -87,6 +87,58 @@ def widened_calls():
 
 
 SAME = {
+    "span-normalize": """
+        def normalize(s):
+            return "\\n".join([i.strip() for i in s.splitlines()]).strip()
+        for s in ["", "\\n\\n","\\u00a0hëllo\\r\\n 😄\\u2028å\\t\\r\\u0085f\\x1c \\r","\\0"]:
+            print(repr(normalize(s)),s.splitlines(True), s.splitlines(keepends=False))
+    """,
+    "span-split": """
+        for s in ["","  ","a ","a b  c d ","\\u00a0a\\t b\\x1c\\u0085c", "ñ🐏🐏d🐏"]:
+            print(s.split(),s.split(None,0),s.split(maxsplit=2))
+            print(s.split("🐏"),s.split(sep="🐏",maxsplit=1),s.split(" ",-1))
+            print(s.lstrip("añ "),s.rstrip("🐏"),s.strip(),s.isspace(),s.isascii())
+            print(s.removesuffix("🐏"),s.removeprefix("ñ"))
+        try:
+            print("".split(""))
+        except ValueError as e:
+            print(str(e))
+        for b in [b"",b"\\x85\\x1c",b"\\x00a\\xff\\rb\\n\\r\\n\\x0b",b"\\t\\n \\x85 \\v\\n"]:
+            print(b.split(),b.strip(),b.rstrip(b"\\x00"),b.isspace(),b.isascii())
+            print(b.splitlines(True),b.splitlines(),b"#".join(b.split(b"\\0")))
+    """,
+    "span-join": """
+        def parts():
+            print("enter")
+            yield "x"
+            yield "y"
+            print("exit")
+        def bad(ex):
+            print("enter bad")
+            yield "x"
+            yield 3
+            print("finished bad")
+            if ex: raise ValueError("producer")
+        print(":".join(parts())," ".join(("a","b")))
+        for which in [True,False]:
+            try:
+                print(".".join(bad(which)))
+            except (ValueError,TypeError) as e:
+                print(type(e).__name__,str(e))
+    """,
+    "span-callables": """
+        def visit(f, text):
+            return f(text)
+        for fn in ["hello".strip, "hello".lstrip, "hello".rstrip]:
+            print(visit(fn,"ho"))
+        print(b"1234".removeprefix(b"1").removesuffix(b"34"))
+        for chars in [None,"","\\x00🐏"]:
+            print("\\x00🐏!🐏".strip(chars))
+        for sep in [None," ","🐾"]:
+            print("  🐾 🐾".split(sep=sep))
+        print(" ".join([])," ".join(["a","b"]), "--".join("åÈ"))
+        print(" ".join(("a","b")),b"&".join((b"hi",b"\\xff")))
+    """,
     "compact-aliases": """
         def fill(values,x):
             alias=values

@@ -20,6 +20,8 @@ mod domain;
 pub use calls::*;
 
 pub use domain::*;
+mod span;
+pub use span::*;
 mod real;
 pub use real::Real;
 mod interval;

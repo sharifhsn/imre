@@ -1,5 +1,5 @@
 use super::{Obs, Solver};
-use crate::{Affix, Fact, Interval, Kind, Place, Projection, Section, Site};
+use crate::{Fact, Interval, Kind, Place, Projection, Section, Site, SpanMethod};
 use imre_ir::Op;
 use std::num::NonZeroI128;
 use ty_python_algorithms::sequence::indices;
@@ -16,7 +16,7 @@ impl Solver<'_> {
     /// the first match, since later tuple entries may be invalid.
     pub(super) fn literal_affix(
         &mut self,
-        direction: Affix,
+        direction: SpanMethod,
         receiver: &Fact,
         args: &[Fact],
     ) -> Option<bool> {
@@ -38,7 +38,7 @@ impl Solver<'_> {
             }
             let needle = value.contents(program)?;
             Some(window.is_some_and(|s| {
-                if direction.suffix {
+                if direction.op == crate::SpanOp::EndsWith {
                     s.ends_with(needle)
                 } else {
                     s.starts_with(needle)

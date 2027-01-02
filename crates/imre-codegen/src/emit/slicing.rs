@@ -1,5 +1,5 @@
 use super::*;
-use imre_analysis::Affix;
+use imre_analysis::SpanMethod;
 
 impl Emit<'_> {
     /// Bounds accept None and saturate to the native sequence domain.
@@ -22,7 +22,7 @@ impl Emit<'_> {
 
     pub(super) fn affix(
         &self,
-        direction: Affix,
+        direction: SpanMethod,
         receiver: &View,
         needle: &View,
         bounds: &[View],
@@ -48,17 +48,17 @@ impl Emit<'_> {
 
     fn needle(
         &self,
-        direction: Affix,
+        direction: SpanMethod,
         window: &str,
         needle: &View,
         in_tuple: bool,
     ) -> ResultC<String> {
         self.each(needle, |value| {
-            let suffix = direction.suffix;
+            let suffix = direction.op == imre_analysis::SpanOp::EndsWith;
             let method = if suffix { "endswith" } else { "startswith" };
             let s = &value.code;
             let kind = match self.layout(value.ty) {
-                _ if value.ty == Ty::affix_receiver(direction) => {
+                _ if value.ty == Ty::span_receiver(direction) => {
                     return Ok(format!("has_affix({window},{s},{suffix})"));
                 }
                 Layout::Tuple(items) if !in_tuple => {

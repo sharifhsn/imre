@@ -20,6 +20,7 @@ pub(super) struct Modules {
     quote_bytes: bool,
     pack: bool,
     slices: bool,
+    spans: bool,
     strided_text: bool,
     list_mutation: bool,
 }
@@ -84,6 +85,7 @@ impl Modules {
                     Action::Native(Builtin::Seed | Builtin::Random | Builtin::RandRange)
                 )
             });
+        let mut spans = false;
         let mut strings = false;
         let mut writer = false;
         let mut repr = false;
@@ -183,7 +185,18 @@ impl Modules {
                                 imre_analysis::Section::Span { contiguous: false }
                             );
                         }
-                        Action::Member(Member::Affix(_)) => slices = true,
+                        Action::Member(Member::Span(method)) => {
+                            use imre_analysis::SpanOp::*;
+                            match method.op {
+                                StartsWith | EndsWith => slices = true,
+                                Join => {
+                                    spans = true;
+                                    writer = true;
+                                    strings = true;
+                                }
+                                _ => spans = true,
+                            }
+                        }
                         Action::Require(Contract::Text(Presentation::Ascii))
                         | Action::Format(Presentation::Ascii | Presentation::Repr)
                         | Action::Native(Builtin::Repr | Builtin::Ascii) => {
@@ -233,6 +246,7 @@ impl Modules {
             list_mutation,
             repr,
             quote_bytes,
+            spans,
             pack,
             syntax,
             complex:p.uses(Ty::COMPLEX)||p.types.rows().any(|(_,layout)|matches!(layout,Layout::Variant(arms) if arms.iter().any(|&(_,t)|t==Ty::COMPLEX))),
@@ -289,8 +303,13 @@ impl Modules {
         if self.lgamma {
             out.push_str(include_str!("../../runtime/lgamma.h"));
         }
-        if self.parse_float {
+        if self.parse_float || self.spans {
             out.push_str(include_str!("../../runtime/decimal.h"));
+        }
+        if self.spans {
+            out.push_str(include_str!("../../runtime/span.h"));
+        }
+        if self.parse_float {
             out.push_str(include_str!("../../runtime/parse_float.h"));
         }
         if self.slices {

@@ -709,13 +709,9 @@ impl Solver<'_> {
                     value.join(&inherited, false, self.out.policy.wrap());
                     value
                 }
-                Kind::Str | Kind::Bytes if matches!(label, "startswith" | "endswith") => {
-                    let direction = crate::Affix {
-                        binary: k == Kind::Bytes,
-                        suffix: label == "endswith",
-                    };
+                kind if let Some(method) = crate::SpanMethod::named(kind, label) => {
                     self.write(Place::Receiver(site), object);
-                    Fact::object(Kind::Member(Member::Affix(direction)), site)
+                    Fact::object(Kind::Member(Member::Span(method)), site)
                 }
                 Kind::Iterator if let Some(op) = crate::CursorOp::named(label) => {
                     if !matches!(op, crate::CursorOp::Iter | crate::CursorOp::Next)

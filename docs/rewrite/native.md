@@ -1106,3 +1106,32 @@ side-effect-free body can reserve the complete range up front. Filtering,
 early failure and callbacks retain the bounded hint. Later assignments
 to the finished list are permitted. See the `compact-*` differential
 cases and the [full size measurements](../../benchmarks/rewrite/magnitude/full-dev.json).
+
+### Text, bytes and Black's equivalence visitor
+
+A bound span method stores the same pointer and byte count as its receiver.
+The method table specifies argument slots and result shapes. The solver,
+verifier and emitter use the same binder. Splitting and trimming return
+subspans at code point boundaries for text and byte boundaries for bytes.
+Whitespace splitting distinguishes a missing separator from an explicit
+one. `splitlines` has its own line break rules, including CRLF. A join
+can size a flat homogeneous list once, including fixed-length storage.
+The streaming path defers a bad-element error until the input is exhausted
+so an exception in the producer still wins. Custom separator protocols,
+general buffers and arbitrary `__index__` conversions remain open.
+
+The following command uses the site and corpus arguments above. It reads
+five unchanged function definitions from the installed Black package.
+The CPython side imports the complete package. The Imre side invokes the
+compiled visitor on parsed sources. The harness compares every output
+line, including field order, escaping, normalization and the treatment
+of nested deletion targets.
+
+```sh
+"$py" -IBS tests/rewrite/black_visitor.py --compiler "$imre" --ubsan \
+  --black "$black_site" "${args[@]}"
+```
+
+This checks the serialization step of `assert_equivalent`. Importing the
+application, retrying multiple grammar versions, formatting, comparing
+source and destination, and checking idempotence are separate milestones.

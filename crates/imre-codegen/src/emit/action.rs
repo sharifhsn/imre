@@ -736,6 +736,13 @@ impl Emit<'_> {
             Member(imre_analysis::Member::Cursor(op)) => {
                 self.resume_method(*op, args, result, out)?
             }
+            Member(imre_analysis::Member::Span(method)) => {
+                let keys = match self.code().op(v) {
+                    Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
+                    _ => &[],
+                };
+                self.span_call(*method, args, keys, result, out)?
+            }
             Member(imre_analysis::Member::Sort) => {
                 let keys = match self.code().op(v) {
                     Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),

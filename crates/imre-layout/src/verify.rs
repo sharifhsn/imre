@@ -443,12 +443,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Receiver
                             if matches!(
                                 p.types.get(inst.ty),
-                                Layout::Target(Kind::Member(imre_analysis::Member::Affix(_)), _)
+                                Layout::Target(Kind::Member(imre_analysis::Member::Span(_)), _)
                             ) =>
                         {
                             if !matches!(body.op(v), Op::Get(_))
                                 || args.len() != 1
-                                || !matches!(p.types.get(inst.ty), Layout::Target(Kind::Member(imre_analysis::Member::Affix(method)),payload) if *payload == Ty::affix_receiver(*method) && *payload == input_type())
+                                || !matches!(p.types.get(inst.ty), Layout::Target(Kind::Member(imre_analysis::Member::Span(method)),payload) if *payload == Ty::span_receiver(*method) && *payload == input_type())
                             {
                                 return Err(err("bad bound sequence receiver".into()));
                             }
@@ -498,17 +498,29 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 ));
                             }
                         }
-                        Action::Member(method @ imre_analysis::Member::Affix(direction)) => {
-                            if !(2..=4).contains(&args.len())
-                                || !matches!(body.op(v), Op::Call | Op::CallNamed(_))
-                                || inst.ty != Ty::BOOL
-                                || p.types.get(input_type())
-                                    != &Layout::Target(
-                                        Kind::Member(*method),
-                                        Ty::affix_receiver(*direction),
-                                    )
+                        Action::Member(method @ imre_analysis::Member::Span(bound)) => {
+                            let keys = match body.op(v) {
+                                Op::Call => &[][..],
+                                Op::CallNamed(k) => p.program.keywords[k.index()].as_slice(),
+                                _ => {
+                                    return Err(
+                                        err("bound sequence operation without call".into()),
+                                    );
+                                }
+                            };
+                            let receiver = Ty::span_receiver(*bound);
+                            bound.bind(p.program, &args[1..], keys).map_err(err)?;
+                            if p.types.get(input_type())
+                                != &Layout::Target(Kind::Member(*method), receiver)
+                                || p.types.get(inst.ty).exact_kind() != Some(bound.result())
                             {
-                                return Err(err("invalid affix predicate ABI".into()));
+                                return Err(err("invalid bound sequence call ABI".into()));
+                            }
+                            if let Layout::List(item, extent) = p.types.get(inst.ty) {
+                                if *extent != crate::Extent::Resizable {
+                                    return Err(err("split needs growable storage".into()));
+                                }
+                                conversion(p, receiver, *item).map_err(err)?;
                             }
                         }
                         Action::ImportAll(module) => {

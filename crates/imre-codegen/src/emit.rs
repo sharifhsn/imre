@@ -25,6 +25,7 @@ mod reuse;
 mod schema;
 mod sequence;
 mod slicing;
+mod span;
 mod text;
 mod unwind;
 

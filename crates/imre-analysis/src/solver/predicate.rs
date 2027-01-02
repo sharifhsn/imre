@@ -95,10 +95,17 @@ impl Guard {
             let mut result = crate::Choices::Empty;
             for &kind in kinds {
                 let refined = match kind {
-                    Kind::Handle(Handle::Family(base))
-                        if p.syntax_kind(base).is_some_and(|b| k.is_a(b)) =>
-                    {
-                        Kind::Handle(handle)
+                    Kind::Handle(Handle::Family(base)) if let Some(b) = p.syntax_kind(base) => {
+                        // Parser rows have one closed ancestry. A broad family
+                        // can narrow, a contained family can flow unchanged,
+                        // and a disjoint sibling cannot reach the true edge.
+                        if k.is_a(b) {
+                            Kind::Handle(handle)
+                        } else if b.is_a(k) {
+                            kind
+                        } else {
+                            continue;
+                        }
                     }
                     _ => kind,
                 };

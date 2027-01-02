@@ -22,7 +22,7 @@ impl Ty {
     pub fn span(self) -> bool {
         matches!(self, Self::TEXT | Self::BYTES)
     }
-    pub fn affix_receiver(method: imre_analysis::Affix) -> Self {
+    pub fn span_receiver(method: imre_analysis::SpanMethod) -> Self {
         if method.binary {
             Self::BYTES
         } else {
@@ -270,6 +270,14 @@ impl Types {
     /// join, an exact tag wins over any optional widening or narrowing.
     pub fn injection(&self, src: Ty, arms: &[(Kind, Ty)]) -> Option<usize> {
         if let Some(i) = arms.iter().position(|&(_, t)| t == src) {
+            return Some(i);
+        }
+        // A checked downcast may overlap a lossless upcast. Do not let
+        // that turn an otherwise total injection into a rejected edge.
+        if let Some(i) = arms
+            .iter()
+            .position(|&(_, t)| self.bridge(src, t) == Some(Conversion::Same))
+        {
             return Some(i);
         }
         let mut choices = arms

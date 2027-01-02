@@ -252,9 +252,9 @@ impl<'a> Selector<'a> {
             | Kind::Native(_)
             | Kind::Namespace(_)
             | Kind::Class(_) => self.types.insert(Layout::Target(k, Ty::ERASED)),
-            Kind::Member(imre_analysis::Member::Affix(method)) => self
+            Kind::Member(imre_analysis::Member::Span(method)) => self
                 .types
-                .insert(Layout::Target(k, Ty::affix_receiver(method))),
+                .insert(Layout::Target(k, Ty::span_receiver(method))),
             Kind::Range
             | Kind::Cell
             | Kind::Iterator

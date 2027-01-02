@@ -264,19 +264,45 @@ impl Solver<'_> {
                     }
                     value
                 }
-                Kind::Member(Member::Affix(direction)) => {
-                    if !keywords.is_empty() || !(1..=3).contains(&operands.len()) {
-                        return self.unknown(
-                            site,
-                            "string affix predicate requires one to three positional arguments",
-                        );
+                Kind::Member(Member::Span(method)) => {
+                    use crate::{SpanOp, SpanResult};
+                    if let Err(reason) = method.bind(p, &args[1..], keywords) {
+                        return self.unknown(site, reason);
                     }
-                    let receiver = self.each(target, Place::Receiver);
-                    let matched = self.literal_affix(direction, &receiver, &args[1..]);
-                    if matched.is_none() {
-                        self.effect(Obs::Raise);
+                    match method.op.result() {
+                        SpanResult::Predicate => {
+                            let matched =
+                                if matches!(method.op, SpanOp::StartsWith | SpanOp::EndsWith) {
+                                    let receiver = self.each(target, Place::Receiver);
+                                    let result = self.literal_affix(method, &receiver, &args[1..]);
+                                    if result.is_none() {
+                                        self.effect(Obs::Raise);
+                                    }
+                                    result
+                                } else {
+                                    None
+                                };
+                            Fact::boolean(matched)
+                        }
+                        SpanResult::Same => {
+                            self.effect(Obs::Raise);
+                            if method.op == SpanOp::Join {
+                                if args[1].has(Kind::Iterator) {
+                                    self.advance(&args[1]);
+                                }
+                                self.items(&args[1]);
+                                self.effect(Obs::Allocate(site));
+                            }
+                            Fact::of(method.receiver())
+                        }
+                        SpanResult::Parts => {
+                            self.init_length(site, Some(Interval::LENGTH));
+                            self.write(Place::Element(site), &Fact::of(method.receiver()));
+                            self.effect(Obs::Allocate(site));
+                            self.effect(Obs::Raise);
+                            Fact::object(Kind::List, site)
+                        }
                     }
-                    Fact::boolean(matched)
                 }
                 Kind::Member(Member::Cursor(action)) => {
                     if !keywords.is_empty() || operands.len() != action.arity() {

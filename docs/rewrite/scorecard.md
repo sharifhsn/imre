@@ -24,6 +24,16 @@ matched all 644,321 lines including recursive visits, field values and child
 order (O0 with ASan and UBSan). Sparse edits, wide literals, missing fields
 and nested traversal passed focused O3 tests in both integer policies.
 The wrap64 reference explicitly reduces materialized integer literals.
+
+The [Black visitor](native.md#text-bytes-and-blacks-equivalence-visitor)
+matched Black 26.12.0 on the same 105 files plus five fixtures. All
+1,034,741 lines matched with default integer semantics, O3 and UBSan.
+Output SHA-256 was
+`6338ff15f1d3d09b674fd1670b9c414611fc6f299abc497c2adab5fe3bac5ef9`.
+The probe caught a disjoint AST family surviving a positive class test.
+A smaller join check caught a missing length field on inline lists.
+
+
 Black and pytest reach five native providers (`_ast`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
 platform and threading imports. Class creation accounts for 178 and

@@ -317,13 +317,6 @@ impl Emit<'_> {
                 }
                 return Ok(s.clone());
             }
-            (
-                Layout::Target(_, Ty::TEXT | Ty::BYTES),
-                Member::Affix(direction),
-                [needle, bounds @ ..],
-            ) => {
-                return self.affix(direction, x, needle, bounds, dst, out);
-            }
             (Layout::List(item, _), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
             (Layout::List(item, _), Member::Append, [arg]) => {
                 writeln!(out, " append_{id}({s},{});", self.convert(arg, *item)?).unwrap();

@@ -6,7 +6,7 @@ use super::*;
 impl Emit<'_> {
     /// A fixed count is valid here only for sources which cannot invoke
     /// user code between the length query and the final element access.
-    fn fixed_count(&self, x: &View) -> ResultC<Option<String>> {
+    pub(super) fn fixed_count(&self, x: &View) -> ResultC<Option<String>> {
         match self.layout(x.ty) {
             Layout::Range(_)
             | Layout::List(..)
@@ -25,7 +25,7 @@ impl Emit<'_> {
         }
     }
 
-    fn traverse(
+    pub(super) fn traverse(
         &self,
         x: &View,
         count: Option<&str>,

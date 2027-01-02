@@ -119,18 +119,6 @@ pub enum Adapter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Affix {
-    pub binary: bool,
-    pub suffix: bool,
-}
-
-impl Affix {
-    pub fn receiver(self) -> Kind {
-        if self.binary { Kind::Bytes } else { Kind::Str }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProjectionKind {
     Keys,
     Values,
@@ -164,7 +152,7 @@ impl CursorOp {
 pub enum Member {
     Cursor(CursorOp),
     View(ProjectionKind),
-    Affix(Affix),
+    Span(crate::SpanMethod),
     Append,
     Sort,
     Pop,

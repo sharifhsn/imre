@@ -674,8 +674,14 @@ impl Selector<'_> {
                 (Op::Call | Op::CallNamed(_), k) if k.noncallable().is_some() => {
                     self.call_action(site, k)?
                 }
-                (Op::Call | Op::CallNamed(_), Kind::Member(m @ Member::Affix(_))) => {
-                    ty = Ty::BOOL;
+                (Op::Call | Op::CallNamed(_), Kind::Member(m @ Member::Span(method))) => {
+                    ty = match method.op.result() {
+                        imre_analysis::SpanResult::Predicate => Ty::BOOL,
+                        imre_analysis::SpanResult::Same => Ty::span_receiver(method),
+                        imre_analysis::SpanResult::Parts => {
+                            return Err("multiple sequence constructors at one site".into());
+                        }
+                    };
                     Action::Member(m)
                 }
                 (Op::Call | Op::CallNamed(_), Kind::Native(b)) => {

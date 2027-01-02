@@ -256,3 +256,40 @@ impl Fact {
         changed | self.kinds.join(&other.kinds) | self.sites.join(&other.sites)
     }
 }
+
+/// A list result is either a new, shallow sequence or another reference
+/// to the left object. Reflected integer multiplication always allocates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListOp {
+    Concat,
+    Extend,
+    Repeat,
+    ReflectedRepeat,
+    RepeatInPlace,
+}
+impl ListOp {
+    pub fn resolve(op: imre_ir::Op, left: Kind, right: Kind) -> Option<Self> {
+        use Kind::List;
+        use imre_ir::{
+            Binary::{Add, Mul},
+            Op::{Augment, Binary},
+        };
+        Some(match (op, left, right) {
+            (Binary(Add), List, List) => Self::Concat,
+            (Augment(Add), List, List) => Self::Extend,
+            (Binary(Mul), List, n) if n.integer() => Self::Repeat,
+            (Augment(Mul), List, n) if n.integer() => Self::RepeatInPlace,
+            (Binary(Mul) | Augment(Mul), n, List) if n.integer() => Self::ReflectedRepeat,
+            _ => return None,
+        })
+    }
+    pub fn in_place(self) -> bool {
+        matches!(self, Self::Extend | Self::RepeatInPlace)
+    }
+    pub fn both(self) -> bool {
+        matches!(self, Self::Extend | Self::Concat)
+    }
+    pub fn source(self) -> usize {
+        usize::from(self == Self::ReflectedRepeat)
+    }
+}

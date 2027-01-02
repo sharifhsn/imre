@@ -442,6 +442,10 @@ impl Emit<'_> {
                 };
                 self.native(*b, &args[1..], named, result, out)?
             }
+            Sequence(plan) => {
+                self.sequence(*plan, args, result, out)?;
+                return Ok(());
+            }
             Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,

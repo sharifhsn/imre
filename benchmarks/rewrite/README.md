@@ -538,3 +538,25 @@ lost the comparison. Other compiler jobs shared the machine during
 measurement. Raw [Python samples](range-builder/go/python/samples.json)
 and [wrap64 samples](range-builder/go/wrap64/samples.json) include all
 orders and the baseline in each trial.
+
+## First Fannkuch result in the rewrite
+
+Run the reference `integer_modes.py` invocation above with
+`--case fannkuch` and the same staged upstream Python on every backend.
+For the rewrite omit `--runtime`. Use an even 12 rounds. Both experiments
+verified `Pfannkuchen(9) = 30` against CPython, including the portable
+Codon build used for Callgrind. Raw clocks in the reference and rewrite
+batches differ substantially. Compare medians only within a row.
+
+| Experiment | CPU | Imre ms | wrap64 ms | Codon ms | Imre instructions | wrap64 instructions | Codon portable instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Reference](baseline-fann/fannkuch/summary.json) | 2 | 64.65 | 67.24 | 115.47 | 440,075,890 | 440,080,375 | 282,636,424 |
+| [First rewrite](sequence-fann/fannkuch/summary.json) | 4 | 167.45 | 112.51 | 73.93 | 1,667,153,842 | 725,508,936 | 282,635,731 |
+
+The first rewrite loses in both policies. The reference had a stack
+buffer in its reduction and a reciprocal table. The new profiles each
+record 1,451,522 calls to `GC_malloc_kind`. The code makes two headers
+and two buffers per permutation. The default representation also pays
+wide checks on element loads, arithmetic, indexes and swaps. See
+[reference](baseline-fann/fannkuch/samples.json) and
+[rewrite](sequence-fann/fannkuch/samples.json) sample orders and times.

@@ -103,6 +103,7 @@ pub enum Action {
     Tuple,
     List,
     ListBuilder(Hint),
+    Sequence(imre_analysis::ListOp),
     Set,
     Dict,
     Index,
@@ -588,6 +589,13 @@ impl Selector<'_> {
                 site,
                 frame.fact(args[0]).kind().ok_or("unbounded dynamic call")?,
             )?,
+            Op::Binary(_) | Op::Augment(_)
+                if let (Some(left), Some(right)) =
+                    (frame.fact(args[0]).kind(), frame.fact(args[1]).kind())
+                    && let Some(plan) = imre_analysis::ListOp::resolve(op, left, right) =>
+            {
+                Action::Sequence(plan)
+            }
             Op::Binary(bin) | Op::Augment(bin) => {
                 let x = self.choose(frame.fact(args[0]))?;
                 let y = self.choose(frame.fact(args[1]))?;

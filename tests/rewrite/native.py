@@ -23,6 +23,51 @@ def lines(*rows):
 
 
 SAME = {
+    "repeat-alias": """
+        class Item:
+            def __init__(self,x): self.x=x
+        a=[Item(10)]
+        b=4*a
+        c=b*2
+        b[1].x=88
+        print(a[0].x,c[6].x,b is a,c is b,b[3] is a[0])
+        b[1]=Item(-1)
+        print(a[0].x,b[1].x,c[5].x)
+        same=b
+        b*=3
+        print(b is same, len(b), b[-3].x)
+        b*=-50
+        print(len(same),same is b)
+        b.append(Item(11))
+        print(same[0].x)
+    """,
+    "concat-alias": """
+        a=[1,2,3,4,5]
+        b=a
+        a+=a
+        print(len(b),a is b,a[6],a[-1])
+        c=b+a
+        c[1]=10
+        print(c is b,c[1],a[1],c[-5])
+        d=[] + [1] + [] + ["hello"]
+        d += d
+        for x in d:print(x)
+        n=2
+        n*=[True,False]
+        print(n[-2],len(n))
+    """,
+    "repeat-layout": """
+        class Item:
+            def __init__(self,n): self.n=n
+        items=[None]*11
+        for i in range(len(items)):
+            items[i]=Item(i)
+        for item in items:print(item.n)
+        print(len([1]*False),len([]*52))
+        a=[1,2]*0
+        a+=["test"]
+        print(a[0])
+    """,
     "format-fields": """
         small=-83
         what="月 = \\x00 café"
@@ -920,6 +965,12 @@ CASES = {
     ),
 }
 ERRORS = {
+    "repeat-overflow": (
+        """
+        a=[42,43]*9223372036854775807
+    """,
+        "MemoryError",
+    ),
     "factorial-negative": (
         """
         from math import factorial
@@ -1119,9 +1170,9 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
         timeout=10,
     )
     if error:
-        assert ref.returncode and ref.stderr.splitlines()[-1].startswith(
-            error.encode() + b":"
-        )
+        # Message-less exceptions such as MemoryError have no colon.
+        assert ref.returncode == 1
+        assert ref.stderr.splitlines()[-1].partition(b":")[0] == error.encode()
     else:
         ref.check_returncode()
     for mode in ("python", "wrap64"):

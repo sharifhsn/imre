@@ -150,7 +150,14 @@ impl Solver<'_> {
                 Fact::int(args[0].interval.unary(u, policy))
             }
             Op::Unary(_) => self.unknown(site, "unresolved unary operator"),
-            Op::Binary(bin) | Op::Augment(bin) => self.binary(site, bin, &args[0], &args[1]),
+            Op::Binary(bin) | Op::Augment(bin) => {
+                if let (Some(x), Some(y)) = (args[0].kind(), args[1].kind())
+                    && let Some(plan) = crate::ListOp::resolve(op, x, y)
+                {
+                    return self.sequence(site, plan, args);
+                }
+                self.binary(site, bin, &args[0], &args[1])
+            }
             Op::Compare(c) => {
                 if matches!(c, Compare::Is | Compare::IsNot | Compare::Eq | Compare::Ne) {
                     for arg in args {
@@ -416,6 +423,35 @@ impl Solver<'_> {
             out.join(&item, false, self.out.policy.wrap());
         }
         out
+    }
+
+    fn sequence(&mut self, site: Site, plan: crate::ListOp, args: &[Fact]) -> Fact {
+        let source = &args[plan.source()];
+        self.observe_roots(source, |s| Obs::Read(Place::Length(s)));
+        let mut items = self.items(source);
+        if plan.both() {
+            self.observe_roots(&args[1], |s| Obs::Read(Place::Length(s)));
+            let extra = self.items(&args[1]);
+            items.join(&extra, false, self.out.policy.wrap());
+        }
+        if plan.in_place() {
+            let Some(sites) = source.sites.as_slice() else {
+                return self.unknown(site, "unbounded mutable list");
+            };
+            for &root in sites {
+                self.effect(Obs::Write(Place::Length(root)));
+                if plan.both() {
+                    self.write(Place::Element(root), &items);
+                } else {
+                    self.effect(Obs::Delete(Place::Element(root)));
+                }
+            }
+            source.clone()
+        } else {
+            self.effect(Obs::Allocate(site));
+            self.write(Place::Element(site), &items);
+            Fact::object(Kind::List, site)
+        }
     }
 
     pub(super) fn binary(&mut self, site: Site, op: Binary, a: &Fact, b: &Fact) -> Fact {

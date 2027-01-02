@@ -9,6 +9,7 @@ mod collections;
 mod convert;
 mod native;
 mod numeric;
+mod sequence;
 mod text;
 
 /// The backend consumes one immutable plan. Clang sees a serialization of

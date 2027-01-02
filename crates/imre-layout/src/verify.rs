@@ -371,6 +371,34 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("expected one text and one integer".into()));
                             }
                         }
+                        Action::Sequence(action) => {
+                            let valid = if let [x, y] = args
+                                && let (Some(l), Some(r)) =
+                                    (frame.fact(*x).kind(), frame.fact(*y).kind())
+                            {
+                                imre_analysis::ListOp::resolve(body.op(v), l, r) == Some(*action)
+                            } else {
+                                false
+                            };
+                            if !valid || action.in_place() && inst.ty != plan.ty(args[0]) {
+                                return Err(err("invalid sequence action or alias".into()));
+                            }
+                            let Layout::List(dest) = p.types.get(inst.ty) else {
+                                return Err(err("sequence must produce a list".into()));
+                            };
+                            for (i, &arg) in args.iter().enumerate() {
+                                if action.both() || i == action.source() {
+                                    let Layout::List(item) = p.types.get(plan.ty(arg)) else {
+                                        return Err(err("expected list payload".into()));
+                                    };
+                                    if *item != Ty::ERASED {
+                                        conversion(p, *item, *dest).map_err(err)?;
+                                    }
+                                } else if !plan.ty(arg).integer() {
+                                    return Err(err("list repetition requires integer".into()));
+                                }
+                            }
+                        }
                         Action::ListBuilder(hint) => {
                             if body.op(v) != Op::ListBuilder
                                 || !matches!(p.types.get(inst.ty), Layout::List(_))

@@ -36,24 +36,26 @@ impl Retention {
     fn index(p: &Program, a: &Analysis) -> Option<Self> {
         let mut graph = Self::default();
         for (&slot, fact) in &a.memory {
-            for &s in fact.sites.as_slice()? {
+            for &s in a.possible_origins(fact)?.iter() {
                 graph.stores.entry(s).or_default().push(slot);
             }
         }
         for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
             let f = Func::at(i);
             let body = &p.function(f).body;
-            for &s in frame.result.sites.as_slice()? {
+            for &s in a.possible_origins(&frame.result)?.iter() {
                 graph.results.entry(s).or_default().push(f);
             }
             for &v in body.params(Body::ENTRY) {
-                for &s in frame.fact(v).sites.as_slice()? {
+                for &s in a.possible_origins(frame.fact(v))?.iter() {
                     graph.params.entry(s).or_default().push(f);
                 }
             }
             if body.is_generator() {
                 for value in &frame.values {
-                    graph.exposed.extend(value.sites.as_slice()?);
+                    graph
+                        .exposed
+                        .extend(a.possible_origins(value)?.iter().copied());
                 }
             }
             for &effect in &frame.effects {

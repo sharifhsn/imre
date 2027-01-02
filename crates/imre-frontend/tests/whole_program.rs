@@ -2526,3 +2526,53 @@ fn native_base_precedence_and_storage_are_independent() {
         );
     }
 }
+
+#[test]
+fn widened_record_origins_keep_aliases_and_spare_independent_allocations() {
+    let mut text = String::from(
+        "class A: pass\nclass B: pass\ndef independent(): return len([1,2])\ndef build(): return [",
+    );
+    for _ in 0..21 {
+        text.push_str("A(),B(),");
+    }
+    text.push_str("]\nprint(len(build()),independent())");
+    let p = program(&text);
+    let a = solve(&p, Integers::Python);
+    let outer = a.frame(Func::new(2)).result.sites.only().unwrap();
+    assert!(a.slot(Place::Element(outer)).sites.as_slice().is_none());
+    let mut objects = 0;
+    let mut local = 0;
+    for (&site, e) in &a.exposure {
+        match a.value(site).kind() {
+            Some(Kind::Record(_)) => {
+                objects += 1;
+                assert!(e.stored && !e.frame_local());
+            }
+            Some(Kind::List) if site.function == Func::new(1) => {
+                local += 1;
+                assert!(e.frame_local(), "{e:?}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((objects, local), (42, 1));
+    imre_layout::lower(&p, &a).unwrap();
+}
+
+#[test]
+fn loss_of_origins_in_a_structural_container_remains_conservative() {
+    let mut text = String::from("def build(): return [");
+    for _ in 0..21 {
+        text.push_str("[1],");
+    }
+    text.push_str("]\nprint(len(build()))");
+    let p = program(&text);
+    let a = solve(&p, Integers::Python);
+    let outer = a.frame(Func::new(1)).result.sites.only().unwrap();
+    assert!(a.slot(Place::Element(outer)).sites.as_slice().is_none());
+    for (&site, e) in &a.exposure {
+        if site != outer && a.value(site).kind() == Some(Kind::List) {
+            assert!(e.unknown);
+        }
+    }
+}

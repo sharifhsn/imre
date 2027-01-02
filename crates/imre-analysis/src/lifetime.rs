@@ -29,6 +29,47 @@ impl Exposure {
 }
 
 impl Analysis {
+    /// May-alias query for the converged graph. A precision limit on
+    /// specialization alternatives must not disable all lifetime proofs.
+    /// If a nominal receiver set widened, every allocation of the same
+    /// concrete classes is a conservative superset. The constructor index
+    /// is built from local allocation effects before exposure analysis.
+    ///
+    /// Never use this as proof of a unique allocation, freshness, a
+    /// must-alias, or a callable target. An absent/incomplete index, a
+    /// method retaining another object, or an open kind stays unknown.
+    pub(crate) fn possible_origins<'a>(
+        &self,
+        fact: &'a Fact,
+    ) -> Option<std::borrow::Cow<'a, [Site]>> {
+        use std::borrow::Cow;
+        if let Some(sites) = fact.sites.as_slice() {
+            return Some(Cow::Borrowed(sites));
+        }
+        let mut roots = Vec::new();
+        for &kind in fact.kinds.as_slice()? {
+            match kind {
+                Kind::Record(c) => roots.extend(self.constructors.get(&c)?.keys().copied()),
+                Kind::None => {}
+                _ => return None,
+            }
+        }
+        if roots.is_empty() {
+            return None;
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        Some(Cow::Owned(roots))
+    }
+
+    fn may_refer_to(&self, fact: &Fact, root: Site) -> bool {
+        if let Some(sites) = fact.sites.as_slice() {
+            return sites.contains(&root);
+        }
+        self.possible_origins(fact)
+            .is_none_or(|sites| sites.contains(&root))
+    }
+
     /// Transfer a freshly allocated iterator to a consuming frame. The
     /// caller must pass the allocation itself through iter(), with no
     /// intermediate helper return, assignment, join or other user. A
@@ -77,8 +118,8 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Expo
     // The same site set flows through SSA, calls and abstract memory. Any
     // loss of alias precision on a retention path invalidates this proof.
     let mut expose = |fact: &Fact, update: &dyn Fn(Site, &mut Exposure)| {
-        if let Some(sites) = fact.sites.as_slice() {
-            for &s in sites {
+        if let Some(sites) = a.possible_origins(fact) {
+            for &s in sites.iter() {
                 update(s, result.entry(s).or_default());
             }
         } else {
@@ -184,10 +225,10 @@ fn destinations(
     let mut returned = BTreeMap::<Site, Vec<Func>>::new();
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
         let function = Func::at(i);
-        let Some(roots) = frame.result.sites.as_slice() else {
+        let Some(roots) = a.possible_origins(&frame.result) else {
             return Ok(());
         };
-        for &s in roots {
+        for &s in roots.iter() {
             returned.entry(s).or_default().push(function);
         }
         for (&value, calls) in &frame.calls {
@@ -237,7 +278,7 @@ fn destinations(
         };
         if owner.values().all(|v| {
             v == call.value
-                || !frame.fact(v).sites.contains(root)
+                || !a.may_refer_to(frame.fact(v), root)
                 || graph.available_before(call.value, v)
         }) {
             x.destination = Some(*call)

@@ -238,17 +238,56 @@ impl Emit<'_> {
                         let value = self.convert(&View::new(*a, format!("{s}->data[i]")), *elem)?;
                         writeln!(out," {v}=new_{id}({s}->n); {v}->n={s}->n; for (word i=0;i<{s}->n;i++) {v}->data[i]={value};").unwrap();
                     }
-                    Layout::Iterator { item, .. } => {
-                        let step = self.step_ty(*item)?;
-                        let value = self.convert(&View::new(*item, "step.item"), *elem)?;
-                        writeln!(out, " {v}=new_{id}(0); for (;;) {{ {} step=advance_{}({s}); if (!step.ready) break; append_{id}({v},{value}); }}",t(step),t(x.ty)).unwrap();
+                    _ => {
+                        writeln!(out, " {v}=new_{id}(0);").unwrap();
+                        self.extend(dst, x, *elem, out)?;
                     }
-                    _ => return Err("unsupported input to list".into()),
                 }
                 Ok(v.clone())
             }
             _ => Err("unsupported collection construction".into()),
         }
+    }
+
+    fn extend(&self, dst: &View, x: &View, elem: Ty, out: &mut String) -> ResultC<()> {
+        let s = &x.code;
+        let v = &dst.code;
+        let id = t(dst.ty);
+        match self.layout(x.ty) {
+            Layout::List(_) => {
+                writeln!(out, " {{ {id} extended;").unwrap();
+                self.sequence(
+                    imre_analysis::ListOp::Extend,
+                    &[dst.clone(), x.clone()],
+                    &View::new(dst.ty, "extended"),
+                    false,
+                    out,
+                )?;
+                out.push_str(" }\n");
+            }
+            Layout::Iterator { item, .. } => {
+                let step = self.step_ty(*item)?;
+                let value = self.convert(&View::new(*item, "step.item"), elem)?;
+                writeln!(out," for (;;) {{ {} step=advance_{}({s}); if (!step.ready) break; append_{id}({v},{value}); }}",t(step),t(x.ty)).unwrap();
+            }
+            Layout::Tuple(parts) => {
+                for (i, &ty) in parts.iter().enumerate() {
+                    let value = self.convert(&View::new(ty, format!("{s}.a{i}")), elem)?;
+                    writeln!(out, " append_{id}({v},{value});").unwrap();
+                }
+            }
+            Layout::Text => {
+                let value = self.convert(&View::new(Ty::TEXT, "ch"), elem)?;
+                writeln!(out," for(word i=0;i<{s}.n;) {{ text ch=text_next({s},&i); append_{id}({v},{value}); }}").unwrap();
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported source for list extension: {:?}",
+                    self.layout(x.ty)
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn member(
@@ -263,6 +302,7 @@ impl Emit<'_> {
         let s = &x.code;
         let params = &args[1..];
         match (self.layout(x.ty), m, params) {
+            (Layout::List(item), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
             (Layout::List(item), Member::Append, [arg]) => {
                 writeln!(out, " append_{id}({s},{});", self.convert(arg, *item)?).unwrap();
             }

@@ -128,6 +128,7 @@ pub struct Statistics {
     pub preliminary_transfers: usize,
     pub bounded_values: usize,
     pub bounded_elements: usize,
+    pub bounded_builders: usize,
     pub changes: usize,
     pub subscriptions: usize,
     pub widenings: usize,

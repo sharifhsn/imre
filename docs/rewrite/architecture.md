@@ -435,3 +435,20 @@ or without a default and list materialization.
 The first adapters cover positional zip and positional enumerate with an
 optional start keyword. Strict zip, custom iterator methods, generator
 resumption and observable tuple identity require further work.
+
+### Sequence length in abstract memory
+
+A site has separate cells for elements and length. The constructor
+publishes a length without marking the object resized. Resizing via any
+alias invalidates the tight bound for every subscriber. Successful length
+queries and list materializations fit the machine index domain. A range
+may still iterate more times than that domain allows. Iteration derives
+bounds from its items independently.
+
+A builder and its private cursor in the same preheader have matching
+lifetimes. When one direct append is the only element writer and sits in
+an acyclic successful turn, the input cardinality bounds the number of
+emissions. Filtering permits zero. A second resize or mutable source
+widens the result. This evidence is separate from the capacity hint.
+It informs range endpoints, enumeration indices and arithmetic through
+calls. It does not authorize unchecked stores.

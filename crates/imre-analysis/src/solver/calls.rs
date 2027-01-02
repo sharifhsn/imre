@@ -258,13 +258,17 @@ impl Solver<'_> {
                 self.effect(Obs::Delete(Place::Element(root)));
             }
             if m != Member::Copy {
-                self.effect(Obs::Write(Place::Length(root)));
+                self.resize(root);
             }
         }
         if m == Member::Pop {
             return self.each(target, Place::Element);
         }
         if m == Member::Copy {
+            let n = self.each(target, Place::Length);
+            if !n.bottom() {
+                self.init_length(site, Some(n.interval))
+            }
             let value = self.each(target, Place::Element);
             self.write(Place::Element(site), &value);
             self.effect(Obs::Allocate(site));
@@ -343,23 +347,24 @@ impl Solver<'_> {
                 }
                 Fact::object(Kind::Tuple(2), site)
             }
-            Len => {
-                if let Some(obj) = args.first() {
-                    for &s in obj.sites.as_slice().unwrap_or_default() {
-                        self.effect(Obs::Read(Place::Length(s)));
-                    }
-                    if let Some(Kind::Tuple(n)) = obj.kind() {
-                        return Fact::int(Interval::point(n.into()));
-                    }
-                }
-                Fact::int(Interval::LENGTH)
-            }
+            Len if args.len() == 1 => self
+                .cardinality(&args[0])
+                .map(Fact::int)
+                .unwrap_or_default(),
             Bool | All | Any | IsInstance => Fact::boolean(None),
             Str | Repr | Ascii => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
             }
             List | Set | Dict => {
+                if b == List {
+                    let n = if let Some(source) = args.first() {
+                        self.cardinality(source)
+                    } else {
+                        Some(Interval::point(0))
+                    };
+                    self.init_length(site, n);
+                }
                 if let Some(arg) = args.first() {
                     let item = self.items(arg);
                     self.write(Place::Element(site), &item);
@@ -391,6 +396,15 @@ impl Solver<'_> {
                     self.effect(Obs::External);
                     return item;
                 }
+                self.init_length(
+                    site,
+                    Some(super::cardinality::range_length(
+                        start,
+                        stop,
+                        step,
+                        item.interval,
+                    )),
+                );
                 self.write(Place::Element(site), &item);
                 Fact::object(Kind::Range, site)
             }

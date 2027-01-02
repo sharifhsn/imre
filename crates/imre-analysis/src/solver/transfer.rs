@@ -222,6 +222,7 @@ impl Solver<'_> {
             Op::Truth => Fact::boolean(args[0].truth()),
             Op::Call | Op::CallNamed(_) => self.call(site, op, args),
             Op::ListBuilder => {
+                self.built_length(site, &args[0]);
                 self.effect(Obs::Allocate(site));
                 if args[0].kind() == Some(Kind::List) {
                     self.observe_roots(&args[0], |s| Obs::Read(Place::Length(s)));
@@ -229,6 +230,9 @@ impl Solver<'_> {
                 Fact::object(Kind::List, site)
             }
             Op::Tuple | Op::List | Op::SetLiteral | Op::Dict => {
+                if op == Op::List {
+                    self.init_length(site, Some(crate::Interval::point(args.len() as i64)))
+                }
                 let kind = match op {
                     Op::Tuple => Kind::Tuple(args.len() as u32),
                     Op::List => Kind::List,
@@ -307,6 +311,7 @@ impl Solver<'_> {
                         }
                     } else {
                         self.effect(Obs::Delete(Place::Element(s)));
+                        self.resize(s);
                     }
                 }
                 none()
@@ -452,7 +457,7 @@ impl Solver<'_> {
                 return self.unknown(site, "unbounded mutable list");
             };
             for &root in sites {
-                self.effect(Obs::Write(Place::Length(root)));
+                self.resize(root);
                 if plan.both() {
                     self.write(Place::Element(root), &items);
                 } else {
@@ -461,6 +466,8 @@ impl Solver<'_> {
             }
             source.clone()
         } else {
+            let length = self.sequence_length(plan, args);
+            self.init_length(site, length);
             self.effect(Obs::Allocate(site));
             self.write(Place::Element(site), &items);
             Fact::object(Kind::List, site)

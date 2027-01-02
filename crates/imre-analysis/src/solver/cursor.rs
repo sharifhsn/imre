@@ -54,7 +54,13 @@ impl Solver<'_> {
                 };
                 let span = match args[0].kind() {
                     Some(Kind::Tuple(n)) => Some(i64::from(n).saturating_sub(1).max(0)),
-                    Some(Kind::List | Kind::Argv | Kind::Str) => Some(i64::MAX - 1),
+                    Some(Kind::List) => {
+                        let Some(length) = self.cardinality(&args[0]) else {
+                            return Fact::default();
+                        };
+                        Some(length.max.unwrap_or(i64::MAX).saturating_sub(1).max(0))
+                    }
+                    Some(Kind::Argv | Kind::Str) => Some(i64::MAX - 1),
                     Some(Kind::Range) => item
                         .interval
                         .min

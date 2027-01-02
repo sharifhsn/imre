@@ -654,3 +654,22 @@ columns the ordinary release. Each Imre mode reached 16,199 calls to
 GC_malloc_kind, compared with 4,004 in the portable program. Calls to
 nested APIs overlap. The initial default binary still uses wide checks
 on the integer denominator inside the matrix-vector products.
+
+## Sequence lengths in the matrix loop
+
+Run `compare.py` on CPU 4 with `--case spectral_norm --rounds 12`,
+`--base` set to the complete typed cursor run and `--apps` set to
+the same source directory. Lengths travel through two list builders,
+two list copies and the helper calls. The matrix calculation now has
+seven native integer operations and no checked integer operations.
+This measurement precedes enabling the builder proof under wrap64,
+where ordinary integer operations already use words.
+
+| Policy | First ms | Current ms | Codon ms | Wins vs first | Wins vs Codon | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](list-lengths/spectral_norm/python/summary.json) | 1351.25 | 660.54 | 480.90 | 12/12 | 0/12 | 7,786,828,503 |
+| [wrap64](list-lengths/spectral_norm/wrap64/summary.json) | 716.96 | 723.35 | 559.74 | 8/12 | 1/12 | 7,786,853,034 |
+
+The default executable fell from 21,928 to 20,904 bytes and no longer
+links GMP. Allocations remained unchanged. Both modes have substantial
+distance left to cover relative to the portable instruction count.

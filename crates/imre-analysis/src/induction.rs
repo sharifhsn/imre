@@ -12,10 +12,11 @@ use std::collections::HashMap;
 pub(super) struct Limits {
     pub values: HashMap<Site, Interval>,
     pub elements: HashMap<Site, Interval>,
+    pub builders: HashMap<Site, Site>,
 }
 impl Limits {
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.elements.is_empty()
+        self.values.is_empty() && self.elements.is_empty() && self.builders.is_empty()
     }
 }
 
@@ -93,7 +94,12 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, fr)| fr.reachable()) {
         let f = Func::at(i);
         let body = &p.function(f).body;
-        if !body.values().any(|v| body.op(v) == Op::Advance) {
+        let interested = if a.policy.wrap() {
+            Op::ListBuilder
+        } else {
+            Op::Advance
+        };
+        if !body.values().any(|v| body.op(v) == interested) {
             continue;
         }
         let graph = verify_body(body)?;
@@ -101,6 +107,12 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
             let Some(r) = CursorLoop::discover(body, &graph, a, f, header) else {
                 continue;
             };
+            if let Some((builder, push)) = builder(a, f, body, &graph, &r) {
+                result.builders.insert(builder, push);
+            }
+            if a.policy.wrap() {
+                continue;
+            }
             let Some(n) = r.steps else {
                 continue;
             };
@@ -113,6 +125,50 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
             }
         }
     }
-    crate::updates::derive(p, a, &mut result.elements)?;
+    if !a.policy.wrap() {
+        crate::updates::derive(p, a, &mut result.elements)?;
+    }
     Ok(result)
+}
+
+/// Each execution of this fresh builder creates its own cursor in the
+/// same preheader. A unique push is on the acyclic success path, so its
+/// cardinality is bounded by the traversal even in a filtered expression.
+/// Any other resizing operation invalidates the length in the solver.
+fn builder(
+    a: &Analysis,
+    f: Func,
+    body: &Body,
+    graph: &Graph,
+    r: &CursorLoop,
+) -> Option<(Site, Site)> {
+    let cursor = body.args(r.advance)[0];
+    let source = body.args(cursor);
+    let preheader = body.ops(graph.source(r.enter));
+    if !preheader.contains(&cursor) {
+        return None;
+    }
+    let &value = preheader
+        .iter()
+        .find(|&&v| body.op(v) == Op::ListBuilder && body.args(v) == source)?;
+    let root = Site::new(f, value);
+    let writers = a.element_writers.get(&root)?;
+    if writers.len() != 1 {
+        return None;
+    }
+    let &push = writers.first()?;
+    if push.function != f
+        || body.op(push.value) != Op::Call
+        || !r.order.iter().any(|&b| body.ops(b).contains(&push.value))
+    {
+        return None;
+    }
+    let target = body.args(push.value)[0];
+    if !matches!(body.op(target), Op::Get(_))
+        || body.args(target) != [value]
+        || a.frame(f).fact(target).kind() != Some(Kind::Member(crate::Member::Append))
+    {
+        return None;
+    }
+    Some((root, push))
 }

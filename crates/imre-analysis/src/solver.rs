@@ -4,6 +4,7 @@ mod dependencies;
 use dependencies::{Dependencies, Queue};
 
 mod calls;
+mod cardinality;
 mod cursor;
 mod transfer;
 
@@ -51,7 +52,7 @@ pub fn analyze_verified(p: &imre_ir::VerifiedProgram, policy: Policy) -> Result<
 fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     let mut limits = crate::induction::Limits::default();
     let mut out = propagate(p, policy, &limits)?;
-    if policy.wrap() || !out.issues.is_empty() {
+    if !out.issues.is_empty() {
         return Ok(out);
     }
     limits = crate::induction::derive(p, &out)?;
@@ -59,7 +60,7 @@ fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     // An element proof can unlock a comparison on the following pass.
     // Bound the cost of narrowing independently of the number of loops.
     for round in 0..2 {
-        let changed = crate::constraint::cuts(p, &out, &mut limits);
+        let changed = !policy.wrap() && crate::constraint::cuts(p, &out, &mut limits);
         if limits.is_empty() || (round != 0 && !changed) {
             break;
         }
@@ -73,6 +74,7 @@ fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     out.stats.preliminary_transfers = preliminary;
     out.stats.bounded_values = limits.values.len();
     out.stats.bounded_elements = limits.elements.len();
+    out.stats.bounded_builders = limits.builders.len();
     Ok(out)
 }
 

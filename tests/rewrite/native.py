@@ -23,6 +23,68 @@ def lines(*rows):
 
 
 SAME = {
+    "extend-alias": """
+        a=[1,2,3]
+        b=a
+        a.extend(b)
+        a.extend((5,7))
+        it=iter(range(4))
+        next(it)
+        a.extend(it)
+        print(next(it,44),a is b,len(a),b[5],b[6],b[-1])
+        text=list("x🤖")
+        text.extend("Ä🖋")
+        print(len(text),text[1],text[-1])
+    """,
+    "source-resize": """
+        def f(a):
+            if len(a)<7: a.append(len(a)+2)
+            return len(a)
+        a=[0,2]
+        b=[f(a) for i in a if i!=1]
+        for i,x in enumerate(b): print(i,x)
+        print(len(a),len(b))
+    """,
+    "copy-size": """
+        def alter(a):
+            a.append(8)
+            a*=-3
+            a.extend([1,2])
+        x=[0]*5
+        a=[i+len(x) for i in range(len(list(x))) if i!=3]
+        b=a.copy()
+        alter(a)
+        print(len(x), len(a), len(b))
+        for i,n in enumerate(b): print(i*n)
+    """,
+    "builder-bound": """
+        def transform(seq):
+            return [i+len(seq) for i in range(len(list(seq)))]
+        def transform2(seq):
+            return [seq[i] + 1 for i in range(len(seq)) if i%2==0]
+        items=[4]*17
+        for _ in range(4):
+            items=transform(items)
+            for i,n in enumerate(transform2(items)): print(i,n,i*n)
+    """,
+    "list-alias-resize": """
+        def f(n):
+            a=[x for x in range(6)]
+            for i in range(n):
+                b=a
+                b+=[i]
+            return a
+        print(len(f(4)))
+    """,
+    "nested-builders": """
+        def f(n):
+            for j in range(n):
+                a=[i+j for i in range(j) if i%2]
+                print(j,len(a))
+            a=[i*j for i in range(n) for j in range(i)]
+            print(len(a))
+        f(7)
+    """,
     "enumerate-start": """
         def pairs(items, start):
             for i,v in enumerate(items,start=start):

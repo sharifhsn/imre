@@ -152,3 +152,41 @@ fn ordered_exit_is_not_a_bound_on_unrelated_edges_or_overshoot() {
         assert!(!result(code).word(), "{code}");
     }
 }
+
+#[test]
+fn length_flows_through_repetition_copies_filters_and_enumeration() {
+    let (_, a) = analyze(
+        "def project(xs):\n return [i for i in range(len(list(xs))) if i%2]\ndef read(xs):\n last=0\n for j,v in enumerate(xs,start=3):last=j*(v+1)\n return last\nprint(read(project(20*[1]+[2,3])))",
+    );
+    assert_eq!(a.stats.bounded_builders, 1);
+    let root = a.frame(Func::new(1)).result.sites.only().unwrap();
+    assert_eq!(a.slot(Place::Length(root)).interval, Interval::new(0, 22));
+    assert_eq!(
+        a.frame(Func::new(2)).result.interval,
+        Interval::new(0, 24 * 22)
+    );
+}
+
+#[test]
+fn resizing_an_alias_or_a_source_invalidates_bounds() {
+    for change in ["a.append(4)", "b=a\n b.extend([4,5])", "a*=3", "grow(a)"] {
+        let src = format!(
+            "def f():\n a=[v for v in range(3)]\n {change}\n return len(a)\ndef grow(b): b.append(12)\nprint(f())"
+        );
+        let length = result(&src);
+        assert!(
+            !length.excludes(9) && !length.excludes(4),
+            "{src} {length:?}"
+        );
+    }
+    let n = result(
+        "def f():\n a=[5,6]\n b=[grow(a) for i in a if i==5]\n return len(b)\ndef grow(a):\n a.append(7)\n return 1\nprint(f())",
+    );
+    assert!(!n.excludes(3), "{n:?}");
+}
+
+#[test]
+fn post_construction_copy_cannot_alias_a_resize() {
+    let n = result("def f():\n a=[1,2,3]\n b=list(a)\n b.append(4)\n return len(a)\nprint(f())");
+    assert_eq!(n, Interval::point(3));
+}

@@ -1,0 +1,141 @@
+use crate::{Fact, Kind};
+use imre_ir::{Body, Compare, Op, Unary, Value};
+
+/// Restrict only SSA aliases of the tested subject. Loading the same
+/// mutable attribute again would require a separate memory-version proof.
+pub(super) fn refine(
+    mut operand: impl FnMut(Value) -> Fact,
+    body: &Body,
+    input: Value,
+    fact: &mut Fact,
+    mut test: Value,
+    mut truth: bool,
+) {
+    while matches!(body.op(test), Op::Truth | Op::Unary(Unary::Not)) {
+        if body.op(test) == Op::Unary(Unary::Not) {
+            truth = !truth;
+        }
+        test = body.args(test)[0];
+    }
+    let same = |mut v: Value| {
+        while let Op::ReadLocal(_) = body.op(v) {
+            if v == input {
+                return true;
+            }
+            v = body.args(v)[0];
+        }
+        v == input
+    };
+    if truth
+        && let Op::FitsIndex(limit) = body.op(test)
+        && same(body.args(test)[0])
+        && fact.kind() == Some(Kind::Int)
+    {
+        // This finite domain is valid for every visit to the edge,
+        // even when the unguarded fact widens during a later solve.
+        fact.interval = crate::Interval::new(0, i64::from(limit));
+    } else if truth && same(test) {
+        *fact = fact.without(Kind::None).without(Kind::Unbound);
+    } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {
+        let args = body.args(test);
+        if (same(args[0]) && body.op(args[1]) == Op::None)
+            || (same(args[1]) && body.op(args[0]) == Op::None)
+        {
+            if truth == (op == Compare::Is) {
+                *fact = Fact::of(Kind::None);
+            } else {
+                *fact = fact.without(Kind::None);
+            }
+        }
+    } else if fact.kind() == Some(Kind::Int)
+        && let Op::Compare(op) = body.op(test)
+    {
+        let args = body.args(test);
+        let (relation, other) = if same(args[0]) {
+            (op, args[1])
+        } else if same(args[1]) {
+            use Compare::*;
+            (
+                match op {
+                    Lt => Gt,
+                    Le => Ge,
+                    Gt => Lt,
+                    Ge => Le,
+                    c => c,
+                },
+                args[0],
+            )
+        } else {
+            return;
+        };
+        let peer = operand(other);
+        if peer.kind().is_some_and(Kind::integer)
+            && let Some(interval) = fact.interval.constrained(relation, truth, peer.interval)
+        {
+            fact.interval = interval;
+        }
+    }
+}
+
+/// Widening can forget a finite bound even when a comparison limits
+/// every visit. Re-evaluate the incoming edges using converged peers.
+/// Only publish a cut if *all* live predecessors justify a word.
+pub(super) fn cuts(
+    p: &imre_ir::Program,
+    a: &crate::Analysis,
+    limits: &mut crate::induction::Limits,
+) -> bool {
+    use imre_ir::{Func, Term};
+    let mut changed = false;
+    for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
+        let function = Func::at(i);
+        let body = &p.function(function).body;
+        let mut candidates = std::collections::BTreeMap::new();
+        for b in body.blocks().filter(|&b| frame.live(b)) {
+            for edge in body.outgoing(b).filter(|&e| frame.taken(e)) {
+                let target = body.target(edge);
+                if target == Body::ENTRY {
+                    continue;
+                }
+                for (&input, &param) in body.inputs(edge).iter().zip(body.params(target)) {
+                    let old = frame.fact(param);
+                    if old.kind() != Some(Kind::Int) || old.interval.word() {
+                        continue;
+                    }
+                    let mut fact = frame.fact(input).clone();
+                    if let Term::Branch { condition, yes, no } = body.term(b)
+                        && (edge == yes || edge == no)
+                    {
+                        refine(
+                            |v| frame.fact(v).clone(),
+                            body,
+                            input,
+                            &mut fact,
+                            condition,
+                            edge == yes,
+                        );
+                    }
+                    let interval = if fact.kind() == Some(Kind::Int) {
+                        fact.interval
+                    } else {
+                        crate::Interval::ALL
+                    };
+                    candidates
+                        .entry(param)
+                        .and_modify(|v: &mut crate::Interval| *v = v.union(interval, false, false))
+                        .or_insert(interval);
+                }
+            }
+        }
+        for (value, interval) in candidates {
+            if interval.word()
+                && let std::collections::hash_map::Entry::Vacant(e) =
+                    limits.values.entry(crate::Site { function, value })
+            {
+                e.insert(interval);
+                changed = true;
+            }
+        }
+    }
+    changed
+}

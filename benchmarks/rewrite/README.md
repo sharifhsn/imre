@@ -620,3 +620,14 @@ The previous default instruction count was 1,057,704,886 in the guard
 experiment. The wall time columns compare the first rewrite with the
 cumulative changes. The list proof is off for wrap64. Both modes still
 lose to Codon here.
+
+## Comparison bounds across loop edges
+
+Repeat `paired_native.py` on Fannkuch input 9 with `--mode python`
+and `--rounds 24`. Compare `a018c6690` with guarded comparisons.
+[Paired data](comparison-cuts/cases/python/summary.json) show median
+process times 134.09 → 125.57 ms with 18/24 wins. The same two
+executables differ by 647,111,961 → 475,955,389 guest instructions.
+Both occupy 25,960 bytes and peak at 1,280 KiB in the separate RSS run.
+This run compares default Imre revisions only. The machine was slower
+than in the preceding batch. Use paired samples within a batch.

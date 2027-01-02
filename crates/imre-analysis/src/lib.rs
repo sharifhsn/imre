@@ -6,6 +6,7 @@ mod calls;
 mod effects;
 pub use effects::{EffectIter, Effects};
 mod classes;
+mod constraint;
 pub use classes::{Hierarchy, Resolution};
 mod domain;
 pub use calls::*;

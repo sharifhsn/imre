@@ -28,7 +28,7 @@ enum Pending {
 
 struct Solver<'a> {
     p: &'a Program,
-    limits: crate::induction::Limits,
+    limits: &'a crate::induction::Limits,
     out: Analysis,
     current: Task,
     instruction: Value,
@@ -48,31 +48,37 @@ pub fn analyze_verified(p: &imre_ir::VerifiedProgram, policy: Policy) -> Result<
 }
 
 fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
-    let coarse = propagate(p, policy, Default::default())?;
-    if policy.wrap() || !coarse.issues.is_empty() {
-        return Ok(coarse);
+    let mut limits = crate::induction::Limits::default();
+    let mut out = propagate(p, policy, &limits)?;
+    if policy.wrap() || !out.issues.is_empty() {
+        return Ok(out);
     }
-    let limits = crate::induction::derive(p, &coarse)?;
-    if limits.is_empty() {
-        return Ok(coarse);
+    limits = crate::induction::derive(p, &out)?;
+    let mut preliminary = 0;
+    // An element proof can unlock a comparison on the following pass.
+    // Bound the cost of narrowing independently of the number of loops.
+    for round in 0..2 {
+        let changed = crate::constraint::cuts(p, &out, &mut limits);
+        if limits.is_empty() || (round != 0 && !changed) {
+            break;
+        }
+        preliminary += out.stats.transfers;
+        drop(out);
+        out = propagate(p, policy, &limits)?;
+        if !out.issues.is_empty() {
+            break;
+        }
     }
-    let preliminary_transfers = coarse.stats.transfers;
-    let bounded_values = limits.values.len();
-    let bounded_elements = limits.elements.len();
-    drop(coarse);
-    // Recompute dependent effects, liveness, slots and return values
-    // from bottom, with the same immutable program and policy.
-    let mut out = propagate(p, policy, limits)?;
-    out.stats.preliminary_transfers = preliminary_transfers;
-    out.stats.bounded_values = bounded_values;
-    out.stats.bounded_elements = bounded_elements;
+    out.stats.preliminary_transfers = preliminary;
+    out.stats.bounded_values = limits.values.len();
+    out.stats.bounded_elements = limits.elements.len();
     Ok(out)
 }
 
 fn propagate(
     p: &Program,
     policy: Policy,
-    limits: crate::induction::Limits,
+    limits: &crate::induction::Limits,
 ) -> Result<Analysis, String> {
     let entry = Task {
         function: Program::ENTRY,
@@ -365,7 +371,14 @@ impl<'a> Solver<'a> {
         for (&input, &param) in body.inputs(edge).iter().zip(body.params(target)) {
             let mut fact = self.operand(input);
             if let Some((condition, truth)) = test {
-                self.refine(body, input, &mut fact, condition, truth);
+                crate::constraint::refine(
+                    |v| self.operand(v),
+                    body,
+                    input,
+                    &mut fact,
+                    condition,
+                    truth,
+                );
             }
             self.publish(Key::Value(self.site(param)), &fact);
         }
@@ -373,56 +386,6 @@ impl<'a> Solver<'a> {
             function: f,
             block: target,
         });
-    }
-
-    /// Restrict only SSA aliases of the tested subject. Loading the same
-    /// mutable attribute again would require a separate memory-version proof.
-    fn refine(
-        &mut self,
-        body: &Body,
-        input: Value,
-        fact: &mut Fact,
-        mut test: Value,
-        mut truth: bool,
-    ) {
-        use imre_ir::{Compare, Unary};
-        while matches!(body.op(test), Op::Truth | Op::Unary(Unary::Not)) {
-            if body.op(test) == Op::Unary(Unary::Not) {
-                truth = !truth;
-            }
-            test = body.args(test)[0];
-        }
-        let same = |mut v: Value| {
-            while let Op::ReadLocal(_) = body.op(v) {
-                if v == input {
-                    return true;
-                }
-                v = body.args(v)[0];
-            }
-            v == input
-        };
-        if truth
-            && let Op::FitsIndex(limit) = body.op(test)
-            && same(body.args(test)[0])
-            && fact.kind() == Some(Kind::Int)
-        {
-            // This finite domain is valid for every visit to the edge,
-            // even when the unguarded fact widens during a later solve.
-            fact.interval = crate::Interval::new(0, i64::from(limit));
-        } else if truth && same(test) {
-            *fact = fact.without(Kind::None).without(Kind::Unbound);
-        } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {
-            let args = body.args(test);
-            if (same(args[0]) && body.op(args[1]) == Op::None)
-                || (same(args[1]) && body.op(args[0]) == Op::None)
-            {
-                if truth == (op == Compare::Is) {
-                    *fact = Fact::of(Kind::None);
-                } else {
-                    *fact = fact.without(Kind::None);
-                }
-            }
-        }
     }
 
     fn observe_functions(&mut self, fact: &Fact) {

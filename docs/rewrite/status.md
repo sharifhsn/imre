@@ -601,3 +601,18 @@ cover an older live result, resizing and storing aliases, a second
 caller, false capacity metadata and both sides of a runtime spill.
 83 Rust tests, scoped Clippy and 134 native cases passed including
 the package suite, CPython comparisons and UBSan.
+
+## Finite bounds for list elements and comparison edges
+
+The list solver accounts for all writers to a fresh allocation, including
+aliases in a consumer. An ordered integer comparison further constrains
+each incoming value by the other operand on that edge. A post-widening
+pass unions contributions from every live predecessor before adding a
+finite interval to the next solve. This includes the false branch and
+excludes the implicit entry. Two rounds suffice for a list bound that
+feeds a counter comparison. Unproved cases keep the general operations.
+
+After these changes the guarded reversal in Fannkuch uses word elements
+and both indices fit. The running maximum, outer unbounded counter and
+large-input paths still require checked integers. See the
+[paired measurements](../../benchmarks/rewrite/README.md#comparison-bounds-across-loop-edges).

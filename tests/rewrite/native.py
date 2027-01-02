@@ -23,6 +23,26 @@ def lines(*rows):
 
 
 SAME = {
+    "bounded-motion": """
+        def reverse(a, i,j):
+            while not j<=i:
+                a[i],a[j]=a[j],a[i]
+                i+=1
+                j-=1
+            return i,j
+        a=[i*i for i in range(39)]
+        first,last=reverse(a,1,37)
+        print(first,last,a[0],a[1],a[36],a[37],a[38])
+    """,
+    "bounded-float-edges": """
+        def check(i):
+            if i<17.5: print("less",i)
+            if 17.5<i: print("more",i)
+            while i<18.4: i+=1
+            return i
+        for j in range(16,21):
+            print(check(j))
+    """,
     "nested-updates": """
         def fresh():
             a=3*[3]
@@ -930,6 +950,35 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "counter-wide-escape": (
+        """
+        def make():
+            i = 0
+            while i<27:
+                i+=1
+                if i==13:
+                    i=2**71+43
+                    break
+            return i
+        print(make())
+        """,
+        (),
+        lines((43,)),
+    ),
+    "counter-strict-limits": (
+        """
+        def less(i):
+            if i < -9223372036854775808:
+                print("low", i)
+            if i > 9223372036854775807:
+                print("high", i)
+            print(i)
+        less(-9223372036854775809)
+        less(9223372036854775808)
+        """,
+        (),
+        lines((X,), (MIN,)),
+    ),
     "nested-update-overflow": (
         """
         def f():

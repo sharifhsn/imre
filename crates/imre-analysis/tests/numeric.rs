@@ -95,3 +95,43 @@ fn widening_is_sticky_and_preserves_independent_information() {
     assert!(!s.join(&Choices::One(0)));
     assert_eq!(s, Choices::Unknown);
 }
+
+#[test]
+fn conditional_intervals_enclose_true_and_false_edges() {
+    use Compare::*;
+    let low = Interval {
+        min: None,
+        max: Some(4),
+    };
+    let high = Interval {
+        min: Some(-3),
+        max: None,
+    };
+    let domains = [
+        Interval::ALL,
+        Interval::WORD,
+        Interval::point(1),
+        Interval::new(1, 5),
+        low,
+        high,
+    ];
+    for a in domains {
+        for b in domains {
+            for op in [Lt, Le, Gt, Ge, Eq, Ne] {
+                for x in (-8..=8).filter(|&x| !a.excludes(x)) {
+                    for y in (-8..=8).filter(|&y| !b.excludes(y)) {
+                        let taken = Interval::point(x).compare(op, Interval::point(y)).unwrap();
+                        let bound = a.constrained(op, taken, b).unwrap();
+                        assert!(!bound.excludes(x), "{a:?} {op:?} {b:?}, {taken}, {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+    for (op, n) in [(Lt, i64::MIN), (Gt, i64::MAX)] {
+        assert_eq!(
+            Interval::ALL.constrained(op, true, Interval::point(n)),
+            Some(Interval::ALL)
+        );
+    }
+}

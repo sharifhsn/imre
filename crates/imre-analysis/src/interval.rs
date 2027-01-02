@@ -143,6 +143,27 @@ impl Interval {
         }
     }
 
+    /// Intersect with an integer comparison on a taken edge. Missing
+    /// endpoints mean infinity. Strict bounds outside i64 stay open.
+    pub fn constrained(mut self, op: Compare, truth: bool, peer: Self) -> Option<Self> {
+        use Compare::*;
+        let (lo, hi) = match (op, truth) {
+            (Eq, true) | (Ne, false) => (peer.min, peer.max),
+            (Lt, true) | (Ge, false) => (None, peer.max.and_then(|x| x.checked_sub(1))),
+            (Le, true) | (Gt, false) => (None, peer.max),
+            (Gt, true) | (Le, false) => (peer.min.and_then(|x| x.checked_add(1)), None),
+            (Ge, true) | (Lt, false) => (peer.min, None),
+            _ => return Some(self),
+        };
+        if let Some(x) = lo {
+            self.min = Some(self.min.map_or(x, |y| x.max(y)))
+        }
+        if let Some(x) = hi {
+            self.max = Some(self.max.map_or(x, |y| x.min(y)))
+        }
+        (!self.min.zip(self.max).is_some_and(|(l, h)| l > h)).then_some(self)
+    }
+
     pub fn compare(self, op: Compare, b: Self) -> Option<bool> {
         use Compare::*;
         let less = |a: Self, b: Self| {

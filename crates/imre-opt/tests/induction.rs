@@ -129,3 +129,26 @@ fn no_element_proof_across_unbounded_growth_aliases_and_overflow() {
         assert!(!a.frame(Func::new(1)).result.interval.word(), "{src}");
     }
 }
+
+#[test]
+fn ordered_feedback_survives_widening_in_both_directions() {
+    for condition in ["i<j", "j>i", "not i>=j", "not j<=i"] {
+        let code = format!(
+            "def f():\n i=0\n j=77\n while {condition}:\n  i+=1\n  j-=1\n return i-j\nprint(f())"
+        );
+        let i = result(&code);
+        assert!(i.word() && !i.excludes(1), "{code} {i:?}");
+    }
+}
+
+#[test]
+fn ordered_exit_is_not_a_bound_on_unrelated_edges_or_overshoot() {
+    for code in [
+        "def f():\n i=0\n while i<9223372036854775807: i+=2\n return i\nprint(f())",
+        "def f():\n i=0\n while i<=9223372036854775807: i+=1\n return i\nprint(f())",
+        "def f():\n i=0\n while i<77:\n  if i==12:\n   i=2**76\n   break\n  i+=1\n return i\nprint(f())",
+        "def f():\n i=0\n j=0\n while i<99:\n  i+=1\n  j+=2**61\n return j\nprint(f())",
+    ] {
+        assert!(!result(code).word(), "{code}");
+    }
+}

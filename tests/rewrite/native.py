@@ -24,7 +24,69 @@ def lines(*rows):
     return "".join(" ".join(map(str, row)) + "\n" for row in rows).encode()
 
 
+def widened_calls():
+    """Build small helpers whose observed inputs outnumber the version budget."""
+    declarations = "".join(f"def f{i}(): return {i}\n" for i in range(31))
+    methods = "".join(
+        f"    @property\n    @decorate\n    def x{i}(self): return {i}\n"
+        for i in range(31)
+    )
+    assign = "".join(f"stamp(f{i})\n" for i in range(31))
+    return {
+        "inline-decorated-properties": (
+            "def decorate(f):\n    f.tag=True\n    return f\nclass A:\n"
+            + methods
+            + "print(A().x0,A().x30,A.x0.fget.tag,A.x30.fget.tag)\n"
+        ),
+        "inline-named-once": (
+            "def mark(fn,tag):\n    fn.tag=tag\n    return fn\n"
+            "count=0\ndef value():\n    global count\n    count+=1\n    return count\n"
+            + declarations
+            + "".join(f"mark(tag=value(),fn=f{i})\n" for i in range(31))
+            + "print(f0.tag,f20.tag,f30.tag,count)\n"
+        ),
+        "inline-handler": (
+            "def stamp(f):\n    f.tag=1\n    return f\n"
+            + declarations
+            + "class A:\n    def fn(self):return 5\n"
+            + "try:\n"
+            + textwrap.indent(assign, "    ")
+            + "    stamp(A().fn)\nexcept AttributeError as e:\n    print(f30.tag,e)\n"
+        ),
+        "inline-new-target": (
+            "def stamp(f):\n    f.tag=1\n    return f\n"
+            "def other(f):\n    f.tag=2\n    return f\n"
+            "class Switch:\n"
+            "    def __str__(self):\n        global stamp\n        stamp=other\n        return 'switch'\n"
+            + declarations
+            + assign
+            + "print(f0.tag,f30.tag)\nprint(Switch())\n"
+            + "print(stamp(f30).tag,f0.tag,f30.tag)\n"
+        ),
+        "inline-read-field": (
+            "def access(obj):return obj.data\n"
+            + "".join(
+                f"class A{i}:\n    def __init__(self):self.data={i}\n"
+                f"v{i}=access(A{i}())\n" for i in range(31)
+            )
+            + "print(v1,v17,v30)\n"
+        ),
+        "inline-lists": (
+            "def replace(a,v):\n    a[0]=v\n    return a\n"
+            + "".join(f"v{i}=replace([-1],{i})\n" for i in range(31))
+            + "print(v0,v16,v30)\n"
+        ),
+        "inline-alias": (
+            "def mark(f,g):\n    f.tag=17\n    g.alias=f.tag\n    return g\n"
+            + declarations
+            + "".join(f"mark(f{i},f{i})\n" for i in range(31))
+            + "print(f0.tag,f0.alias,f30.tag,f30.alias)\n"
+        ),
+    }
+
+
 SAME = {
+    **widened_calls(),
     "doc-module-builtin": """
         "module source"
         import builtins

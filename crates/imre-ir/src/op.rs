@@ -609,6 +609,8 @@ pub enum Contract {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Alternative {
     Unbound,
+    /// The lexical function, independent of a specialized implementation.
+    Function(Func),
     Record(Class),
     Builtin(Builtin),
 }

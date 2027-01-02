@@ -1355,3 +1355,36 @@ initialization. Bound methods can forward reads to the original
 function after their own descriptors have taken precedence, as in
 [method_getattro](https://github.com/python/cpython/blob/v3.14.5/Objects/classobject.c#L140).
 They cannot forward writes.
+
+## Integrating a helper at a widened boundary
+
+Codon [#794](https://github.com/exaloop/codon/pull/794) attributes a
+fusion slowdown to calls left in a generated loop. It forces those
+calls inline and separately shortens the lifetime of a temporary array.
+In Imre we can see a different failure before code generation. A helper
+that stores a field on its argument loses the target once a large number
+of independent functions reach that same parameter. Copying the entire
+helper into a different compiled version for every argument exhausts the
+version budget. Increasing the width of the abstract domain costs space
+elsewhere and still leaves a cliff.
+
+Julia [#64765](https://github.com/JuliaLang/julia/pull/64765) found a
+costing error for splatted calls with unknown arity. The discussion on
+[#58662](https://github.com/JuliaLang/julia/pull/58662) and the threshold
+cases in [#65330](https://github.com/JuliaLang/julia/pull/65330) also
+illustrate why one should separate eligibility from price. Imre requires
+a direct lexical target, a complete mapping to already evaluated values,
+an acyclic callee with a small single block and a finite actual for at
+least one widened formal. It excludes default and closure state, packs,
+generators, and operations that create further calls in the source. A
+field operation can itself resolve to a property on the next solve.
+
+The existing growth budget pays for each copied operation, a callable
+test, the original call on the other arm, continuation parameters and all
+edges, including copies to an exception handler. Tests compare the bill
+against the verified body sizes. A previously unseen writer to a global
+can make the residual arm live later. Installing call versions at the
+same time would point routes at operations that became block parameters.
+We re-solve the actual edited graph before picking versions and leave
+already routed calls alone. No condition depends on the helper's name or
+its use as a decorator.

@@ -1085,3 +1085,18 @@ passed on the rewrite targets. All 14 application binaries were identical
 to the preceding checkpoint. The [graph comparison](../../benchmarks/rewrite/README.md#observed-function-fields)
 records 930 issues, 877 distinct. The 31-getter decorator case still
 needs a way to represent a receiver wider than the finite choice budget.
+
+### Widened inputs and helper integration
+
+The 31-getter case now compiles. Small callees with a widened parameter
+can use the original argument values under a lexical function guard.
+The [Black comparison](../../benchmarks/rewrite/README.md#calls-with-a-widened-input)
+shows a reporting effect from new block boundaries. All 2,749 unresolved
+rows have matching keys. Black still fails analysis.
+
+221 Rust tests and strict Clippy passed on the rewrite targets. The seven
+new differential fixtures passed at O0 and O3 with both integer policies
+under ASan and UBSan, including named argument side effects, mutation
+through aliases, exceptions, and a newly discovered global writer during
+string conversion. The 14 application binaries matched the previous
+checkpoint byte for byte.

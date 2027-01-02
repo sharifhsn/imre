@@ -11,6 +11,7 @@ mod copies;
 mod expand;
 mod folds;
 mod guards;
+mod inline;
 mod protocols;
 mod specialize;
 pub use specialize::{Budget, specialize};
@@ -20,6 +21,7 @@ mod stream;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
+    pub integrated_calls: usize,
     pub expanded_adapters: usize,
     pub expanded_folds: usize,
     pub expanded_protocols: usize,

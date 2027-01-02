@@ -57,6 +57,60 @@ def reference(site):
     return proc.stdout.decode()
 
 
+def value_inventory(facts, summary):
+    """Compare value rows even when block splitting changes issue counts.
+
+    Normalize a cloned body by declaration ID and clone ordinal per declaration.
+    These keys are meaningful only if definition and value numbering are stable.
+    This is an inventory of observations, never a proof of equivalence.
+    """
+    versions = {}
+    copies = Counter()
+    for clone, source in re.findall(rb"^version (\d+) of (\d+)$", facts, re.MULTILINE):
+        copies[source] += 1
+        versions[clone] = (source, copies[source])
+
+    bodies = blocks = rows = guards = 0
+    missing = []
+    unknown = []
+    body = None
+    for line in facts.splitlines():
+        if line.startswith(b"fn "):
+            bodies += 1
+            _, index, rest = line.split(b" ", 2)
+            source, ordinal = versions.get(index, (index, 0))
+            body = (int(source), ordinal, rest.partition(b" -> ")[0].decode())
+        elif line.startswith(b"  BlockId("):
+            blocks += 1
+        elif line.startswith(b"    Value("):
+            rows += 1
+            value, marker, fact = line.strip().partition(b" -> Fact { kinds: ")
+            if not marker or body is None:
+                raise ValueError("unrecognized analysis row")
+            guards += b") Matches(Function(" in value
+            if fact.startswith((b"Empty,", b"Unknown,")):
+                group = missing if fact.startswith(b"Empty,") else unknown
+                v, operation = value.split(b" ", 1)
+                group.append(
+                    (*body, int(v[6:-1]), operation.partition(b" [")[0].decode())
+                )
+    expected = re.search(r"live=(\d+)/\d+ blocks=(\d+)", summary)
+    if (
+        not expected
+        or (bodies, blocks) != tuple(map(int, expected.groups()))
+        or not rows
+    ):
+        raise ValueError((bodies, blocks, rows, summary))
+    return {
+        "rows": rows,
+        "function_guards": guards,
+        "bottom": len(missing),
+        "bottom_keys": digest(json.dumps(sorted(missing)).encode()),
+        "unbounded": len(unknown),
+        "unbounded_keys": digest(json.dumps(sorted(unknown)).encode()),
+    }
+
+
 def probe(opts, compiler, dump):
     cmd = [
         opts.time,
@@ -112,6 +166,8 @@ def probe(opts, compiler, dump):
             raise ValueError("Missing analysis dump")
         info["dump"] = digest(facts)
         info["dump_bytes"] = len(facts)
+        if opts.values:
+            info["values"] = value_inventory(facts, stable)
     return {**measures, "wall_ns": wall}, stats, info, diagnostics
 
 
@@ -149,7 +205,7 @@ def inventory(opts, builds, result):
     del result["rounds"]
     messages = {}
     for label, compiler in builds.items():
-        _, stats, info, diagnostics = probe(opts, compiler, False)
+        _, stats, info, diagnostics = probe(opts, compiler, opts.values)
         result["observations"][label] = {**info, "statistics": stats}
         messages[label] = [line.decode("utf-8") for line in diagnostics]
         print(label, info["counts"], flush=True)
@@ -176,7 +232,12 @@ def main():
     )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--time", default="/usr/bin/time")
+    parser.add_argument(
+        "--values", action="store_true", help="Include normalized SSA rows in inventory"
+    )
     opts = parser.parse_args()
+    if opts.values and not opts.inventory:
+        parser.error("--values requires --inventory")
     opts.site = opts.site.resolve()
     if opts.stdlib:
         opts.stdlib = opts.stdlib.resolve()

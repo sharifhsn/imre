@@ -1,0 +1,96 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "f77395209de98b05c7892e67493466604a1cb8b573385cda8cb83d6feadeb2b0",
+    "after": "d87cdd9efef3aedcb612eb5c42f3c79eae445431915af8c429f46e863d75a5b9"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=400/12368 blocks=1890 calls=2038 slots=14169 issues=930",
+      "diagnostics": "19d486e623e9ef9c73692a906c5bc9caf1c8d08778e6a148dbb6fdf7b58ec15e",
+      "dump": "07509f61e72255df78a799d3d8db75a9ac3db2e456e5cb7d6c430cde774e2289",
+      "dump_bytes": 81569170,
+      "values": {
+        "rows": 45606,
+        "function_guards": 0,
+        "bottom": 2749,
+        "bottom_keys": "c94a74ffa39793d0e88d982af71fd6cb72da114376188dee20ece4a10985991c",
+        "unbounded": 3285,
+        "unbounded_keys": "82616d6f0fc1ce5b58bd0adad94667cf0f5a1d9608a7a890f02c0806907c92fc"
+      },
+      "statistics": "{ transfers: 3565, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 59866, subscriptions: 40074, widenings: 16, peak_queue: 271 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=392/12361 blocks=2092 calls=1933 slots=14267 issues=954",
+      "diagnostics": "a5c577fed2fa8b01c5015ebd7eac2c61bd2e7749a2eadc9472f44034655959f8",
+      "dump": "f0d6fc2d0cc2b98b27e61ae7b993a1cc55a9edde5782a398d88f047e3189e20e",
+      "dump_bytes": 82011420,
+      "values": {
+        "rows": 46091,
+        "function_guards": 105,
+        "bottom": 2749,
+        "bottom_keys": "c94a74ffa39793d0e88d982af71fd6cb72da114376188dee20ece4a10985991c",
+        "unbounded": 3282,
+        "unbounded_keys": "772351d50e4007c8b05fdc6985f6858a335e9121bb8cd275ccaf5a9fc00c3ea6"
+      },
+      "statistics": "{ transfers: 3977, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 60431, subscriptions: 40667, widenings: 16, peak_queue: 250 }"
+    }
+  },
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "mode": "diagnostic inventory",
+  "changes": {
+    "distinct_before": 877,
+    "distinct_after": 901,
+    "unchanged_distinct": 877,
+    "disappeared": {},
+    "appeared": {
+      "<site>/black/trans.py:350:21: Imre: unresolved Index in black.trans": 1,
+      "<stdlib>/_collections_abc.py:1100:1: Imre: unresolved Class(Class(400)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:149:37: Imre: unresolved global `GenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:152:1: Imre: unresolved Class(Class(375)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:210:37: Imre: unresolved global `GenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:213:1: Imre: unresolved Class(Class(377)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:232:1: Imre: unresolved Class(Class(378)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:298:37: Imre: unresolved global `GenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:301:1: Imre: unresolved Class(Class(380)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:336:1: Imre: unresolved Class(Class(381)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:352:1: Imre: unresolved Class(Class(382)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:432:37: Imre: unresolved global `GenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:461:29: Imre: unresolved global `GenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:543:37: Imre: unresolved global `_CallableGenericAlias` in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:690:1: Imre: unresolved Class(Class(390)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:775:1: Imre: unresolved Class(Class(391)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:908:1: Imre: unresolved Class(Class(396)) in _collections_abc": 1,
+      "<stdlib>/_collections_abc.py:995:1: Imre: unresolved Class(Class(397)) in _collections_abc": 1,
+      "<stdlib>/contextlib.py:17:1: Imre: unresolved Class(Class(55)) in contextlib": 1,
+      "<stdlib>/contextlib.py:41:1: Imre: unresolved Class(Class(56)) in contextlib": 1,
+      "<stdlib>/io.py:129:37: Imre: unresolved global `GenericAlias` in io": 1,
+      "<stdlib>/io.py:150:37: Imre: unresolved global `GenericAlias` in io": 1,
+      "<stdlib>/typing.py:2689:58: Imre: unresolved Function(Func(4394)).__code__": 1,
+      "<stdlib>/typing.py:2960:15: Imre: unresolved global `frozenset` in typing": 1
+    },
+    "changed_multiplicity": {}
+  }
+}

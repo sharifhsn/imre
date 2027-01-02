@@ -1653,3 +1653,33 @@ The removed diagnostics cover 15 `__doc__` lookups, four
 `close` lookups. None appeared or changed multiplicity. Some function
 keys can legitimately be absent. A resolved lookup may therefore raise
 an exception. This inventory measures analysis alone.
+
+### Calls with a widened input
+
+Run the same graph inventory with `--inventory --values` on
+`e86a3f70c` and the revision adding
+[black-integration.json](black-integration.json). This adds one dump per
+build and counts values over reachable blocks, including their parameters.
+The key for a value is the declaration ID, clone ordinal within that
+declaration, function name, SSA value number and operation. Digests are
+comparable when edits preserve these identifiers. Changes to the input
+or frontend numbering can invalidate that comparison.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions | 400 | 392 |
+| Calls | 2,038 | 1,933 |
+| Function guards | 0 | 105 |
+| Reached blocks | 1,890 | 2,092 |
+| Live value rows | 45,606 | 46,091 |
+| Unbounded kinds | 3,285 | 3,282 |
+| Values still at bottom | 2,749 | 2,749 |
+| Issues | 930 | 954 |
+| Distinct diagnostic lines | 877 | 901 |
+
+All 105 guards test the lexical definition of `abc.abstractmethod`.
+The generic helper and its seven versions fall out of the live set.
+The solver reports the first unresolved row per reachable block. Splitting
+blocks exposed 24 more messages with identical bottom keys. No diagnostic
+disappeared or changed multiplicity. The additional graph rows are a cost
+of retaining the fallback. The inventory does not measure formatter speed.

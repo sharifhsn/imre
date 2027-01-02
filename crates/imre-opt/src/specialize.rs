@@ -316,7 +316,8 @@ pub fn specialize(
         // unrelated missing bindings. It copies only the input revision,
         // never partially edited bodies. New versions can expand their own
         // calls with more precise information on the next iteration.
-        let edits = crate::expand::prepare(p, &a, &mut stats)?;
+        let previous = stats.integrated_calls;
+        let edits = crate::expand::prepare(p, &a, &mut stats, &mut budget)?;
         if edits.is_empty() && !guarded {
             guarded = true;
             crate::guards::specialize(p, &mut a, &mut budget, &mut stats)?;
@@ -324,7 +325,10 @@ pub fn specialize(
                 continue;
             }
         }
-        let changed = (edits.is_empty() || !a.issues.is_empty())
+        // A replaced call is now a continuation parameter. Do not
+        // select a version for the old call in this same revision.
+        let changed = previous == stats.integrated_calls
+            && (edits.is_empty() || !a.issues.is_empty())
             && stats.specialization_rounds < budget.rounds
             && split(p, &a, &mut budget, &mut stats, &mut cache)?;
         if !changed && edits.is_empty() {

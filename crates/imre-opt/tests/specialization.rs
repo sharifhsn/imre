@@ -417,3 +417,95 @@ fn widened_transparent_parameter_needs_neither_a_union_nor_a_new_version() {
             .contains(&imre_analysis::Observation::External)
     );
 }
+
+fn many_items(declaration: &str, protect: bool) -> imre_ir::VerifiedProgram {
+    use std::fmt::Write;
+    let mut text = String::from(declaration);
+    for i in 0..31 {
+        writeln!(text, "def item{i}(): return {i}").unwrap();
+    }
+    if protect {
+        text.push_str("try:\n");
+    }
+    for i in 0..31 {
+        writeln!(text, "{}apply(item{i})", if protect { "    " } else { "" }).unwrap();
+    }
+    if protect {
+        text.push_str("except AttributeError: pass\n");
+    }
+    program(&text)
+}
+
+fn rows(p: &Program) -> usize {
+    p.functions
+        .iter()
+        .map(|f| {
+            let b = &f.body;
+            b.values().len() + b.edges().len() + b.blocks().len()
+        })
+        .sum()
+}
+
+#[test]
+fn widened_formals_are_replaced_with_actual_arguments_at_cost() {
+    for protect in [true, false] {
+        let mut p = many_items(
+            "def apply(f):\n f.tag=True\n f.alias=f.tag\n return f\n",
+            protect,
+        );
+        let initial = rows(&p);
+        let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+        assert_eq!(s.integrated_calls, 31);
+        assert_eq!(s.versions, 0);
+        assert_eq!(s.extra_rows, rows(&p) - initial);
+        assert!(!a.frame(Func::new(1)).reachable());
+        for field in ["tag", "alias"] {
+            let key = p.names.find(field).unwrap();
+            for item in 2..33 {
+                let slot = Place::FunctionField(Func::new(item), key);
+                assert_eq!(a.slot(slot).kind(), Some(Kind::Bool));
+                assert!(a.frame(Program::ENTRY).may_write(slot));
+            }
+        }
+        verify(&p).unwrap();
+    }
+}
+
+#[test]
+fn integration_respects_growth_and_round_limits() {
+    for (rounds, limit, expected) in [(0, 1024, 0), (3, 0, 0), (3, 9, 0), (3, 20, 1)] {
+        let mut p = many_items("def apply(f):\n f.tag=True\n return f\n", true);
+        let initial = rows(&p);
+        let (a, s) = specialize(
+            &mut p,
+            Policy::default(),
+            Some(Budget {
+                extra_rows: limit,
+                versions_per_source: 1,
+                rounds,
+            }),
+        )
+        .unwrap();
+        assert!(a.frame(Func::new(1)).reachable());
+        assert_eq!(s.integrated_calls, expected);
+        assert_eq!(s.extra_rows, rows(&p) - initial);
+        assert!(s.extra_rows <= limit);
+        verify(&p).unwrap();
+    }
+}
+
+#[test]
+fn integration_excludes_environment_state_and_nonlinear_control_flow() {
+    for declaration in [
+        "def apply(f,n=5):\n f.tag=n\n return f\n",
+        "def make(n):\n def inner(f):\n  f.tag=n\n  return f\n return inner\napply=make(5)\n",
+        "def apply(f):\n if f: f.tag=True\n return f\n",
+        "def apply(f):\n yield f\n",
+    ] {
+        let mut p = many_items(declaration, false);
+        let (_, s) = specialize(&mut p, Policy::default(), None).unwrap();
+        assert_eq!(s.integrated_calls, 0, "{declaration}");
+        verify(&p).unwrap();
+    }
+}

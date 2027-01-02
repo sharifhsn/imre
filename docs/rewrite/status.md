@@ -778,3 +778,24 @@ single-file and 25 package comparisons against CPython 3.14.5 at
 O0 and O3 with UBSan and both integer policies. The 35 focused
 reflection and iterator cases also passed with address checking
 added. Leak detection was disabled for the latter run.
+
+### Conditional class namespaces
+
+[The ty binding classifier](https://github.com/sharifhsn/ruff/commit/6b8fe8362fc74481c16fa8b88852a506a3e9c558)
+is shared by module references, capture discovery and class lowering.
+The fork passed 117 core tests, 1,346 Markdown tests and changed-file
+checks. The [paired Black analysis](../../benchmarks/rewrite/README.md#conditional-namespaces-on-black)
+still fails. Conditional execution exposed 69 more function definitions
+and more unresolved block parameters.
+
+The first targeted run found six failures, including binding a choice
+of descriptors, a missing global during class construction, absent
+attributes and nested tuple presentation. After fixes, 27 targeted
+cases passed including address and undefined behavior checks. Sixteen
+comparisons of alternate inputs exercised both outcomes of eight
+programs under both policies and at O0 and O3. The Rust suites passed
+145 tests and strict Clippy.
+
+The public ty pin also passed the complete 427 single-file and 25
+package comparisons at this checkpoint. The eight additional input
+variants were covered by the targeted run above.

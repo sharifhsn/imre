@@ -95,8 +95,18 @@ impl Solver<'_> {
                     return self.unknown(site, format!("{msg} for {}", self.p.name(info.name)));
                 }
                 for (&n, value) in info.members.iter().zip(values) {
-                    self.observe_roots(value, Obs::Escape);
-                    self.write(Place::ClassMember(c, n), value);
+                    let key = Place::ClassMember(c, n);
+                    // Absence is a property of the slot. It must not be
+                    // delivered to readers as a Python value or block lookup
+                    // of a value inherited from a base.
+                    if value.has(Kind::Unbound) {
+                        self.effect(Obs::Delete(key));
+                    }
+                    let published = value.without(Kind::Unbound);
+                    if !published.bottom() {
+                        self.observe_roots(&published, Obs::Escape);
+                        self.write(key, &published);
+                    }
                 }
                 Fact::of(Kind::Class(c))
             }
@@ -108,7 +118,7 @@ impl Solver<'_> {
                 }
                 val
             }
-            Op::ReadLocal(_) => {
+            Op::ReadLocal(_) | Op::ReadName(_) => {
                 let val = args[0].without(Kind::Unbound);
                 if val.bottom() { none() } else { val }
             }
@@ -556,6 +566,24 @@ impl Solver<'_> {
                 _ => self.unknown(site, format!("unresolved {k:?}.{label}")),
             };
             out.join(&item, false, self.out.policy.wrap());
+        }
+        // A conditional class declaration can be absent on every live
+        // exit. Wait for inherited and later writes before concluding
+        // that this operation has only an exceptional result.
+        if out.bottom()
+            && self.out.value(site).bottom()
+            && tags.iter().all(|k| match k {
+                Kind::Class(c) | Kind::Record(c) => {
+                    self.out.hierarchy.order(*c).iter().any(|&base| {
+                        self.p.class(base).members.contains(&name)
+                            && self.out.deleted.contains(&Place::ClassMember(base, name))
+                    })
+                }
+                Kind::None => true,
+                _ => false,
+            })
+        {
+            self.unresolved.insert(site, super::Pending::Failure);
         }
         out
     }

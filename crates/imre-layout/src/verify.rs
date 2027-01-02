@@ -85,7 +85,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             Action::Lookup { .. } => {
                                 matches!(kind, Kind::Record(_) | Kind::Class(_))
                             }
-                            Action::MissingAttribute(_) => kind == Kind::None,
+                            Action::MissingAttribute(_) => {
+                                matches!(kind, Kind::None | Kind::Record(_) | Kind::Class(_))
+                            }
                             Action::NotCallable(name) => kind.noncallable() == Some(name),
                             _ => false,
                         };
@@ -419,10 +421,28 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("class has no resolved runtime identity".into()));
                             }
                             for (&n, &v) in info.members.iter().zip(&args[info.base_count..]) {
-                                let Some(&storage) = p.slots.get(&Place::ClassMember(*c, n)) else {
-                                    return Err(err("missing class member storage".into()));
+                                let key = Place::ClassMember(*c, n);
+                                let check = |part| {
+                                    if part == Ty::UNBOUND {
+                                        if !p.needs_flag(key) {
+                                            return Err(err(
+                                                "absent class member marked present".into()
+                                            ));
+                                        }
+                                        return Ok(());
+                                    }
+                                    let Some(&storage) = p.slots.get(&key) else {
+                                        return Err(err("missing class member storage".into()));
+                                    };
+                                    conversion(p, part, storage).map_err(err)
                                 };
-                                conversion(p, plan.ty(v), storage).map_err(err)?;
+                                if let Layout::Variant(arms) = p.types.get(plan.ty(v)) {
+                                    for &(_, part) in arms {
+                                        check(part)?;
+                                    }
+                                } else {
+                                    check(plan.ty(v))?;
+                                }
                             }
                         }
                         Action::Lookup { candidates, .. } => {
@@ -433,7 +453,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     return Err(err("protocol on non-record".into()));
                                 };
                                 if candidates.len() != 1
-                                    || candidates[0].bound.is_none()
+                                    || candidates[0].bind.is_none()
                                     || a.protocol(p.program, *c, op)
                                         != imre_analysis::Resolution::Fixed(candidates[0].slot)
                                 {
@@ -449,27 +469,35 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 let Some(&ty) = p.slots.get(&step.slot) else {
                                     return Err(err("unallocated lookup candidate".into()));
                                 };
-                                if let Some(bound) = step.bound {
-                                    let Layout::Target(Kind::Method(function, c), payload) =
-                                        p.types.get(bound)
+                                let check = |part| {
+                                    let (Some(c), Layout::Target(Kind::Function(function), env)) =
+                                        (step.bind, p.types.get(part))
                                     else {
-                                        return Err(err("invalid bound method".into()));
+                                        return conversion(p, part, inst.ty).map_err(err);
                                     };
+                                    let bound = p
+                                        .types
+                                        .method_arm(inst.ty, *function, c)
+                                        .ok_or_else(|| err("missing bound alternative".into()))?;
                                     let receiver = p.types.receiver(bound);
-                                    let env = match p.types.get(*payload) {
+                                    let actual = match p.types.get(p.types.payload(bound)) {
                                         Layout::Bound { env, .. } => *env,
                                         _ => Ty::ERASED,
                                     };
-                                    if p.types.get(ty)
-                                        != &Layout::Target(Kind::Function(*function), env)
-                                        || p.types.get(receiver) != &Layout::Record(*c)
+                                    if actual != *env || p.types.get(receiver) != &Layout::Record(c)
                                     {
                                         return Err(err("incompatible descriptor binding".into()));
                                     }
                                     conversion(p, input_type(), receiver).map_err(err)?;
+                                    conversion(p, bound, inst.ty).map_err(err)
+                                };
+                                if let Layout::Variant(arms) = p.types.get(ty) {
+                                    for &(_, part) in arms {
+                                        check(part)?;
+                                    }
+                                } else {
+                                    check(ty)?;
                                 }
-                                let source = step.bound.unwrap_or(ty);
-                                conversion(p, source, inst.ty).map_err(err)?;
                             }
                         }
                         Action::Delete(slot) => {

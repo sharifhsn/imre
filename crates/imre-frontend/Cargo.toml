@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 imre-ir = { path = "../imre-ir" }
 ruff_python_ast.workspace = true
+ruff_python_stdlib.workspace = true
 ruff_text_size.workspace = true
 ruff_db = { workspace = true, features = ["os"] }
 ty_python_core.workspace = true

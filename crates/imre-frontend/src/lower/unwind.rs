@@ -178,7 +178,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.with_cleanup(
                     here,
                     |this| this.suite(h.body()),
-                    |this| this.unbind_error(name, here),
+                    |this| this.clear_name(name, false, here),
                 );
             } else {
                 self.suite(h.body());
@@ -196,23 +196,6 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
         if let Some(join) = join {
             self.ssa.enter(join);
-        }
-    }
-
-    fn unbind_error(&mut self, name: &str, at: Span) {
-        let key = self.intern(name);
-        if self.locals.contains(&key) {
-            let empty = self.ssa.emit(Op::Unbound(key), &[], at);
-            self.ssa.put(key, empty);
-        } else {
-            // Clear even if user code rebound or deleted the name.
-            let value = self.ssa.emit(Op::None, &[], at);
-            self.bind(name, value, at);
-            if let Some(&cell) = self.cells.get(&key) {
-                self.ssa.emit(Op::DeleteCell, &[cell], at);
-            } else {
-                self.ssa.emit(Op::DeleteGlobal(key), &[], at);
-            }
         }
     }
 }

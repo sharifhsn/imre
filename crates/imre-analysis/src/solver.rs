@@ -470,7 +470,7 @@ impl<'a> Solver<'a> {
 fn describe(p: &Program, body: &Body, value: Value) -> String {
     let display = |op: Op| match op {
         Op::LoadGlobal(n) => format!("global `{}`", p.name(n)),
-        Op::ReadLocal(n) | Op::Unbound(n) => format!("local `{}`", p.name(n)),
+        Op::ReadLocal(n) | Op::ReadName(n) | Op::Unbound(n) => format!("local `{}`", p.name(n)),
         Op::Cell(n) | Op::Capture(n) => format!("cell `{}`", p.name(n)),
         Op::Import(n) | Op::ImportChild(n) => format!("module `{}`", p.name(n)),
         Op::Get(n) | Op::From(n) => format!("attribute `{}`", p.name(n)),

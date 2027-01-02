@@ -31,6 +31,9 @@ impl Emit<'_> {
                 {
                     format!("print_text({})", self.formatted(Presentation::Str, x)?)
                 }
+                _ if matches!(self.layout(x.ty), Layout::Tuple(_)) => {
+                    format!("print_text({})", self.formatted(Presentation::Str, x)?)
+                }
                 Ty::EXCEPTION => format!("print_text(({s}).detail)"),
                 _ => return Err(format!("no print support for {:?}", self.layout(x.ty))),
             })

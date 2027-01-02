@@ -358,7 +358,7 @@ pub(crate) fn alternatives(f: &Fact) -> &[Kind] {
 pub fn may_unwind(op: imre_ir::Op, first: Option<&Fact>) -> bool {
     use imre_ir::Op;
     match op {
-        Op::ReadLocal(_) => first.is_none_or(|x| x.has(Kind::Unbound)),
+        Op::ReadLocal(_) | Op::ReadName(_) => first.is_none_or(|x| x.has(Kind::Unbound)),
         Op::Truth => !first.and_then(|x| x.kinds.as_slice()).is_some_and(|kinds| {
             !kinds.is_empty()
                 && kinds.iter().all(|k| {

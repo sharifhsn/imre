@@ -1166,3 +1166,31 @@ both policies. The executable sizes were unchanged. This is strong
 evidence against a large new cost on this graph. Earlier measurements
 under a shared quota include losses to Codon, and this run alone does
 not establish superiority under every machine condition.
+
+### Conditional namespaces on Black
+
+[Four more pairs](black-namespace.json) use the same `black_graph.py`
+probe, CPU 4, Python 3.14.5 standard library, normal edit profile.
+The before compiler is `49441a8e1`. The after build uses `6b8fe8362`
+from the Ruff fork. The script exits nonzero because diagnostics and
+reachable facts change. Imre compilation and differential tests ran
+on other CPUs sharing the same quota.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Live functions | 360 | 360 |
+| Live blocks | 1,585 | 1,644 |
+| Function definitions | 12,292 | 12,361 |
+| Diagnostics | 917 | 925 |
+| Distinct reports | 857 | 841 |
+| Frontend median ms | 2,902.4 | 3,138.2 |
+| Verification median ms | 573.1 | 651.4 |
+| Analysis median ms | 2,183.3 | 2,635.6 |
+| Process median ms | 5,858.5 | 6,690.5 |
+| Peak RSS median KiB | 192,482 | 194,200 |
+
+A fresh analysis of the changed program costs more in this sample.
+The output still contains unresolved block parameters and missing
+modules. The 22 unsupported class-body statements no longer appear.
+Do not interpret fewer distinct diagnostics as verified functionality
+of the formatter.

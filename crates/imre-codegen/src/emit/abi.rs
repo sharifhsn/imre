@@ -91,6 +91,29 @@ impl Modules {
                 })
                 };
                 for i in inst.leaves() {
+                    if matches!(
+                        i.action,
+                        Action::Output
+                            | Action::Format(_)
+                            | Action::Native(
+                                Builtin::Print
+                                    | Builtin::Str
+                                    | Builtin::Repr
+                                    | Builtin::Ascii
+                                    | Builtin::Error(_)
+                            )
+                    ) {
+                        for &v in body.args(Value::at(index)) {
+                            tuple_format(
+                                &p.types,
+                                plan.ty(v),
+                                false,
+                                &mut strings,
+                                &mut repr,
+                                &mut quote_bytes,
+                            );
+                        }
+                    }
                     match i.action {
                         Action::Native(Builtin::Int) if handlers => {
                             caught_literals |= inputs(Ty::TEXT) || inputs(Ty::BYTES);
@@ -362,6 +385,34 @@ impl Modules {
             }
         }
         Ok(())
+    }
+}
+
+// A tuple always formats its children using repr, including for str
+// and print. Follow just the immutable, statically bounded parts.
+fn tuple_format(
+    types: &Types,
+    ty: Ty,
+    nested: bool,
+    strings: &mut bool,
+    repr: &mut bool,
+    bytes: &mut bool,
+) {
+    match types.get(ty) {
+        Layout::Variant(arms) => {
+            for &(_, part) in arms {
+                tuple_format(types, part, nested, strings, repr, bytes);
+            }
+        }
+        Layout::Tuple(fields) => {
+            *strings = true;
+            for &part in fields {
+                tuple_format(types, part, true, strings, repr, bytes);
+            }
+        }
+        Layout::Text if nested => *repr = true,
+        Layout::Bytes if nested => *bytes = true,
+        _ => {}
     }
 }
 

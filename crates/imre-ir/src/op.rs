@@ -38,6 +38,9 @@ pub enum Op {
     From(Symbol),
     Unbound(Symbol),
     ReadLocal(Symbol),
+    /// A required mapping entry (e.g. del x in a class body). A
+    /// missing value raises NameError even inside a function.
+    ReadName(Symbol),
     /// Resolve a private module binding against its builtin default
     /// without publishing a name to the module namespace.
     Fallback,
@@ -385,9 +388,9 @@ impl Op {
             | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception
             | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
-            | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
-            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)
-            | ReadCell | DeleteCell => arity == 1,
+            | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_) | Get(_) | From(_)
+            | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item
+            | Project(_) | ReadCell | DeleteCell => arity == 1,
             Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index
             | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
@@ -408,9 +411,11 @@ impl Op {
     pub fn symbol(self) -> Option<Symbol> {
         use Op::*;
         match self {
-            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n) | Import(n)
-            | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | From(n) | ImportChild(n) | Set(n)
-            | Delete(n) | Unsupported(n) | Cell(n) | Capture(n) => Some(n),
+            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | ReadName(n)
+            | LoadGlobal(n) | Import(n) | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | From(n)
+            | ImportChild(n) | Set(n) | Delete(n) | Unsupported(n) | Cell(n) | Capture(n) => {
+                Some(n)
+            }
             _ => Option::None,
         }
     }
@@ -473,6 +478,7 @@ pub enum Contract {
 /// The test has no Python calls or user-defined equality semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Alternative {
+    Unbound,
     Record(Class),
     Builtin(Builtin),
 }

@@ -1,8 +1,11 @@
-use crate::{Database, span, ssa::Ssa};
+use crate::{
+    Database, span,
+    ssa::{Binding, Ssa},
+};
 use imre_ir::*;
 use ruff_python_ast as ast;
 use std::collections::{HashMap, HashSet};
-use ty_python_core::{FileScopeId, SemanticIndex, scope::NodeWithScopeRef};
+use ty_python_core::{FileScopeId, RuntimeBinding, SemanticIndex, scope::NodeWithScopeRef};
 
 mod cells;
 mod expr;
@@ -42,25 +45,30 @@ struct Unit<'ast, 'db> {
     lexical: HashMap<FileScopeId, cells::Lexical>,
 }
 
-/// Straight-line class statements execute in a fresh ordered namespace.
-/// Rebinding replaces the value without moving the original name.
-#[derive(Default)]
+/// ty assigns a lookup rule to each name. Namespace values flow through
+/// ordinary SSA edges, including loop headers and exceptional exits.
+/// Keep source order separately for the static class definition.
 struct Namespace {
-    index: std::collections::HashMap<Symbol, usize>,
-    values: Vec<(Symbol, Value)>,
+    scope: FileScopeId,
+    bindings: HashMap<Symbol, (RuntimeBinding, bool)>,
+    members: Vec<Symbol>,
 }
 
 impl Namespace {
-    fn bind(&mut self, key: Symbol, value: Value) {
-        let i = *self.index.entry(key).or_insert(self.values.len());
-        if i == self.values.len() {
-            self.values.push((key, value))
-        } else {
-            self.values[i].1 = value
-        }
+    fn slot(&self, name: Symbol) -> Binding {
+        Binding::Class(self.scope, name)
     }
-    fn get(&self, key: Symbol) -> Option<Value> {
-        self.index.get(&key).map(|&i| self.values[i].1)
+
+    fn route(&self, name: Symbol) -> Option<RuntimeBinding> {
+        self.bindings.get(&name).map(|&(route, _)| route)
+    }
+
+    fn publish(&mut self, name: Symbol) -> Binding {
+        let (_, seen) = self.bindings.get_mut(&name).expect("classified name");
+        if !std::mem::replace(seen, true) {
+            self.members.push(name);
+        }
+        self.slot(name)
     }
 }
 
@@ -288,9 +296,24 @@ impl<'ast> Lower<'_, 'ast, '_> {
 
     fn bind(&mut self, name: &str, value: Value, at: Span) {
         let id = self.intern(name);
-        if let Some(namespace) = &mut self.namespace {
-            namespace.bind(id, value);
-        } else if let Some(&cell) = self.cells.get(&id) {
+        if let Some(ns) = &mut self.namespace {
+            match ns.route(id) {
+                Some(RuntimeBinding::ClassLocal) => {
+                    self.ssa.put(ns.publish(id), value);
+                    return;
+                }
+                Some(RuntimeBinding::Global) => {
+                    self.ssa.emit(Op::StoreGlobal(id), &[value], at);
+                    return;
+                }
+                Some(RuntimeBinding::Enclosing(_)) => {}
+                _ => {
+                    self.unsupported(at, "unclassified class binding");
+                    return;
+                }
+            }
+        }
+        if let Some(&cell) = self.cells.get(&id) {
             self.ssa.emit(Op::StoreCell, &[cell, value], at);
         } else if self.locals.contains(&id) {
             self.ssa.put(id, value);
@@ -301,8 +324,17 @@ impl<'ast> Lower<'_, 'ast, '_> {
 
     fn load(&mut self, name: &str, at: Span) -> Value {
         let key = self.intern(name);
-        if let Some(value) = self.namespace.as_ref().and_then(|ns| ns.get(key)) {
-            return value;
+        if let Some(ns) = &self.namespace {
+            match ns.route(key) {
+                Some(RuntimeBinding::ClassLocal) => {
+                    return self.lookup_namespace(name, key, ns.slot(key), at);
+                }
+                Some(RuntimeBinding::Global) => return self.load_global(name, key, at),
+                Some(RuntimeBinding::MissingNonlocal) => {
+                    return self.unsupported(at, "nonlocal without enclosing binding");
+                }
+                _ => {}
+            }
         }
         if let Some(&cell) = self.cells.get(&key) {
             return self.ssa.emit(Op::ReadCell, &[cell], at);
@@ -324,7 +356,67 @@ impl<'ast> Lower<'_, 'ast, '_> {
         {
             return self.unsupported(at, "captured cell");
         }
-        let global = index
+        self.load_global(name, key, at)
+    }
+
+    /// Fall back only on the missing edge. Looking up a global may
+    /// itself raise, and a class-local name skips intervening functions.
+    fn lookup_namespace(&mut self, name: &str, key: Symbol, slot: Binding, at: Span) -> Value {
+        let value = self.ssa.read(slot, at);
+        // Writes are ordinary Python expressions. Only an incoming
+        // block parameter can carry both the sentinel and a value.
+        match self.ssa.builder.op(value) {
+            Op::Unbound(_) => return self.class_outer(name, key, at),
+            Op::Param => {}
+            _ => return value,
+        }
+        let absent = self
+            .ssa
+            .emit(Op::Matches(Alternative::Unbound), &[value], at);
+        let missing = self.ssa.block();
+        let present = self.ssa.block();
+        let join = self.ssa.block();
+        let out = self.ssa.builder.param(join, at);
+        self.ssa.branch(absent, missing, present, at);
+        self.ssa.enter(missing);
+        let fallback = self.class_outer(name, key, at);
+        self.ssa.jump(join, &[fallback], at);
+        self.ssa.enter(present);
+        let bound = self.ssa.emit(Op::ReadName(key), &[value], at);
+        self.ssa.jump(join, &[bound], at);
+        self.ssa.enter(join);
+        out
+    }
+
+    fn class_outer(&mut self, name: &str, key: Symbol, at: Span) -> Value {
+        // The old global binding can still be absent here, even when
+        // this statement will eventually publish a class of that name.
+        // Never synthesize a missing value for an unmodeled builtin.
+        if ruff_python_stdlib::builtins::is_python_builtin(name, 14, false)
+            || matches!(
+                name,
+                "__name__"
+                    | "__package__"
+                    | "__file__"
+                    | "__doc__"
+                    | "__spec__"
+                    | "__loader__"
+                    | "__cached__"
+                    | "__builtins__"
+            )
+        {
+            self.load_global(name, key, at)
+        } else {
+            let empty = self.ssa.emit(Op::Unbound(key), &[], at);
+            let candidate = self.ssa.emit(Op::LoadGlobal(key), &[empty], at);
+            self.ssa.emit(Op::ReadName(key), &[candidate], at)
+        }
+    }
+
+    fn load_global(&mut self, name: &str, key: Symbol, at: Span) -> Value {
+        let global = self
+            .unit
+            .index
             .place_table(FileScopeId::global())
             .symbol_by_name(name);
         if !global.is_some_and(|s| s.is_bound() || s.is_declared()) {
@@ -339,6 +431,47 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
         let outer = Builtin::named(name).map(|b| self.ssa.emit(Op::Builtin(b), &[], at));
         self.ssa.emit(Op::LoadGlobal(key), outer.as_slice(), at)
+    }
+
+    /// Both explicit deletion and exception-handler cleanup unbind a
+    /// name. Cleanup must also succeed after the handler deleted it.
+    fn clear_name(&mut self, name: &str, required: bool, at: Span) {
+        let key = self.intern(name);
+        let route = self.namespace.as_ref().and_then(|ns| ns.route(key));
+        if route == Some(RuntimeBinding::MissingNonlocal) {
+            self.unsupported(at, "nonlocal without enclosing binding");
+            return;
+        }
+        let global = route == Some(RuntimeBinding::Global);
+        let class = self
+            .namespace
+            .as_ref()
+            .filter(|_| route == Some(RuntimeBinding::ClassLocal))
+            .map(|ns| ns.slot(key));
+        if class.is_some() || (!global && self.locals.contains(&key)) {
+            let slot = class.unwrap_or(Binding::Local(key));
+            if required {
+                let bound = self.ssa.read(slot, at);
+                let read = if class.is_some() {
+                    Op::ReadName(key)
+                } else {
+                    Op::ReadLocal(key)
+                };
+                self.ssa.emit(read, &[bound], at);
+            }
+            let empty = self.ssa.emit(Op::Unbound(key), &[], at);
+            self.ssa.put(slot, empty);
+        } else {
+            if !required {
+                let value = self.ssa.emit(Op::None, &[], at);
+                self.bind(name, value, at);
+            }
+            if !global && let Some(&cell) = self.cells.get(&key) {
+                self.ssa.emit(Op::DeleteCell, &[cell], at);
+            } else {
+                self.ssa.emit(Op::DeleteGlobal(key), &[], at);
+            }
+        }
     }
 
     fn callable(&mut self, f: ast::StmtFunctionDef<'ast>) -> (Func, Value) {

@@ -1550,3 +1550,72 @@ fn class_observations_enable_only_required_cursor_and_object_state() {
     assert!(shapes.contains(&Some(ClassShape::Range)));
     assert_eq!(a.cursor_classes.len(), 1);
 }
+
+#[test]
+fn class_entries_publish_values_and_presence_independently() {
+    let p = program(
+        "import sys\nclass Base:\n x=2\nclass C(Base):\n fixed=1\n if len(sys.argv)>1:\n  x=3\n gone='temp'\n del gone\nprint(C.x,C().fixed)",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let c = Class::at(1);
+    let x = p.names.find("x").unwrap();
+    let fixed = Place::ClassMember(c, p.names.find("fixed").unwrap());
+    let gone = Place::ClassMember(c, p.names.find("gone").unwrap());
+    let optional = Place::ClassMember(c, x);
+    assert!(!plan.needs_flag(fixed));
+    assert!(plan.needs_flag(optional));
+    assert_eq!(a.slot(optional).exact_int(), Some(3));
+    assert!(!a.slot(optional).has(Kind::Unbound));
+    assert_eq!(
+        a.class_path(&p, c, x),
+        [optional, Place::ClassMember(Class::at(0), x)]
+    );
+    assert!(!plan.slots.contains_key(&gone));
+}
+
+#[test]
+fn class_body_only_guards_reads_that_can_be_absent() {
+    let p = program("class C:\n first=4\n second=first\n third=second\nprint(C.third)");
+    let body = &p.function(Program::ENTRY).body;
+    assert!(
+        !body
+            .values()
+            .any(|v| matches!(body.op(v), Op::Matches(Alternative::Unbound)))
+    );
+    let a = solve(&p, Integers::Python);
+    assert_eq!(
+        a.slot(Place::ClassMember(
+            Class::at(0),
+            p.names.find("third").unwrap()
+        ))
+        .exact_int(),
+        Some(4)
+    );
+}
+
+#[test]
+fn method_choices_bind_each_function_to_the_instance() {
+    let p = program(
+        "import sys\nclass A:\n if len(sys.argv)>1:\n  def f(self): return 1\n else:\n  def f(self): return 2\nbound=A().f\nprint(bound())",
+    );
+    let a = solve(&p, Integers::Python);
+    let b = &p.function(Program::ENTRY).body;
+    let method = b
+        .values()
+        .find(|&v| matches!(b.op(v),Op::Get(n) if p.name(n)=="f"))
+        .unwrap();
+    let targets = a
+        .frame(Program::ENTRY)
+        .fact(method)
+        .kinds
+        .as_slice()
+        .unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .all(|&k| matches!(k,Kind::Method(_,c) if c==Class::at(0)))
+    );
+    imre_layout::lower(&p, &a).unwrap();
+}

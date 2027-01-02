@@ -35,7 +35,7 @@ impl Frame {
             | Op::Str(_)
             | Op::Bytes(_)
             | Op::Unbound(_) => true,
-            Op::ReadLocal(_) => !self.fact(args[0]).has(Kind::Unbound),
+            Op::ReadLocal(_) | Op::ReadName(_) => !self.fact(args[0]).has(Kind::Unbound),
             Op::Truth | Op::Unary(Unary::Not) => matches!(
                 self.fact(args[0]).kind(),
                 Some(Kind::Bool | Kind::Int | Kind::Float | Kind::None)

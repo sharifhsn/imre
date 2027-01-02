@@ -118,6 +118,7 @@ impl Layout {
     pub fn exact_kind(&self) -> Option<Kind> {
         Some(match self {
             Self::None => Kind::None,
+            Self::Unbound => Kind::Unbound,
             Self::Bool => Kind::Bool,
             Self::Word | Self::Integer => Kind::Int,
             Self::Float => Kind::Float,
@@ -190,6 +191,18 @@ impl Types {
             _ => payload,
         }
     }
+    /// Binding projects a function alternative onto the corresponding
+    /// method alternative in the logical result. Both use the same
+    /// environment. Other namespace values pass through unchanged.
+    pub fn method_arm(&self, result: Ty, function: Func, receiver: Class) -> Option<Ty> {
+        let method = Kind::Method(function, receiver);
+        match self.get(result) {
+            Layout::Target(k, _) if *k == method => Some(result),
+            Layout::Variant(arms) => arms.iter().find_map(|&(k, t)| (k == method).then_some(t)),
+            _ => None,
+        }
+    }
+
     pub fn lookup(&self, key: &Layout) -> Option<Ty> {
         self.intern.get(key).copied()
     }

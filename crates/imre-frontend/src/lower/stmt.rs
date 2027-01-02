@@ -59,20 +59,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn delete(&mut self, target: Expr<'ast>) {
         let at = span(target);
         match self.address(target) {
-            Some(Place::Name(n)) => {
-                let key = self.intern(n);
-                if let Some(&cell) = self.cells.get(&key) {
-                    self.ssa.emit(Op::DeleteCell, &[cell], at);
-                } else if self.locals.contains(&key) {
-                    // Deleting an already unbound local must still fail.
-                    let bound = self.ssa.read(key, at);
-                    self.ssa.emit(Op::ReadLocal(key), &[bound], at);
-                    let absent = self.ssa.emit(Op::Unbound(key), &[], at);
-                    self.ssa.put(key, absent);
-                } else {
-                    self.ssa.emit(Op::DeleteGlobal(key), &[], at);
-                }
-            }
+            Some(Place::Name(n)) => self.clear_name(n, true, at),
             Some(Place::Field(obj, n)) => {
                 self.ssa.emit(Op::Delete(n), &[obj], at);
             }
@@ -300,11 +287,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn class(&mut self, c: ast::StmtClassDef<'ast>) {
         let at = span(c);
         let name = self.intern(c.name().as_str());
-        let Some(qualname) = self
+        let Some((scope, qualname)) = self
             .unit
             .index
             .try_node_scope(super::NodeWithScopeRef::Class(c))
-            .and_then(|scope| self.unit.qualified(scope))
+            .and_then(|scope| self.unit.qualified(scope).map(|n| (scope, n)))
         else {
             self.unsupported(at, "missing class scope");
             return;
@@ -324,32 +311,42 @@ impl<'ast> Lower<'_, 'ast, '_> {
             }
         }
         let base_count = bindings.len();
-        let outer = self.namespace.replace(super::Namespace::default());
-        for statement in c.body() {
-            match statement.classify() {
-                S::FunctionDef(_)
-                | S::Pass(_)
-                | S::Assign(_)
-                | S::AnnAssign(_)
-                | S::AugAssign(_)
-                | S::Import(_)
-                | S::ImportFrom(_)
-                | S::ClassDef(_) => self.stmt(statement),
-                S::Expr(s) if s.value().is_string_literal_expr() => (),
-                S::Expr(expr) => {
-                    self.expr(expr.value());
+        let mut ns = super::Namespace {
+            scope,
+            bindings: Default::default(),
+            members: vec![],
+        };
+        for (symbol, mut route) in self.unit.index.runtime_bindings(scope) {
+            let spelling = symbol.name().as_str();
+            let key = self.intern(spelling);
+            // The implicit class namespace exists before the first
+            // statement, even if it is never materialized as a dict.
+            let initial = match spelling {
+                "__module__" if !symbol.has_scope_declaration() => {
+                    Some(Op::Str(self.unit.module_name))
                 }
-                _ => {
-                    self.unsupported_node(statement, "class body statement");
-                }
+                "__qualname__" if !symbol.has_scope_declaration() => Some(Op::Str(qualname)),
+                _ => None,
+            };
+            if initial.is_some() {
+                route = super::RuntimeBinding::ClassLocal;
+            }
+            ns.bindings.insert(key, (route, false));
+            if route == super::RuntimeBinding::ClassLocal {
+                let empty = self.ssa.emit(initial.unwrap_or(Op::Unbound(key)), &[], at);
+                self.ssa.put(ns.slot(key), empty);
             }
         }
-        let namespace = std::mem::replace(&mut self.namespace, outer).unwrap();
-        let mut members = Vec::with_capacity(namespace.values.len());
-        for (member, value) in namespace.values {
-            members.push(member);
-            bindings.push(value);
+        let outer = self.namespace.replace(ns);
+        self.suite(c.body());
+        let ns = std::mem::replace(&mut self.namespace, outer).unwrap();
+        if self.ssa.current.is_none() {
+            return;
         }
+        for &member in &ns.members {
+            bindings.push(self.ssa.read(ns.slot(member), at));
+        }
+        let members = ns.members;
         let id = Class::at(self.unit.ir.classes.len());
         self.unit.ir.classes.push(ClassDef {
             file: self.unit.file,

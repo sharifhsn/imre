@@ -55,7 +55,7 @@ impl Hint {
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
     pub slot: Place,
-    pub bound: Option<Ty>,
+    pub bind: Option<Class>,
 }
 
 #[derive(Clone, Debug)]
@@ -351,16 +351,18 @@ impl Selector<'_> {
                 self.p.name(self.p.class(c).name)
             ));
         };
-        let Some(Kind::Function(f)) = self.a.slot(slot).kind() else {
+        let Some(Kind::Function(_)) = self.a.slot(slot).kind() else {
             return Err(format!(
                 "{} requires descriptor dispatch",
                 self.p.name(name)
             ));
         };
-        let bound = Some(self.method(f, c)?);
         Ok(Action::Lookup {
             name,
-            candidates: Box::new([Candidate { slot, bound }]),
+            candidates: Box::new([Candidate {
+                slot,
+                bind: Some(c),
+            }]),
         })
     }
     fn attribute(&mut self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
@@ -375,33 +377,23 @@ impl Selector<'_> {
             }
             candidates.push(Candidate {
                 slot: field,
-                bound: None,
+                bind: None,
             });
         }
         for slot in self.a.class_path(self.p, c, name) {
-            let Some(binding) = self.a.memory.get(&slot) else {
+            if !self.a.memory.contains_key(&slot) {
                 continue;
             };
             if !instance && self.a.has_hook(self.p, slot, "__get__") {
                 return Err("class member requires descriptor dispatch".into());
             }
-            let bound = match (instance, binding.kind()) {
-                (true, Some(Kind::Function(f))) => Some(self.method(f, c)?),
-                _ => None,
-            };
-            if instance
-                && bound.is_none()
-                && binding
-                    .kinds
-                    .as_slice()
-                    .is_none_or(|kinds| kinds.iter().any(|k| matches!(k, Kind::Function(_))))
-            {
-                return Err("polymorphic descriptor needs guarded binding".into());
-            }
-            candidates.push(Candidate { slot, bound });
+            candidates.push(Candidate {
+                slot,
+                bind: instance.then_some(c),
+            });
         }
         match candidates.as_slice() {
-            [] => Err(format!("missing member {}", self.p.name(name))),
+            [] => Ok(Action::MissingAttribute(name)),
             [
                 Candidate {
                     slot: slot @ Place::Field(..),
@@ -593,7 +585,10 @@ impl Selector<'_> {
             Evidence::AssumedWord
         } else if ty == Ty::INTEGER {
             Evidence::General
-        } else if matches!(op, Op::ReadLocal(_) | Op::Get(_) | Op::Index) {
+        } else if matches!(
+            op,
+            Op::ReadLocal(_) | Op::ReadName(_) | Op::Get(_) | Op::Index
+        ) {
             Evidence::Checked
         } else {
             Evidence::Proven
@@ -667,7 +662,7 @@ impl Selector<'_> {
                 Action::Load(Place::Registered(n))
             }
             Op::None | Op::Builtin(_) | Op::Import(_) | Op::Unbound(_) => Action::Token,
-            Op::ReadLocal(n) => Action::Local(n),
+            Op::ReadLocal(n) | Op::ReadName(n) => Action::Local(n),
             Op::Fallback => Action::Fallback,
             Op::LoadGlobal(n) => {
                 let slot = Place::Global(owner, n);

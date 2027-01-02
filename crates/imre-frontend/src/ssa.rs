@@ -4,10 +4,25 @@
 //! and long chains without recursive calls or copying entire environments.
 use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Span, Symbol, Term, Unwind, Value};
 use std::collections::HashMap;
+use ty_python_core::FileScopeId;
+
+/// Qualified only in the frontend. Class statements execute eagerly
+/// inside another body but have their own reaching definitions.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum Binding {
+    Local(Symbol),
+    Class(FileScopeId, Symbol),
+}
+
+impl From<Symbol> for Binding {
+    fn from(name: Symbol) -> Self {
+        Self::Local(name)
+    }
+}
 
 #[derive(Default)]
 struct State {
-    end: HashMap<Symbol, Value>,
+    end: HashMap<Binding, Value>,
     incoming: Vec<(BlockId, EdgeId)>,
 }
 
@@ -17,8 +32,8 @@ struct State {
 /// of the block's incoming parameter, even if the block later writes it.
 #[derive(Default)]
 struct History {
-    edits: Vec<(Symbol, Option<Value>)>,
-    incoming: HashMap<Symbol, Value>,
+    edits: Vec<(Binding, Option<Value>)>,
+    incoming: HashMap<Binding, Value>,
 }
 
 pub(crate) struct Ssa {
@@ -29,7 +44,7 @@ pub(crate) struct Ssa {
     pub active: Vec<Value>,
     snapshots: HashMap<EdgeId, usize>,
     history: HashMap<BlockId, History>,
-    pending: Vec<(BlockId, Symbol, Span)>,
+    pending: Vec<(BlockId, Binding, Span)>,
 }
 
 impl Ssa {
@@ -143,7 +158,8 @@ impl Ssa {
         let no = self.edge(no, payload(no));
         self.terminate(Term::Branch { condition, yes, no }, at);
     }
-    pub fn put(&mut self, key: Symbol, v: Value) {
+    pub fn put(&mut self, key: impl Into<Binding>, v: Value) {
+        let key = key.into();
         let b = self.here();
         let old = self.states[b.index()].end.insert(key, v);
         if let Some(log) = self.history.get_mut(&b) {
@@ -151,11 +167,11 @@ impl Ssa {
         }
     }
 
-    pub fn read(&mut self, key: Symbol, at: Span) -> Value {
-        self.request(self.here(), key, at)
+    pub fn read(&mut self, key: impl Into<Binding>, at: Span) -> Value {
+        self.request(self.here(), key.into(), at)
     }
 
-    fn request(&mut self, block: BlockId, key: Symbol, at: Span) -> Value {
+    fn request(&mut self, block: BlockId, key: Binding, at: Span) -> Value {
         let state = &mut self.states[block.index()];
         *state.end.entry(key).or_insert_with(|| {
             self.pending.push((block, key, at));
@@ -163,7 +179,7 @@ impl Ssa {
         })
     }
 
-    fn on_edge(&mut self, block: BlockId, edge: EdgeId, key: Symbol, at: Span) -> Value {
+    fn on_edge(&mut self, block: BlockId, edge: EdgeId, key: Binding, at: Span) -> Value {
         if let Some(&cut) = self.snapshots.get(&edge) {
             let log = self.history.get_mut(&block).unwrap();
             if let Some(&(_, old)) = log.edits[cut..].iter().find(|(n, _)| *n == key) {

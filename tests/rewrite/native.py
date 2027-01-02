@@ -24,6 +24,208 @@ def lines(*rows):
 
 
 SAME = {
+    "tuple-format": """
+        a=("λ",b"bytes",1,(False,None), ("'",), (), 0.5)
+        print((),a,(5,))
+        print(repr(a),str(a),ascii(a))
+        print(f"{a!a}",f"{a!r}",f"{a}")
+    """,
+    "tuple-format-choice": """
+        import sys
+        def identity(x): return x
+        x=9 if len(sys.argv)==1 else ("a",)
+        t=("hello", identity(x), (4.2,"Hi"))
+        print(t,str(t),repr(t),ascii(t))
+    """,
+    "class-condition-closure": """
+        import sys
+        def make(x):
+            class C:
+                if len(sys.argv)==1:
+                    def f(self): return x
+                else:
+                    def f(self): return 0
+            return C()
+        c=make(42)
+        print(c.f(),c.f.__qualname__)
+    """,
+    "class-combination": """
+        import sys
+        class A:
+            if len(sys.argv)==1:
+                def f(self):return 13
+            else:
+                f=None
+        c=A()
+        if c.f is not None: print(c.f())
+    """,
+    "class-attribute-message": """
+        class Base:
+            bar="one"
+            del bar
+        for obj in [Base,Base()]:
+            try:
+                print(obj.bar)
+            except AttributeError as e: print(e)
+    """,
+    "class-missing-delete": """
+        def f():
+            class C:
+                x=1
+                del x
+                try:
+                    del x
+                except NameError as exc:
+                    message=str(exc)
+            return C.message
+        print(f())
+    """,
+    "class-conditional": """
+        import sys
+        flag = len(sys.argv) == 1
+        class Base:
+            q=90
+            t=12
+        class A(Base):
+            if flag:
+                q=4
+                label="yes"
+            else:
+                t=32
+                label="no"
+            copy=label
+        print(A.q,A.t,A().q,A().t,A.label,A.copy)
+    """,
+    "class-local-fallback": """
+        import sys
+        x=45
+        def factory(x):
+            class A:
+                before=x
+                if len(sys.argv)>1:
+                    x=19
+                after=x
+                if len(sys.argv)==1:
+                    x=20
+                end=x
+            print(x,A.before,A.after,A.end,A.x)
+        factory(77)
+        print(x)
+    """,
+    "class-delete-local": """
+        x=1
+        class A:
+            x=2
+            seen=x
+            del x
+            other=x
+            try:
+                del x
+            except NameError as error:
+                message=str(error)
+        print(A.seen,A.other,A.message,x)
+        try: print(A.x)
+        except AttributeError: print("gone")
+    """,
+    "class-loop": """
+        class A:
+            total=1
+            for i in range(6):
+                if i==3: continue
+                total+=i
+            else:
+                total+=1
+            while total<16:
+                total+=2
+            result=(i,total)
+        print(A.result,A.i)
+    """,
+    "class-control-nesting": """
+        x=9
+        class Outer:
+            x=10
+            if x:
+                class Inner:
+                    a=x
+                    b=__qualname__
+                    m=__module__
+                y=x
+            z=x+1
+        print(Outer.Inner.a,Outer.Inner.b,Outer.Inner.m,Outer.y,Outer.z)
+    """,
+    "class-failure": """
+        import sys
+        C=4
+        try:
+            class C:
+                first=C
+                if len(sys.argv)==1:
+                    raise ValueError("fail")
+                q=42
+        except ValueError as exc:
+            print(str(exc))
+        print(C)
+    """,
+    "class-enclosing": """
+        published=0
+        def f(x,y):
+            class X:
+                y=12
+                class Y:
+                    global published
+                    nonlocal x
+                    x+=1
+                    published=y+x
+                    a=x+y
+            return x,X.Y.a,X.y
+        print(f(5,50),published)
+    """,
+    "class-condition-method": """
+        import sys
+        class A:
+            if len(sys.argv)==1:
+                def x(self): return "left"
+            else:
+                def x(self): return "right"
+        print(A().x())
+    """,
+    "class-protected": """
+        class Example:
+            state=10
+            try:
+                state+=1
+                raise RuntimeError("x")
+            except RuntimeError as e:
+                seen=str(e)
+                state+=1
+            finally:
+                state+=2
+        print(Example.seen,Example.state)
+        try: print(Example.e)
+        except AttributeError: print("cleared")
+    """,
+    "class-same-name": """
+        class A:
+            if True:
+                before="ok"
+            val=before
+        print(A.val)
+        try:
+            class Missing:
+                Missing=Missing
+        except NameError as e:
+            print(e)
+    """,
+    "class-conditional-delete": """
+        import sys
+        class A:
+            x=7
+        class B(A):
+            x=11
+            if len(sys.argv)==1:
+                del x
+        print(B.x,B().x)
+    """,
     "qualified-global": """
         def outer():
             global Published
@@ -3194,6 +3396,14 @@ def signed_order():
 
 
 CASES = {
+    "class-conditional-other": (SAME["class-conditional"], ("other",), None),
+    "class-condition-method-other": (SAME["class-condition-method"], ("other",), None),
+    "class-local-fallback-other": (SAME["class-local-fallback"], ("other",), None),
+    "class-condition-closure-other": (SAME["class-condition-closure"], ("other",), None),
+    "class-combination-other": (SAME["class-combination"], ("other",), None),
+    "class-conditional-delete-other": (SAME["class-conditional-delete"], ("other",), None),
+    "class-failure-other": (SAME["class-failure"], ("other",), None),
+    "tuple-format-choice-other": (SAME["tuple-format-choice"], ("other",), None),
     "type-wide-range-cursor": (
         """
         big=1<<1000

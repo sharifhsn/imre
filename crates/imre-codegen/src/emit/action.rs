@@ -1,6 +1,23 @@
 use super::*;
 
 impl Emit<'_> {
+    fn missing_message(&self, receiver: &View, name: Symbol) -> String {
+        let name = self.p.program.name(name);
+        let program = self.p.program;
+        let ty = self.layout(receiver.ty);
+        match ty {
+            Layout::Target(imre_analysis::Kind::Class(c), _) => format!(
+                "type object '{}' has no attribute '{name}'",
+                program.name(program.class(*c).name)
+            ),
+            Layout::Nullable(c) | Layout::Record(c) => format!(
+                "'{}' object has no attribute '{name}'",
+                program.name(program.class(*c).name)
+            ),
+            _ => format!("'NoneType' object has no attribute '{name}'"),
+        }
+    }
+
     pub(super) fn action(&self, v: Value, inst: &Inst, out: &mut String) -> ResultC<()> {
         let raw = self.code().args(v);
         let mut args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
@@ -94,10 +111,7 @@ impl Emit<'_> {
                 return Ok(());
             }
             MissingAttribute(n) => {
-                let message = quoted(&format!(
-                    "'NoneType' object has no attribute '{}'",
-                    text(*n)
-                ));
+                let message = quoted(&self.missing_message(&args[0], *n));
                 writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
                 return Ok(());
             }
@@ -111,11 +125,25 @@ impl Emit<'_> {
                 let info = self.p.program.class(*c);
                 for (&n, value) in info.members.iter().zip(&args[info.base_count..]) {
                     let key = Place::ClassMember(*c, n);
+                    // Published once into zero-initialized storage. An absent
+                    // entry leaves lookup free to continue along the MRO.
+                    if value.ty == Ty::UNBOUND {
+                        continue;
+                    }
                     let s = slot(key);
-                    let rhs = self.convert(value, self.p.slot(key))?;
-                    writeln!(out, " {s}={rhs};").unwrap();
+                    let storage = self.p.slot(key);
                     if self.p.needs_flag(key) {
-                        writeln!(out, " has_{s}=true;").unwrap();
+                        let present = self.each(value, |arm| {
+                            if arm.ty == Ty::UNBOUND {
+                                return Ok("false".into());
+                            }
+                            let rhs = self.convert(arm, storage)?;
+                            Ok(format!("(({s}=({rhs})),true)"))
+                        })?;
+                        writeln!(out, " has_{s}={present};").unwrap();
+                    } else {
+                        let rhs = self.convert(value, storage)?;
+                        writeln!(out, " {s}={rhs};").unwrap();
                     }
                 }
                 "0".into()
@@ -142,18 +170,31 @@ impl Emit<'_> {
                         String::new()
                     };
                     let s = slot(key);
-                    let rhs = if let Some(bound) = step.bound {
-                        let value = if matches!(
-                            self.layout(self.p.types.payload(bound)),
-                            Layout::Bound { .. }
-                        ) {
-                            format!("({}){{{}, {s}}}", t(bound), receiver.code)
-                        } else {
-                            receiver.code.clone()
-                        };
-                        self.convert(&View::new(bound, value), dst)?
+                    let raw = View::new(self.p.slot(key), format!("{prefix}{s}"));
+                    let rhs = if let Some(c) = step.bind {
+                        self.each(&raw, |arm| {
+                            let Layout::Target(imre_analysis::Kind::Function(f), _) =
+                                self.layout(arm.ty)
+                            else {
+                                return self.convert(arm, dst);
+                            };
+                            let bound = self
+                                .p
+                                .types
+                                .method_arm(dst, *f, c)
+                                .ok_or("missing method projection")?;
+                            let value = if matches!(
+                                self.layout(self.p.types.payload(bound)),
+                                Layout::Bound { .. }
+                            ) {
+                                format!("({}){{{}, {}}}", t(bound), receiver.code, arm.code)
+                            } else {
+                                receiver.code.clone()
+                            };
+                            self.convert(&View::new(bound, value), dst)
+                        })?
                     } else {
-                        self.convert(&View::new(self.p.slot(key), format!("{prefix}{s}")), dst)?
+                        self.convert(&raw, dst)?
                     };
                     if self.p.needs_flag(key) {
                         write!(out, " if ({prefix}has_{s}) {{ {dest}={rhs}; }} else").unwrap();
@@ -162,7 +203,7 @@ impl Emit<'_> {
                         return Ok(());
                     }
                 }
-                let message = quoted(&format!("missing attribute '{}'", text(*name)));
+                let message = quoted(&self.missing_message(receiver, *name));
                 writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
                 return Ok(());
             }
@@ -263,7 +304,9 @@ impl Emit<'_> {
                     _ => None,
                 };
                 if let Some(guard) = guard {
-                    let (kind, message) = if self.f == Program::ENTRY {
+                    let (kind, message) = if self.f == Program::ENTRY
+                        || matches!(self.code().op(v), Op::ReadName(_))
+                    {
                         ("NameError", format!("name '{}' is not defined", text(*n)))
                     } else {
                         (

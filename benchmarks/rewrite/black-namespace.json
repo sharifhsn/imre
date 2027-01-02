@@ -1,0 +1,129 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "888b7ad64c3c2ba5b4b0916d404394a7036fb09ac20e8c57ea0be8722f3f9d15",
+    "after": "1576db56b66b016802497e5f1ac26fb3f87ed0eeb8fda9d0898c44d648657e41"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=360/12292 blocks=1585 calls=1962 slots=11571 issues=917",
+      "diagnostics": "c422877df612240469fd46cd0d273826c7304da4f89acf2eb28e9e0e3ba4cef6",
+      "dump": "0667ab4a72533cb8b0897290297be39c1dd6fef37883e108f0805093dc8133d4",
+      "dump_bytes": 70049180,
+      "statistics": "{ transfers: 3134, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 48360, subscriptions: 36014, widenings: 16, peak_queue: 268 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=360/12361 blocks=1644 calls=1962 slots=11540 issues=925",
+      "diagnostics": "32847727f7e8b3ad59ae9d40f0e9f101932527f9867753a5ebc8bcbbfa1031d2",
+      "dump": "b10503fd9270651b228d27012c5995d0d58e2180820383841cf11a637bf58fa4",
+      "dump_bytes": 71163545,
+      "statistics": "{ transfers: 3247, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 54581, subscriptions: 37860, widenings: 16, peak_queue: 266 }"
+    }
+  },
+  "rounds": [
+    {
+      "before": {
+        "frontend_us": 2970216,
+        "verify_us": 610835,
+        "analysis_us": 2181790,
+        "graph_rss_kib": 192664,
+        "wall_ns": 5946403177
+      },
+      "after": {
+        "frontend_us": 3239434,
+        "verify_us": 620002,
+        "analysis_us": 2746874,
+        "graph_rss_kib": 194244,
+        "wall_ns": 6756215063
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 2999784,
+        "verify_us": 682860,
+        "analysis_us": 1862543,
+        "graph_rss_kib": 194196,
+        "wall_ns": 5705814762
+      },
+      "before": {
+        "frontend_us": 3199999,
+        "verify_us": 577760,
+        "analysis_us": 2242232,
+        "graph_rss_kib": 192200,
+        "wall_ns": 6191646091
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 2834627,
+        "verify_us": 568445,
+        "analysis_us": 2184758,
+        "graph_rss_kib": 192312,
+        "wall_ns": 5770566560
+      },
+      "after": {
+        "frontend_us": 3037018,
+        "verify_us": 562303,
+        "analysis_us": 2862004,
+        "graph_rss_kib": 194204,
+        "wall_ns": 6624827402
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 3367236,
+        "verify_us": 743496,
+        "analysis_us": 2524388,
+        "graph_rss_kib": 194160,
+        "wall_ns": 6945155938
+      },
+      "before": {
+        "frontend_us": 2441384,
+        "verify_us": 504090,
+        "analysis_us": 1978516,
+        "graph_rss_kib": 192652,
+        "wall_ns": 5073842630
+      }
+    }
+  ],
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "medians": {
+    "before": {
+      "frontend_us": 2902421.5,
+      "verify_us": 573102.5,
+      "analysis_us": 2183274.0,
+      "graph_rss_kib": 192482.0,
+      "wall_ns": 5858484868.5
+    },
+    "after": {
+      "frontend_us": 3138226.0,
+      "verify_us": 651431.0,
+      "analysis_us": 2635631.0,
+      "graph_rss_kib": 194200.0,
+      "wall_ns": 6690521232.5
+    }
+  },
+  "equivalent": false
+}

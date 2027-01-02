@@ -510,3 +510,37 @@ module's own name need further modeling. A body that explicitly replaces
 intrinsic class metadata currently fails layout. User functions and
 methods, builtin classes and source classes support lexical observations.
 A runtime class reference can be printed without a generic object model.
+
+### Executing class bodies
+
+The runtime binding iterator in ty distinguishes local, class-local,
+global, resolved enclosing and invalid nonlocal names. Capture discovery
+and the nested module dependency query use the same classification.
+Imre keys a class-local SSA variable by the lexical class scope and the
+interned name. The surrounding body still owns the exception stack,
+cells and branch graph. A write in a nested class cannot leak into the
+enclosing class. Loops and handlers work through the same edge arguments
+used elsewhere.
+
+A missing class-local read takes a lazy fallback edge to the module and
+then builtins. Deletion checks only the class entry. A normal expression
+assigned in the current block needs no fallback test. A block parameter
+may carry the missing sentinel, so test that alternative before
+projecting a value. On successful definition, publish the present values
+into the class slots. A possibly absent binding needs a presence flag
+and must allow inherited lookup. An always absent entry with no later
+writes needs no storage. The verifier checks each possible payload and
+requires presence tracking for a missing alternative.
+
+For an instance lookup through a class, each possible function becomes
+a bound method with the actual receiver and the selected closure
+environment. Other alternatives retain their original representation.
+A function stored on the instance itself remains unbound. Tuple
+presentation recurses through the physical fields, enabling nested
+text and byte quoting only if a live formatting operation requires it.
+
+A class definition still needs a single execution proof. The static
+member order is the first syntactic binding order. Observing a dynamic
+namespace dictionary, custom metaclass preparation, class creation
+keywords, annotation evaluation and user descriptors require additional
+semantics.

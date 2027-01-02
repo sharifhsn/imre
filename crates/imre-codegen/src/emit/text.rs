@@ -9,6 +9,35 @@ impl Emit<'_> {
             {
                 return self.class_text(k, x, mode);
             }
+            if let Layout::Tuple(items) = self.layout(x.ty) {
+                // str(tuple) uses repr of each child, including strings.
+                // ascii(tuple) applies the ASCII conversion recursively.
+                let literal = |value: &str| {
+                    View::new(
+                        Ty::TEXT,
+                        format!("(text){{{},{}}}", quoted(value), value.len()),
+                    )
+                };
+                let mut parts = Vec::with_capacity(items.len() * 2 + 2);
+                let inner = if mode == Presentation::Ascii {
+                    mode
+                } else {
+                    Presentation::Repr
+                };
+                parts.push(literal("("));
+                for (i, &ty) in items.iter().enumerate() {
+                    if i > 0 {
+                        parts.push(literal(", "));
+                    }
+                    let child = View::new(ty, format!("({s}).a{i}"));
+                    parts.push(View::new(Ty::TEXT, self.formatted(inner, &child)?));
+                }
+                if items.len() == 1 {
+                    parts.push(literal(","));
+                }
+                parts.push(literal(")"));
+                return Ok(self.join_text(&parts));
+            }
             Ok(match x.ty {
                 _ if matches!(
                     self.layout(x.ty),

@@ -892,3 +892,23 @@ those scopes. Follow [CPython 3.14.5's compiler_set_qualname](https://github.com
 for local function separators and explicit global declarations. Keep the
 path separate from the module and the definition's identity. Even two
 objects with the same qualified name need not be interchangeable.
+
+## Class body bindings
+
+[ty 25224](https://github.com/astral-sh/ruff/pull/25224) shows why
+`class A: A = A` can raise before `A` exists in the module.
+[ty 27786](https://github.com/astral-sh/ruff/pull/27786) describes a
+global retaining its old value through a conditional write.
+[ty 27325](https://github.com/astral-sh/ruff/pull/27325) distinguishes
+rebinding an import from changing a declared type. The compiler needs
+the scope that receives the write and a separate account of whether it
+has happened. A syntactic binding cannot answer both. In a class, even
+a same-named outer function local is skipped after a missing class-local
+read. A genuine free variable without a class-local binding follows a
+different lookup rule.
+
+[The packed-name experiment](https://github.com/astral-sh/ruff/pull/30821)
+also documents costs at wildcard re-exports and cached inference
+boundaries. Reuse a borrowed name in the index. Intern once across the
+compiler graph when a name must outlive the parsed file. The shared
+binding query allocates no new name pool.

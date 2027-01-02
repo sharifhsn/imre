@@ -461,6 +461,7 @@ impl ListOp {
 impl From<imre_ir::Alternative> for Kind {
     fn from(tag: imre_ir::Alternative) -> Self {
         match tag {
+            imre_ir::Alternative::Unbound => Self::Unbound,
             imre_ir::Alternative::Record(c) => Self::Record(c),
             imre_ir::Alternative::Builtin(b) => Self::Native(b),
         }

@@ -873,3 +873,17 @@ uses a checked writer and the existing element presentation machinery.
 together with both policies at O0 and O3. The
 [Black and application comparisons](../../benchmarks/rewrite/README.md#delegating-generators)
 include the unresolved diagnostic count. This is a selective run.
+
+## Isolated native driver and optional object reuse
+
+`imre-native` can be tested without the Python frontend, type solver
+or physical IR. The CLI retains the direct path by default. See
+[configuration and guarantees](native.md#local-native-object-cache)
+and the [80-triple experiment](../../benchmarks/rewrite/README.md#repeated-native-compilation).
+
+The five unit tests and strict Clippy passed. The native integration
+test covers both languages, wide payloads, integer policies, source maps,
+new include files, same-size header edits, changed imports, corruption,
+a wrapper, concurrent publication and failure preservation. Two real
+Callgrind runs passed the source-map checks. All 14 application binaries
+compiled through a miss matched direct builds from the preceding commit.

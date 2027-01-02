@@ -1,24 +1,18 @@
 use crate::{HELP, compile};
-use imre_codegen::Translation;
 use imre_ir::Policy;
+use imre_native::{Invocation, Locations, Scratch};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Locations {
-    Off,
-    Lines,
-    Frames,
-}
 struct Options {
     policy: Policy,
     output: Option<PathBuf>,
     clang: PathBuf,
+    cache: Option<PathBuf>,
     c: Option<PathBuf>,
     llvm: Option<PathBuf>,
     level: String,
@@ -31,7 +25,11 @@ struct Options {
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut disabled = false;
     let mut opts = Options {
+        cache: env::var_os("IMRE_CACHE_DIR")
+            .filter(|s| !s.is_empty())
+            .map(Into::into),
         policy: Policy::default(),
         output: None,
         clang: env::var_os("IMRE_CLANG")
@@ -75,37 +73,19 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             }
             "--ubsan" => opts.sanitize = true,
             "--quiet" => opts.quiet = true,
-            "--reachable-only" | "--no-cache" => (),
+            "--reachable-only" => (),
+            "--cache-dir" => opts.cache = Some(value()?.into()),
+            "--no-cache" => disabled = true,
             _ => return Err(format!("unknown option {arg}\n{HELP}")),
         }
     }
     if !matches!(opts.level.as_str(), "0" | "1" | "2" | "3" | "s" | "z") {
         return Err(format!("invalid optimization level {}", opts.level));
     }
+    if disabled {
+        opts.cache = None;
+    }
     Ok(opts)
-}
-
-/// Staging the native output beside its destination makes publication
-/// atomic. Never leave a partial executable on a compiler or linker error.
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new(parent: &Path) -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt;
-        for i in 0..128 {
-            let dir = parent.join(format!(".imre-{}-{i}", std::process::id()));
-            match fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => return Ok(Self(dir)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("{}: {e}", dir.display())),
-            }
-        }
-        Err("could not reserve native staging directory".into())
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn destination(path: &Path) -> Result<PathBuf, String> {
@@ -121,64 +101,6 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
 
 fn save(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
-}
-
-fn clang(tr: &Translation, opts: &Options, output: &Path, llvm: bool) -> Result<(), String> {
-    let mut cc = Command::new(&opts.clang);
-    // Let Clang generate target-specific invoke and landing-pad metadata
-    // only when the solved program contains a live exception handler.
-    if tr.unwind {
-        cc.args(["-std=gnu++20", "-x", "c++", "-fexceptions"]);
-        // C math headers suffice. GMP includes <iosfwd> in C++ mode.
-        if !tr.libraries.contains(&"-lgmp") {
-            cc.arg("-nostdinc++");
-        }
-    } else {
-        cc.args(["-std=gnu11", "-x", "c"]);
-    }
-    cc.args([
-        "-",
-        "-ffp-contract=off",
-        "-fno-fast-math",
-        // Domain and overflow errors are explicit in the emitted ABI.
-        // Python never observes the C math errno here. Leave the libm
-        // power and log algorithms intact, including constant exponents.
-        "-fno-math-errno",
-        "-fno-builtin-pow",
-        "-fno-builtin-log",
-        "-ffunction-sections",
-        "-fdata-sections",
-    ])
-    .arg(format!("-O{}", opts.level));
-    if opts.sanitize {
-        cc.args([
-            "-fsanitize=undefined,float-cast-overflow",
-            "-fsanitize-trap=all",
-        ]);
-    }
-    if opts.locations != Locations::Off {
-        cc.arg("-gline-tables-only");
-    }
-    if opts.locations == Locations::Frames {
-        cc.arg("-fno-omit-frame-pointer");
-    }
-    if llvm {
-        cc.args(["-S", "-emit-llvm"]);
-    } else {
-        cc.arg("-Wl,--gc-sections").args(&tr.libraries);
-    }
-    let mut child = cc
-        .arg("-o")
-        .arg(output)
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", opts.clang.display()))?;
-    let written = child.stdin.take().unwrap().write_all(tr.c.as_bytes());
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("native compiler exited with {status}"));
-    }
-    written.map_err(|e| e.to_string())
 }
 
 fn timing(label: &str, t: Instant) {
@@ -252,15 +174,25 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
     if let Some(path) = &opts.c {
         let path = destination(path)?;
         let stage = Scratch::new(path.parent().unwrap())?;
-        let tmp = stage.0.join("code.c");
+        let tmp = stage.path().join("code.c");
         fs::write(&tmp, &tr.c).map_err(|e| e.to_string())?;
         save(&tmp, &path)?;
     }
+    let native = Invocation {
+        clang: &opts.clang,
+        c: &tr.c,
+        libraries: &tr.libraries,
+        unwind: tr.unwind,
+        policy: opts.policy.fingerprint(),
+        level: &opts.level,
+        locations: opts.locations,
+        sanitize: opts.sanitize,
+    };
     if let Some(path) = &opts.llvm {
         let path = destination(path)?;
         let stage = Scratch::new(path.parent().unwrap())?;
-        let tmp = stage.0.join("code.ll");
-        clang(&tr, &opts, &tmp, true)?;
+        let tmp = stage.path().join("code.ll");
+        native.llvm(&tmp)?;
         save(&tmp, &path)?;
     }
     if command == "check" {
@@ -271,10 +203,7 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
         .and_then(Path::parent)
         .map_or_else(env::temp_dir, Path::to_path_buf);
     let stage = Scratch::new(&parent)?;
-    let binary = stage.0.join("app");
-    let start = Instant::now();
-    clang(&tr, &opts, &binary, false)?;
-    timing("native", start);
+    let binary = native.executable(&stage, opts.cache.as_deref())?;
     if let Some(target) = target {
         save(&binary, &target)?;
         if !opts.quiet {

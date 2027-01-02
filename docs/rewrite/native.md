@@ -665,3 +665,48 @@ the same presentation path for print, str, repr, ascii and formatting.
 A checked byte writer is included only for reachable formatting of a
 variable-length sequence. Arbitrary hooks inside containers, recursive
 container repr and lazy finalization on abandonment are still open.
+
+## Local native object cache
+
+An opt-in Linux cache can shorten repeated development builds that use
+a direct Clang driver. Select a trusted directory on a local filesystem.
+
+```sh
+export IMRE_CACHE_DIR="$HOME/.cache/imre"
+IMRE_TIMINGS=1 target/edit/imre build example.py
+IMRE_TIMINGS=1 target/edit/imre build example.py
+target/edit/imre build example.py --no-cache
+```
+
+`--cache-dir DIR` overrides the environment. `--no-cache` takes
+precedence over both. Without a directory the compiler uses the direct
+driver. A hit saves only object compilation. Every invocation resolves
+imports, runs analysis and verification, generates the native translation
+and links current libraries. Requested LLVM IR and source maps are fresh.
+This keeps negative import searches, policy checks and linker behavior
+observable. Profiling builds keep line tables and version information and
+omit the transient command string in the producer field.
+
+The key hashes the native bytes (including runtime support), policy,
+working directory, arguments, driver expansion, library list and
+preprocessed content. The compiler executable and its loaded library
+files are content-hashed. Their combined digest is memoized against
+the resolved paths, device, inode, size and nanosecond modification
+and change times. A miss rechecks the key before publication. A cache
+hit verifies a checksum covering the key and the object. Shell wrappers,
+unrecognized driver configurations, failed probes and inconsistent
+artifacts use the ordinary path. Keep the toolchain and system headers
+stable during a build, just as for a direct compilation.
+
+The private `imre-native-v1` subdirectory holds up to 256 MiB of entries.
+Objects larger than 64 MiB bypass storage. Publication and eviction share
+a short lock. A recent hit refreshes an entry's modification time.
+Checksums detect damage and accidental substitution. Anyone able to
+write arbitrary cache contents must be trusted to supply executable code.
+Use `IMRE_TIMINGS=1` to see hit, miss or bypass, lookup, compilation,
+publication and fresh link times.
+
+```sh
+cargo test --locked --profile edit -p imre-native
+python3.14 tests/rewrite/native_cache.py --compiler target/edit/imre --clang clang
+```

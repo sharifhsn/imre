@@ -1068,3 +1068,24 @@ owns a growing unpublished byte buffer. A constant length is used only
 for an independently proven inline list. Only statically finite
 layouts with supported element presentations are accepted. Recursive
 container payloads would also need an identity-based recursion guard.
+
+## Native reuse and matching inputs
+
+The direct mode in [sccache #1882](https://github.com/mozilla/sccache/pull/1882)
+saves a preprocessor invocation. An include list alone cannot detect
+a new file earlier in the search order. Imre reruns preprocessing and
+includes the resulting bytes in the key. Compare [ccache #815](https://github.com/ccache/ccache/pull/815)
+on line directives, and [ccache #1769](https://github.com/ccache/ccache/pull/1769)
+on paths that remain observable through debug symbols or macros.
+[sccache #2868](https://github.com/mozilla/sccache/pull/2868) addresses
+incorrect reuse across different worktrees. Imre keeps the working
+directory, effective frontend options and any mapped source digest.
+
+In a six-program Clang 18 experiment, compiling the preprocessor output
+as a separate translation changed executable bytes in all six builds.
+Compiling the original unit and linking separately matched the six
+ordinary builds. Debug producer strings included unique staging paths.
+The driver now keeps Clang's version, drops recording that command
+string and checks mapped output independently. Reusing a whole
+executable would also require tracking the linker, its scripts, search
+directories, startup objects and libraries. Relink every build instead.

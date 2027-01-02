@@ -767,6 +767,7 @@ dependencies = [
  "imre-frontend",
  "imre-ir",
  "imre-layout",
+ "imre-native",
  "imre-opt",
  "sha2",
  "tempfile",
@@ -807,6 +808,13 @@ name = "imre-libc-compat"
 version = "0.2.2"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "imre-native"
+version = "0.2.2"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

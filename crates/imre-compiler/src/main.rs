@@ -19,6 +19,8 @@ Options:
   --opt-level 0|1|2|3|s|z        Clang optimization level (default 3)
   --plain-native                 Disable native optimization
   --clang PATH                   Clang executable
+  --cache-dir DIR                Reuse native objects in a trusted local directory
+  --no-cache                     Disable object reuse, including IMRE_CACHE_DIR
   --emit-c PATH                  Save the physical program as C
   --emit-llvm PATH               Save optimized LLVM IR
   --ubsan                        Trap undefined behavior

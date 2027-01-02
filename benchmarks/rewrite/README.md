@@ -1367,3 +1367,45 @@ The seven-application matrix described above produced 14 identical
 executables again. These programs do not stress delegation. The native
 tests exercise it with nested, recursive and partially exhausted
 generators, list mutation, shared iterators and exceptional exits.
+
+## Repeated native compilation
+
+[Raw build triples](reuse-v2.json) compare the same driver with caching
+disabled, an object miss, and a hit. The program selection includes
+class bodies, loops, generators, nested delegation, containers and
+floating-point arithmetic. Use CPU 4, Clang 18.1.8 and CPython 3.14.5.
+
+```sh
+cargo build --profile edit --locked -p imre-compiler
+taskset -c 4 python3.14 -B benchmarks/rewrite/native_reuse.py \
+    --compiler target/edit/imre --clang clang --rounds 2 --output reuse.json
+```
+
+Each round starts with an empty private directory. The first miss
+includes the one-time compiler and dependency digest. Each program
+is built at O0 and O3 with UBSan and both integer policies. Direct
+builds alternate before and after the miss and hit. Each measurement
+uses a separate input and output directory. The script requires a
+matching executable digest for each triple and records microseconds.
+Other cores ran differential tests. These are development build times,
+not application runtimes.
+
+| Median process ms | Direct | Miss | Hit | Faster hits |
+| --- | ---: | ---: | ---: | ---: |
+| O0 | 197.20 | 381.85 | 173.02 | 33/40 |
+| O3 | 285.31 | 446.30 | 166.53 | 39/40 |
+| All | 238.01 | 414.75 | 172.30 | 72/80 |
+
+All 80 triples matched. Misses are expensive because dependency
+probes run again before publication. Fresh linking remains a floor
+on tiny build times. Keep the cache opt-in and measure uncached
+performance separately.
+
+A new test build of the five store tests inside the compiler binary
+took 158 s with a different dev-dependency feature set, including a
+rebuild of Ruff and ty. Moving the native driver into its own crate
+took 10.92 s for the first isolated test build. Reusing its staging
+directory helper removed the test-only filesystem dependency.
+The resulting isolated test run took 1.72 s with SHA-256 already built.
+These are observed local development timings with different initial
+artifacts, not controlled cold-build ratios.

@@ -789,3 +789,44 @@ streamed this input with 1,818,236,318 instructions in default mode and
 3,232 KiB peak RSS. Portable Codon retired 5,650,273,916 instructions
 under Callgrind. Ordinary release Codon used 502,472 KiB. CPython
 used 2,045,824 KiB.
+
+## Private record streaming
+
+Use the float baseline above with `--rounds 12` for the first pass,
+then `--rounds 18` on CPU 4 and `--rounds 12 --skip-instructions` on
+CPU 3 for the final pass. Each row measures a separate paired series
+in wall milliseconds. Every result in each series matched the CPython
+coordinate string. Compare within rows because host load varies.
+
+| CPU | Policy and data | Saved Imre | Rewrite | Codon | Wins vs saved | Wins vs Codon | Instructions |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 4 | [First Python](stream-first/float/python/summary.json) | 213.76 | 290.70 | 1217.54 | 1/12 | 12/12 | 2,311,708,507 |
+| 4 | [First wrap64](stream-first/float/wrap64/summary.json) | 200.78 | 294.33 | 1171.92 | 0/12 | 12/12 | 2,311,708,798 |
+| 4 | [Python](stream-local/float/python/summary.json) | 200.68 | 199.49 | 1040.17 | 9/18 | 18/18 | 1,788,533,761 |
+| 4 | [wrap64](stream-local/float/wrap64/summary.json) | 204.80 | 206.48 | 1058.04 | 4/18 | 18/18 | 1,788,530,718 |
+| 3 | [Python](stream-local-core3/float/python/summary.json) | 306.03 | 302.23 | 1592.21 | 5/12 | 12/12 | — |
+| 3 | [wrap64](stream-local-core3/float/wrap64/summary.json) | 477.35 | 519.32 | 3438.74 | 3/12 | 12/12 | — |
+
+The first wrap64 timing overlapped a separate short development run
+on CPU 4. Use the last four rows for the comparison. The final
+executables are byte-identical across integer policies. Each is 16,888
+bytes before shared dependencies and used 1,152 KiB peak RSS. This
+restores the saved compiler's approximate throughput. There is no
+consistent speed advantage against that compiler. Against the initial
+rewrite the profile fell from 5.74 billion to 1.79 billion instructions
+and calls at the `GC_malloc_kind` layer fell from 10,000,007 to four.
+The optimized plan has one managed seed and one frame row. On this
+target `nm -D` shows `sincos` after disabling math errno. Inspect
+the optimized LLVM loop with `--emit-llvm`. It still checks the divisor.
+
+The following optional probe checks the system libm directly on GNU/Linux.
+
+```sh
+clang -O3 -fno-fast-math -Wall -Wextra -Werror benchmarks/rewrite/trig_probe.c -lm -o /tmp/imre-trig-probe
+/tmp/imre-trig-probe
+```
+
+On glibc 2.41 all ten million indices, quadrant neighbors and finite
+values among ten million sampled bit patterns agreed bit for bit.
+Run `tests/rewrite/native.py --case stream-math --case transcendental-pair`
+with the usual compiler and Clang flags for the CPython comparisons.

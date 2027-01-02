@@ -24,6 +24,142 @@ def lines(*rows):
 
 
 SAME = {
+    "stream-index": """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        a=build(1)
+        b=build(1)
+        print(a is b,a.v,b.v,build(253).v)
+        a.bump()
+        print(a.v,b.v)
+    """,
+    "stream-appended": """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[]
+            for i in range(n): rows.append(Box(i))
+            for x in rows: x.bump()
+            acc=rows[0]
+            for item in rows[1:]: acc=acc.merge(item)
+            return acc
+        print(build(2).v,build(11).v)
+    """,
+    "stream-free": """
+        class Vector:
+            def __init__(self,i):
+                self.v=i
+                self.w=-2
+        def change(x): x.w+=x.v
+        def update(acc,x):
+            acc.v+=x.w
+            acc.w-=x.v
+            return acc
+        def work(n):
+            xs=[Vector(i) for i in range(n)]
+            for x in xs: change(x)
+            for x in xs: change(x)
+            acc=xs[0]
+            for x in xs[1:]: acc=update(acc,x)
+            return acc
+        r=work(155)
+        print(r.v,r.w)
+    """,
+    "stream-escaped": """
+        saved=[]
+        class Box:
+            def __init__(self,i): self.v=i; saved.append(self)
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        x=build(6)
+        print(x is saved[0],x.v,len(saved))
+        for item in saved: print(item.v)
+    """,
+    "stream-choice": """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return other
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        print(build(7).v)
+    """,
+    "stream-math": """
+        from math import sin,cos,sqrt
+        class Radius:
+            def __init__(self,n):
+                self.u=cos(n)
+                self.v=sin(n)
+            def scale(self):
+                z=sqrt(self.v*self.v+self.u*self.u)
+                self.u/=z
+                self.v/=z
+            def add(self,y):
+                self.u+=y.u
+                self.v+=y.v
+                return self
+        def run(n):
+            points=[Radius(i) for i in range(n)]
+            for p in points: p.scale()
+            acc=points[0]
+            for q in points[1:]: acc=acc.add(q)
+            return acc
+        v=run(1000)
+        print(v.u,v.v)
+    """,
+    "transcendental-pair": """
+        from math import sin,cos,log
+        def pair(x):
+            print(sin(x),cos(x))
+        for x in [-0.,2.4,-1.5,5e-324,1e-99,1e99,1.7976931348623157e308]:
+            pair(x)
+            if x>0: print(log(x),x**0.5)
+    """,
     "hook-delimiter": """
         class T:
             def __repr__(self): return '#'
@@ -2047,6 +2183,96 @@ CASES = {
     ),
 }
 ERRORS = {
+    "stream-empty": (
+        """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        print(build(4).v)
+        print(build(0).v)
+    """,
+        "IndexError",
+    ),
+    "stream-negative": (
+        """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v+=7
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        print(build(-1).v)
+    """,
+        "IndexError",
+    ),
+    "stream-precedence": (
+        """
+        from math import sqrt
+        class Box:
+            def __init__(self,i): self.v=1.0/(i-4)
+            def bump(self): self.v=sqrt(self.v)
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        print(build(8).v)
+    """,
+        "ZeroDivisionError",
+    ),
+    "stream-map-error": (
+        """
+        class Box:
+            def __init__(self,i): self.v=i
+            def bump(self): self.v=1.0/(self.v-4)
+            def merge(self,other):
+                self.v=self.v-other.v if self.v>20 else self.v+other.v
+                return self
+        def fold(rows):
+            total=rows[0]
+            for other in rows[1:]:
+                total=total.merge(other)
+            return total
+        def build(n):
+            rows=[None]*n
+            for i in range(n): rows[i]=Box(i)
+            for x in rows: x.bump()
+            return fold(rows)
+        print(build(7).v)
+    """,
+        "ZeroDivisionError",
+    ),
     "hook-delimiter-error": (
         """
         class T:

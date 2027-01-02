@@ -401,3 +401,13 @@ fn aliases(body: &Body, frame: &Frame, param: Value, a: &Analysis) -> Vec<Alias>
     }
     values
 }
+
+/// A read through a block argument is a read of the same private
+/// receiver only if every live predecessor supplies that receiver.
+/// Keep "may alias" and "must alias" separate for partial joins.
+pub(super) fn receiver_copies(a: &Analysis, body: &Body, frame: &Frame, param: Value) -> Vec<bool> {
+    aliases(body, frame, param, a)
+        .into_iter()
+        .map(|x| x == Alias::THIS)
+        .collect()
+}

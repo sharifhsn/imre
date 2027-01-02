@@ -120,6 +120,12 @@ fn clang(tr: &Translation, opts: &Options, output: &Path, llvm: bool) -> Result<
         "-",
         "-ffp-contract=off",
         "-fno-fast-math",
+        // Domain and overflow errors are explicit in the emitted ABI.
+        // Python never observes the C math errno here. Leave the libm
+        // power and log algorithms intact, including constant exponents.
+        "-fno-math-errno",
+        "-fno-builtin-pow",
+        "-fno-builtin-log",
         "-ffunction-sections",
         "-fdata-sections",
     ])

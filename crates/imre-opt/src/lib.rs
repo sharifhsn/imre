@@ -13,6 +13,7 @@ mod specialize;
 pub use specialize::{Budget, specialize};
 mod reductions;
 mod repeat;
+mod stream;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
@@ -21,6 +22,7 @@ pub struct Statistics {
     pub shortened_reductions: usize,
     pub repeated_regions: usize,
     pub forwarded_copies: usize,
+    pub streamed_collections: usize,
     pub revised_bodies: usize,
     pub versions: usize,
     pub guarded_regions: usize,
@@ -40,6 +42,8 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         return Ok((a, report));
     }
     let mut edits = vec![];
+    let zero = p.intern("0");
+    let one = p.intern("1");
     let replay = imre_analysis::Replay::new(p, &a);
     for index in 0..p.functions.len() {
         let f = Func::at(index);
@@ -54,6 +58,12 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
             continue;
         }
         let graph = imre_ir::verify_body(code)?;
+        if let Some(e) = stream::rewrite(p, &a, f, &graph, zero, one)? {
+            edits.push((index, e.finish()?));
+            report.streamed_collections += 1;
+            report.revised_bodies += 1;
+            continue;
+        }
         let mut revision = None;
         let shortened = reductions::rewrite(p, &a, f, &graph, &mut revision);
         report.shortened_reductions += shortened;

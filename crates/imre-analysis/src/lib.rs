@@ -19,6 +19,8 @@ pub use facts::*;
 mod frequency;
 mod induction;
 mod lifetime;
+mod local;
+pub use local::LocalEffects;
 pub mod loops;
 mod presence;
 mod replay;

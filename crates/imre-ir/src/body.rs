@@ -210,6 +210,24 @@ impl Builder {
         builder
     }
 
+    /// Make the original function the slow arm of an entry guard.
+    /// The new prefix still defines every argument and dominates the
+    /// original operations. Existing value, edge and call IDs are stable.
+    pub fn guard_entry(&mut self) -> Result<BlockId, String> {
+        if self.edges.iter().any(|(b, _)| *b == Body::ENTRY) {
+            return Err("cannot guard a re-entered entry block".into());
+        }
+        let entry = &mut self.blocks[Body::ENTRY.index()];
+        let old = Draft {
+            params: vec![],
+            ops: std::mem::take(&mut entry.ops),
+            end: entry.end.take(),
+        };
+        let next = BlockId::at(self.blocks.len());
+        self.blocks.push(old);
+        Ok(next)
+    }
+
     /// Leave the prefix through `value` in its original block with an
     /// open terminator. Move the suffix and outgoing edges intact. In
     /// particular, projections restricted to an incoming edge can stay

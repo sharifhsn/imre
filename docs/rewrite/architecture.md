@@ -452,3 +452,42 @@ emissions. Filtering permits zero. A second resize or mutable source
 widens the result. This evidence is separate from the capacity hint.
 It informs range endpoints, enumeration indices and arithmetic through
 calls. It does not authorize unchecked stores.
+
+## Interleaving private production and consumption
+
+`Analysis::local_fields` answers a conditional question. Given concrete,
+private, distinct record arguments and scalar parameters, which writes
+can escape the call, can it fail and does every successful return forward
+the first receiver? It reuses the receiver provenance graph of the
+initialization analysis. Every access must name a definitely initialized
+numeric field through a proven receiver copy, with ordinary attribute
+semantics. Readiness, type lookup, numeric totality, explicit exceptional
+edges and a finite control-flow proof all matter. An unknown call,
+recursive body, descriptor, observable identity, finalizer or publication
+blocks the proof. A rejected query gives no permission to reorder work.
+
+The first consumer scans the whole SSA region with roles for a count,
+the collection, the current element, the first element and the updated
+accumulator. Use the verified cursor, single entry and single back
+edge. Interpret all block arguments and account for each operation.
+The producer must allocate a fresh record per distinct position and
+write each position once. A repeated one-slot list filled by index
+requires the exact same count as its range. Empty lists and comprehension
+builders admit one ordered append per position. Intermediate traversals
+may update the current row. The final state must start at the first
+element, fold the suffix in order and keep the first object's identity.
+A helper can supply that reduction. Method names, field counts, numeric
+representations and the arithmetic inside each admitted stage are
+independent of the schedule.
+
+The number of row visits and calls per stage stays fixed. At most one
+stage may fail. This preserves its first failing index. As elsewhere,
+failure to allocate an eliminated temporary under memory pressure is
+outside the optimization contract. Preserve the original program behind
+a count guard for nonpositive and oversized inputs. Retain the seed
+allocation separately, use the normal calls in the fused loop, solve
+again and let the ordinary lifetime analysis choose scratch storage.
+No backend directive grants a record stack lifetime. The physical graph
+still verifies every choice. Additional forms such as a reducer that
+changes the identity of its accumulator, nested iteration, nonnumeric
+fields and captured kernels currently take the original path.

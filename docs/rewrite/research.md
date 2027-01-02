@@ -637,3 +637,22 @@ motivate accounting for **every** collection use. Reject an unclassified
 alias or call. Even in a private region two fallible stages can reverse
 the first visible exception. Preserve stage-local order and require a
 proof that all but at most one stage are total on the proposed inputs.
+
+## Math library observability
+
+[LLVM 228793](https://github.com/llvm/llvm-project/pull/228793) and
+[237813](https://github.com/llvm/llvm-project/pull/237813) discuss the
+memory and ordering obligations of combining two calls when a C caller
+can inspect `errno`. [253869](https://github.com/llvm/llvm-project/pull/253869)
+explains the hazards of merging conflicting declaration attributes across
+LLVM modules. Emit one consistently compiled translation unit. Revisit
+these flags if linking bitcode from a component that observes math
+`errno`. [CPython 156968](https://github.com/python/cpython/pull/156968)
+describes platform differences in how math libraries signal errors.
+Imre tests inputs and results explicitly. It still observes `errno` from
+system calls such as random seeding. Do not infer portable bit equality
+from one libc. [LLVM 95736](https://github.com/llvm/llvm-project/pull/95736)
+illustrates the precision tradeoffs in implementing just one function.
+Retain the system power and log implementations, disable contraction and
+fast math, and validate the local paired sine and cosine implementation
+on the benchmark's complete domain and a wider deterministic sample.

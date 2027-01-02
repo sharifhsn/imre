@@ -40,7 +40,14 @@ pub(super) fn refine(
     {
         // This finite domain is valid for every visit to the edge,
         // even when the unguarded fact widens during a later solve.
-        fact.interval = crate::Interval::new(0, i64::from(limit));
+        // Intersect the input with the guard. A positive constant
+        // remains positive when the bound admits zero.
+        let upper = i64::from(limit);
+        let lo = fact.interval.min.unwrap_or(0).max(0);
+        let hi = fact.interval.max.unwrap_or(upper).min(upper);
+        if lo <= hi {
+            fact.interval = crate::Interval::new(lo, hi);
+        }
     } else if truth && same(test) {
         *fact = fact.without(Kind::None).without(Kind::Unbound);
     } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {

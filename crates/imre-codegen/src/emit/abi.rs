@@ -497,6 +497,10 @@ impl Modules {
                     ..
                 } => writeln!(out, "struct obj_{id} {{ {} table; }};", t(*table)).unwrap(),
                 Iterator {
+                    source: Traversal::Parts(_),
+                    ..
+                } => writeln!(out, "struct obj_{id} {{ span_parts parts; }};").unwrap(),
+                Iterator {
                     source: Traversal::File(_),
                     ..
                 } => writeln!(out, "struct obj_{id} {{ im_file file; }};").unwrap(),

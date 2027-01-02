@@ -530,6 +530,18 @@ impl Builder {
         Ok(())
     }
 
+    /// Switch only the output contract. Leave operand and exception
+    /// edges untouched, including the location of the original call.
+    pub fn pull(&mut self, call: Value) -> Result<(), String> {
+        let op = &mut self.body.insts[call.index()].op;
+        *op = Op::Pull(match *op {
+            Op::Call => None,
+            Op::CallNamed(k) => Some(k),
+            _ => return Err("expected iterable producer".into()),
+        });
+        Ok(())
+    }
+
     /// Fold a single-use unary call into its comparison. Callers prove
     /// that the inputs are scalar, with no intervening effects. Preserve
     /// the location of the potentially raising computation.

@@ -86,9 +86,15 @@ impl Solver<'_> {
         let p = self.p;
         let operands = &p.function(site.function).body.args(site.value)[1..];
         let keywords = match op {
-            Op::CallNamed(k) => p.keywords[k.index()].as_slice(),
+            Op::CallNamed(k) | Op::Pull(Some(k)) => p.keywords[k.index()].as_slice(),
             _ => &[],
         };
+        if matches!(op, Op::Pull(_))
+            && !kinds.is_empty()
+            && !matches!(kinds,[Kind::Member(Member::Span(m))] if m.op.result()==crate::SpanResult::Parts)
+        {
+            return self.unknown(site, "invalid iterator producer");
+        }
         // A previous visit may have seen only failing alternatives.
         // Recompute this obligation when the target set grows.
         if kinds.len() > 1 {
@@ -310,11 +316,19 @@ impl Solver<'_> {
                             Fact::of(method.receiver())
                         }
                         SpanResult::Parts => {
-                            self.init_length(site, Some(Interval::LENGTH));
+                            let result = if matches!(op, Op::Pull(_)) {
+                                self.out
+                                    .adapters
+                                    .insert(site, crate::Adapter::Parts(method));
+                                Kind::Iterator
+                            } else {
+                                self.init_length(site, Some(Interval::LENGTH));
+                                Kind::List
+                            };
                             self.write(Place::Element(site), &Fact::of(method.receiver()));
                             self.effect(Obs::Allocate(site));
                             self.effect(Obs::Raise);
-                            Fact::object(Kind::List, site)
+                            Fact::object(result, site)
                         }
                     }
                 }

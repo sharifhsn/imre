@@ -999,7 +999,7 @@ impl Selector<'_> {
             {
                 Action::Truncate
             }
-            Op::Call | Op::CallNamed(_) => self.call_action(
+            Op::Call | Op::CallNamed(_) | Op::Pull(_) => self.call_action(
                 site,
                 frame.fact(args[0]).kind().ok_or("unbounded dynamic call")?,
             )?,

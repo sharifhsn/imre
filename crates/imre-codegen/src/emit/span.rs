@@ -82,27 +82,27 @@ impl Emit<'_> {
                 format!("span_remove({s},{},{})", a.code, m.op == RemoveSuffix)
             }
             Split | SplitLines => {
-                let Layout::List(element, _) = self.layout(dst.ty) else {
-                    return Err("missing split storage".into());
-                };
-                let id = t(dst.ty);
-                let append = self.convert(&View::new(ty, "part"), *element)?;
-                writeln!(out, " {{ word pos=0; text part;").unwrap();
-                let next = if m.op == Split {
-                    let chars = self.span_set(m, first)?;
-                    let count = self.span_count(second, "-1", false)?;
-                    writeln!(out, " span_set sep={chars}; word limit={count};").unwrap();
-                    format!("span_split({s},&pos,{binary},sep,&limit,&part)")
-                } else {
+                let lines = m.op == SplitLines;
+                let setup = if lines {
                     let keep = self.span_count(first, "false", true)?;
-                    writeln!(out, " bool keep={keep};").unwrap();
-                    format!("span_line({s},&pos,{binary},keep,&part)")
+                    format!("span_start({s},(span_set){{0}},{keep})")
+                } else {
+                    let sep = self.span_set(m, first)?;
+                    let count = self.span_count(second, "-1", false)?;
+                    format!("span_start({s},{sep},{count})")
                 };
-                writeln!(
-                    out,
-                    " {v}=new_{id}(4); while({next}) append_{id}({v},{append}); }}"
-                )
-                .unwrap();
+                match self.layout(dst.ty) {
+                    Layout::Iterator {
+                        source: Traversal::Parts(_),
+                        ..
+                    } => writeln!(out, " {v}->parts={setup};").unwrap(),
+                    Layout::List(element, _) => {
+                        let id = t(dst.ty);
+                        let append = self.convert(&View::new(ty, "part"), *element)?;
+                        writeln!(out," {{ span_parts cursor={setup}; text part; {v}=new_{id}(4); while(span_pull(&cursor,{binary},{lines},&part)) append_{id}({v},{append}); }}").unwrap();
+                    }
+                    _ => return Err("missing split storage".into()),
+                }
                 v.clone()
             }
             Join => self.span_join(ty, s, &params[0], dst, out)?,

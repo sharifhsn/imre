@@ -1921,3 +1921,21 @@ Internal times were 926, 956 and 940 ms. The small differences are
 inconclusive. The prefix profiles counted 3,709 GC_malloc and 533
 GC_realloc calls in either Imre policy. Separate corpus runs from TAQ
 as words and from the program that computes statistics.
+
+### Private iterable results
+
+Use `benchmarks/rewrite/compare.py` with `--case word_count --rounds 6`,
+`--base "$OUT" --apps "$OUT/sources"` and a new output directory for each
+of the two runs above. Include `--skip-instructions` only for the full
+run. The driver checks the input digest as well as each executable.
+
+The [prefix](words/pull-quick) shows GC_malloc calls dropping from 3,709
+to 11 and GC_realloc from 533 to 3. Default instructions went from
+8.97M to 8.00M and wrap64 from 8.75M to 7.89M. The [full run](words/pull-full)
+compares each policy with its saved baseline and Codon on CPU 1.
+Default median process times in ms were 1,061 / 1,193 / 1,159.
+The corresponding wrap64 times were 1,384 / 2,364 / 2,310. Candidate
+wins against Codon were 5/6 and 6/6, against the respective baselines
+3/6 and 6/6. Host speeds varied substantially even within one batch.
+These are provisional timing advantages, especially for default mode.
+The two policy batches cannot establish a relative policy speedup.

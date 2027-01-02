@@ -360,7 +360,7 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
             {
                 return Err("invalid map application signature".into());
             }
-            Op::CallNamed(k)
+            Op::CallNamed(k) | Op::Pull(Some(k))
                 if program
                     .keywords
                     .get(k.index())

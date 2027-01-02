@@ -74,6 +74,9 @@ pub enum Op {
     FitsIndex(u32),
     Call,
     CallNamed(Keywords),
+    /// Evaluate an exact native producer as its single-use iterator.
+    /// Setup and validation stay at the original call's unwind point.
+    Pull(Option<Keywords>),
     List,
     /// Empty builder for a single iterable. The operand may supply
     /// a capacity estimate only. Every actual append remains explicit.
@@ -414,6 +417,7 @@ impl Op {
                 | Self::Delete(_)
                 | Self::SetIndex
                 | Self::CallNamed(_)
+                | Self::Pull(_)
                 | Self::Import(_)
                 | Self::ImportChild(_)
                 | Self::Truth
@@ -472,7 +476,7 @@ impl Op {
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Map(_) => arity >= 3,
-            Call | CallNamed(_) => arity >= 1,
+            Call | CallNamed(_) | Pull(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),
             JoinText | Tuple | List | SetLiteral | Function(_) | Class(_) => true,
         }

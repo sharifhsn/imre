@@ -50,6 +50,7 @@ impl Ty {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Traversal {
     File(imre_analysis::Stream),
+    Parts(imre_analysis::SpanMethod),
     Generator(Func),
     Sequence(Ty),
     Enumerate {
@@ -68,7 +69,7 @@ impl Traversal {
     pub fn inputs(&self) -> &[Ty] {
         match self {
             Self::Sequence(t) | Self::Enumerate { input: t, .. } => std::slice::from_ref(t),
-            Self::File(_) | Self::Generator(_) => &[],
+            Self::Parts(_) | Self::File(_) | Self::Generator(_) => &[],
             Self::Zip(inputs) | Self::Map { inputs, .. } => inputs,
         }
     }

@@ -318,6 +318,7 @@ impl Solver<'_> {
                     }
                     self.apply_map(root, f)
                 }
+                Some(Adapter::Parts(_)) => continue,
                 Some(Adapter::File(_)) => {
                     self.effect(Obs::External);
                     self.effect(Obs::Raise);
@@ -372,7 +373,9 @@ impl Solver<'_> {
         }
         let tuple = site.product();
         let n = match adapter {
-            Adapter::Generator(_) | Adapter::File(_) => unreachable!("separate function binding"),
+            Adapter::Generator(_) | Adapter::File(_) | Adapter::Parts(_) => {
+                unreachable!("separate function binding")
+            }
             Adapter::Map(_) => {
                 self.write(Place::Callback(site), &args[0]);
                 for (i, lane) in args[2..].iter().enumerate() {
@@ -439,6 +442,7 @@ impl Solver<'_> {
         use imre_ir::Builtin;
         if let Some(adapter) = self.out.adapters.get(&root) {
             return Some(S::Fixed(Kind::Native(match adapter {
+                Adapter::Parts(_) => return Some(S::Fixed(Kind::Implicit(I::ListIterator))),
                 Adapter::File(kind) => return Some(S::Fixed(Kind::Implicit(I::Stream(*kind)))),
                 Adapter::Generator(_) => return Some(S::Fixed(Kind::Implicit(I::Generator))),
                 Adapter::Zip(_) => Builtin::Zip,

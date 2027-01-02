@@ -82,6 +82,7 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         }
         report.fused_predicates += predicates::rewrite(code, a.frame(f), &graph, &mut revision)?;
         report.forwarded_copies += copies::rewrite(code, a.frame(f), &graph, &mut revision)?;
+        report.streamed_collections += adapters::pull(code, a.frame(f), &graph, &mut revision)?;
         if let Some(edit) = revision {
             report.revised_bodies += 1;
             edits.push((index, edit.finish()?));

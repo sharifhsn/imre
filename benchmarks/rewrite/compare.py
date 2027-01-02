@@ -54,6 +54,8 @@ def run(opts, case, policy):
             "codon": ref["native"]["codon"]["sha256"],
             "clang": digest(opts.clang),
         }
+        if case == "word_count":
+            identity["input_sha256"] = ref["input_sha256"]
         for key, value in identity.items():
             if manifest[key] != value:
                 raise ValueError(f"incompatible prior run for {case}/{policy}: {key}")
@@ -70,6 +72,10 @@ def run(opts, case, policy):
         if digest(path) != sha:
             raise ValueError(f"baseline mismatch for {path}")
     operands = ref["args"]
+    if case == "word_count":
+        if operands != ["words.txt"] or digest(base / "words.txt") != ref["input_sha256"]:
+            raise ValueError("word_count input differs from the reference run")
+        (work / "words.txt").symlink_to(base / "words.txt")
     binary = work / mode
     llvm = binary.with_suffix(".ll")
     stages = work / (mode + ".stages")
@@ -150,6 +156,10 @@ def run(opts, case, policy):
             stats["physical_methods"] = symbol_counts(work, mode, {"main": "main"})
         record["profile"] = stats
         print(case, mode, stats["instructions"], stats["observed_calls"], flush=True)
+    if case == "word_count":
+        record["input_sha256"] = digest(work / "words.txt")
+        if record["input_sha256"] != ref["input_sha256"]:
+            raise ValueError("word_count input changed while measuring")
     write(work / "summary.json", record)
 
 

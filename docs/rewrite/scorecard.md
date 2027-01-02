@@ -84,7 +84,7 @@ A plan alone never establishes a runtime win.
 | Set partition | 3 | 14,650 / 21,276 | 12,446 / 21,276 | [Full size 15](../../benchmarks/rewrite/partition-15/set_partition/summary.json), both won 6/6 after earlier size-12 loss |
 | Mandelbrot | 2 | unscored | — | Full checksum matched 1189854432. Profile the threshold and pixel storage |
 | Chaos | 0 | blocked | — | String interpolation, unary and binary operations. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
-| Word count | 1 | 940 / 961 | 966 / 961 | [16 MiB corpus](../../benchmarks/rewrite/words/baseline). Inconclusive. Temporary lists dominate allocations |
+| Word count | 1 | 1,061 / 1,159 | 1,384 / 2,310 | [16 MiB corpus](../../benchmarks/rewrite/words/pull-full). Won 5/6 and 6/6 with high timing variance. Confirm on quieter host |
 | TAQ | 0 | blocked | — | Python statistics and its dependencies |
 | Sum (historical) | 1 | unscored | — | Separate process and tiny kernel. [Old kernel loss](../../benchmarks/codon_native/results/2027-01-01/README.md) |
 

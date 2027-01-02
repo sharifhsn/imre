@@ -315,7 +315,7 @@ impl Solver<'_> {
                 )
             }
             Op::Truth => Fact::boolean(args[0].truth()),
-            Op::Call | Op::CallNamed(_) => self.call(site, op, args),
+            Op::Call | Op::CallNamed(_) | Op::Pull(_) => self.call(site, op, args),
             Op::ListBuilder => {
                 self.built_length(site, &args[0]);
                 self.effect(Obs::Allocate(site));

@@ -78,7 +78,6 @@ static inline bool span_split(text s,word *pos,bool binary,span_set sep,word *li
     if (a<0) return false;
     if (sep.explicit_chars) {
         text x=sep.chars;
-        if (!x.n) fail("ValueError","empty separator");
         if (*limit!=0) for(word b=a;b<=s.n-x.n;) {
             const char *p=(const char *)memchr(s.p+b,x.p[0],(size_t)(s.n-x.n-b+1));
             if (!p) break;
@@ -127,4 +126,16 @@ static inline text span_join(text sep,const text *parts,word count) {
         if (parts[i].n) { memcpy(q,parts[i].p,(size_t)parts[i].n); q+=parts[i].n; }
     }
     return (text){p,total};
+}
+
+// Both consumers share the same validation point and scan state. An
+// empty separator raises even if the first pull would be unreachable.
+typedef struct {text source; span_set sep; word pos, option;} span_parts;
+static inline span_parts span_start(text s,span_set sep,word option) {
+    if (sep.explicit_chars && !sep.chars.n) fail("ValueError","empty separator");
+    return (span_parts){s,sep,0,option};
+}
+static inline bool span_pull(span_parts *x,bool binary,bool lines,text *item) {
+    if (lines) return span_line(x->source,&x->pos,binary,x->option!=0,item);
+    return span_split(x->source,&x->pos,binary,x->sep,&x->option,item);
 }

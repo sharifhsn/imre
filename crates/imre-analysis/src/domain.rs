@@ -113,6 +113,7 @@ impl Site {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
     File(crate::Stream),
+    Parts(crate::SpanMethod),
     Generator(Func),
     Enumerate,
     Zip(u32),

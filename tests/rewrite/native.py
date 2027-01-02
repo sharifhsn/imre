@@ -87,6 +87,65 @@ def widened_calls():
 
 
 SAME = {
+    "pull_text": """
+        def collect(s, n):
+            found=[]
+            for word in s.split(maxsplit=n):
+                found.append(word)
+            print(found)
+            for field in s.split(maxsplit=n,sep=":"):
+                print(repr(field))
+            for line in s.splitlines(keepends=True):
+                print(repr(line))
+        collect("    aé 汉:b ::\\u3000c ::\\r\\nd\\re:\\n", -1)
+        collect(":", 0)
+        collect("", 2)
+        collect("one two three أربع",1)
+    """,
+    "pull_bytes": """
+        def fields(s, sep):
+            for x in s.split(sep):
+                if x == b"quit": break
+                print(x)
+            else: print("end")
+        fields(b"\\xff\\0\\0quit\\0end", b"\\0")
+        fields(b"1\\xff\\x002\\xff\\x00", b"\\xff\\x00")
+        try:
+            fields(b"",b"")
+        except ValueError as e:
+            print(str(e))
+        for b in b"\\r\\nA\\x85\\t\\n".splitlines(False):
+            print(b)
+    """,
+    "pull_observed": """
+        parts="a b".split()
+        for i in range(2):
+            for p in parts:
+                print(p)
+            parts.append("c")
+        print(parts)
+        def gen(x):
+            for p in x.split():
+                yield p
+        print(list(gen("a b c")))
+    """,
+    "pull_unwind": """
+        def val(n):
+            print("arg",n)
+            return n
+        def run(s, sep):
+            try:
+                for x in s.split(sep, maxsplit=val(0)):
+                    print("inner",x)
+                    break
+            except ValueError as e:
+                print(str(e))
+        run("x", "")
+        run("x y", " ")
+        for item in "a b".split():
+            for inner in item.splitlines():
+                print(inner)
+    """,
     "file_context": """
         with open("text", "x", encoding="utf-8") as w:
             print(w.write("a\\r\\nb\\rc\\n🚀 👋"))

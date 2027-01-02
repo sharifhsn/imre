@@ -744,7 +744,9 @@ impl Emit<'_> {
             }
             Member(imre_analysis::Member::Span(method)) => {
                 let keys = match self.code().op(v) {
-                    Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
+                    Op::CallNamed(keys) | Op::Pull(Some(keys)) => {
+                        self.p.program.keywords[keys.index()].as_slice()
+                    }
                     _ => &[],
                 };
                 self.span_call(*method, args, keys, result, out)?

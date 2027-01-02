@@ -442,6 +442,7 @@ impl<'a> Selector<'a> {
                 }
                 let item = self.slot_type(root, Place::Element)?;
                 let source = match kind {
+                    Some(Adapter::Parts(method)) => Traversal::Parts(method),
                     Some(Adapter::File(stream)) => Traversal::File(stream),
                     Some(Adapter::Generator(f)) => {
                         let (ty, _) = self.generator(f)?;

@@ -176,3 +176,34 @@ fn a_delegated_expression_does_not_require_an_exception_for_a_normal_return() {
         assert!(a.raised_completions.is_empty());
     }
 }
+
+#[test]
+fn pull_only_an_immediately_consumed_private_sequence() {
+    let (p, a, stats) = run(r#"
+def test(s):
+    for x in s.split(maxsplit=1):
+        print(x)
+    for y in s.splitlines():
+        break
+    parts=s.split()
+    for i in range(2):
+        for x in parts:
+            print(x)
+        parts.append("end")
+test("a b c")
+"#);
+    let pulled = a
+        .adapters
+        .iter()
+        .filter(|(_, ad)| matches!(ad, Adapter::Parts(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(pulled.len(), 2);
+    assert_eq!(stats.streamed_collections, 2);
+    for (site, _) in pulled {
+        let code = &p.function(site.function).body;
+        let graph = imre_ir::verify_body(code).unwrap();
+        assert!(matches!(code.op(site.value), Op::Pull(_)));
+        assert_eq!(code.op(graph.sole_user(site.value).unwrap()), Op::Iter);
+        assert_eq!(a.value(*site).kind(), Some(Kind::Iterator));
+    }
+}

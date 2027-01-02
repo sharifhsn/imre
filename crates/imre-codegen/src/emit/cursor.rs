@@ -33,7 +33,7 @@ impl Emit<'_> {
         };
         let v = &dst.code;
         let lanes = match source {
-            Traversal::File(_) | Traversal::Generator(_) => {
+            Traversal::Parts(_) | Traversal::File(_) | Traversal::Generator(_) => {
                 return Err("cursor requires a dedicated factory".into());
             }
             Traversal::Sequence(_) => &args[args.len() - 1..],
@@ -120,7 +120,7 @@ impl Emit<'_> {
     pub(super) fn forwards_stop(&self, source: &Traversal) -> bool {
         match source {
             Traversal::Generator(_) | Traversal::Map { .. } => true,
-            Traversal::File(_) | Traversal::Sequence(_) => false,
+            Traversal::Parts(_) | Traversal::File(_) | Traversal::Sequence(_) => false,
             Traversal::Enumerate { .. } | Traversal::Zip(_) => source
                 .inputs()
                 .iter()
@@ -201,6 +201,13 @@ impl Emit<'_> {
                     }
                     continue;
                 }
+                Traversal::Parts(method) => writeln!(
+                    out,
+                    " step.ready=span_pull(&x->parts,{},{},&step.item);",
+                    method.binary,
+                    method.op == imre_analysis::SpanOp::SplitLines
+                )
+                .unwrap(),
                 Traversal::File(_) => out.push_str(
                     " step.item=im_file_read(&x->file,-1,true); step.ready=step.item.n!=0;\n",
                 ),

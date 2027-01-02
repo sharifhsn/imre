@@ -239,6 +239,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         inst.allocation,
                         crate::Allocation::Buffer | crate::Allocation::Packed
                     ) || matches!(inst.action, Action::Iterator | Action::New(..))
+                        || matches!(body.op(v), Op::Pull(_))
                         || (matches!(inst.action, Action::Member(imre_analysis::Member::View(_)))
                             && matches!(
                                 p.types.get(inst.ty),
@@ -602,8 +603,10 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         }
                         Action::Member(method @ imre_analysis::Member::Span(bound)) => {
                             let keys = match body.op(v) {
-                                Op::Call => &[][..],
-                                Op::CallNamed(k) => p.program.keywords[k.index()].as_slice(),
+                                Op::Call | Op::Pull(None) => &[][..],
+                                Op::CallNamed(k) | Op::Pull(Some(k)) => {
+                                    p.program.keywords[k.index()].as_slice()
+                                }
                                 _ => {
                                     return Err(
                                         err("bound sequence operation without call".into()),
@@ -612,9 +615,17 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             };
                             let receiver = Ty::span_receiver(*bound);
                             bound.bind(p.program, &args[1..], keys).map_err(err)?;
+                            let valid = if matches!(body.op(v), Op::Pull(_)) {
+                                bound.op.result() == imre_analysis::SpanResult::Parts
+                                    && a.adapters.get(&site)
+                                        == Some(&imre_analysis::Adapter::Parts(*bound))
+                                    && matches!(p.types.get(inst.ty),Layout::Iterator{source:crate::Traversal::Parts(m),item,..} if m==bound && *item==receiver)
+                            } else {
+                                p.types.get(inst.ty).exact_kind() == Some(bound.result())
+                            };
                             if p.types.get(input_type())
                                 != &Layout::Target(Kind::Member(*method), receiver)
-                                || p.types.get(inst.ty).exact_kind() != Some(bound.result())
+                                || !valid
                             {
                                 return Err(err("invalid bound sequence call ABI".into()));
                             }

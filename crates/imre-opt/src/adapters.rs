@@ -86,3 +86,41 @@ impl Map {
         e.end(b, Term::Jump(next), at);
     }
 }
+
+/// Immutable producers with no visible list may supply a private cursor.
+/// One use in a different block is insufficient: a back edge there can
+/// request a fresh iteration of the same list on every pass. Adjacency
+/// also keeps intervening edits and suspension out of the proof.
+pub(super) fn pull(
+    body: &Body,
+    frame: &Frame,
+    graph: &imre_ir::Graph,
+    edit: &mut Option<Builder>,
+) -> Result<usize, String> {
+    use imre_analysis::{Member, SpanResult};
+    let mut n = 0;
+    for b in body.blocks().filter(|&b| frame.live(b)) {
+        for pair in body.ops(b).windows(2) {
+            let (call, it) = (pair[0], pair[1]);
+            if body.op(it) != Op::Iter
+                || !matches!(body.op(call), Op::Call | Op::CallNamed(_))
+                || graph.sole_user(call) != Some(it)
+                || frame.fact(call).kind() != Some(Kind::List)
+            {
+                continue;
+            }
+            let Some(Kind::Member(Member::Span(m))) = frame.fact(body.args(call)[0]).kind() else {
+                continue;
+            };
+            if m.op.result() != SpanResult::Parts {
+                continue;
+            }
+            let e = edit.get_or_insert_with(|| Builder::edit(body));
+            if e.op(it) == Op::Iter && e.op(call) == body.op(call) {
+                e.pull(call)?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}

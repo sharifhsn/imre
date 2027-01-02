@@ -55,6 +55,17 @@ impl Budget {
             {
                 8
             }
+            Action::Member(imre_analysis::Member::Span(_))
+                if matches!(
+                    types.get(inst.ty),
+                    Layout::Iterator {
+                        source: crate::Traversal::Parts(_),
+                        ..
+                    }
+                ) =>
+            {
+                64
+            }
             Action::Iterator => {
                 let Layout::Iterator { source, .. } = types.get(inst.ty) else {
                     return Allocation::Managed;

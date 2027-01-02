@@ -1,0 +1,112 @@
+{
+  "case": "word_count",
+  "policy": "wrap64",
+  "expected": "2498",
+  "cpu": [
+    2
+  ],
+  "source": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+  "args": [
+    "words.txt"
+  ],
+  "compiler": "d807fbeb1677c8bff6cca4b6ef5b7931456c18f031f9c9b72ce9b9d85ea20037",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 39184,
+    "sha256": "5664da890f7471f591d29f271de6a056e5aa189cec21d9f5ed7fef8e167c4f23",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "malloc": 0,
+      "calloc": 0,
+      "realloc": 0,
+      "free": 0,
+      "GC_malloc": 1,
+      "GC_malloc_atomic": 3,
+      "GC_realloc": 0,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.01,
+    "user_s": 0.0,
+    "sys_s": 0.0,
+    "peak_kib": 2560
+  },
+  "baseline": "2cf930c05e7f816a04f1bd2f478762188cdda34d0b1c93d955597b0c292a4b92",
+  "codon": "ffbe89bf5b32faff330401db0d9527a64a39751989941e39bb3255cc5302846c",
+  "median": {
+    "wall_ns": {
+      "candidate": 10402924.5,
+      "baseline": 11047597.0,
+      "codon": 23623845.5
+    },
+    "execution_ns": {
+      "candidate": 3615260.0,
+      "baseline": 3235220.5,
+      "codon": 2458096.0
+    }
+  },
+  "profile": {
+    "instructions": 7889506,
+    "observed_calls": {
+      "GC_malloc": 11,
+      "GC_malloc_atomic": 16,
+      "GC_malloc_kind": 32,
+      "GC_realloc": 3,
+      "calloc": 1,
+      "free": 8,
+      "malloc": 8,
+      "realloc": 3
+    },
+    "top_self": [
+      [
+        "main",
+        3921274
+      ],
+      [
+        "0x000000000000ae90",
+        687588
+      ],
+      [
+        "0x000000000000a220",
+        585392
+      ],
+      [
+        "0x0000000000163280",
+        434402
+      ],
+      [
+        "0x000000000000e870",
+        385138
+      ],
+      [
+        "0x0000000000162120",
+        335104
+      ],
+      [
+        "grow_t15(obj_t15*)",
+        319606
+      ],
+      [
+        "0x000000000000f230",
+        305360
+      ],
+      [
+        "0x000000000000a0a0",
+        108233
+      ],
+      [
+        "0x0000000000024740",
+        82160
+      ]
+    ]
+  },
+  "input_sha256": "93d3d0ac96f578ec846b259d58f1946d587be27ca4d065ca9031fd963349dae9"
+}

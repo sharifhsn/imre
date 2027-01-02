@@ -1,0 +1,57 @@
+{
+  "case": "word_count",
+  "policy": "wrap64",
+  "expected": "136001",
+  "cpu": [
+    1
+  ],
+  "source": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+  "args": [
+    "words.txt"
+  ],
+  "compiler": "d807fbeb1677c8bff6cca4b6ef5b7931456c18f031f9c9b72ce9b9d85ea20037",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 39184,
+    "sha256": "5664da890f7471f591d29f271de6a056e5aa189cec21d9f5ed7fef8e167c4f23",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "malloc": 0,
+      "calloc": 0,
+      "realloc": 0,
+      "free": 0,
+      "GC_malloc": 1,
+      "GC_malloc_atomic": 3,
+      "GC_realloc": 0,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 1.33,
+    "user_s": 1.1,
+    "sys_s": 0.23,
+    "peak_kib": 32000
+  },
+  "baseline": "2cf930c05e7f816a04f1bd2f478762188cdda34d0b1c93d955597b0c292a4b92",
+  "codon": "94ef0367b04337d0fe6a61fb6ab465c6701b19d64748222ee137a7156b7df93d",
+  "median": {
+    "wall_ns": {
+      "candidate": 1384265144.0,
+      "baseline": 2364209185.0,
+      "codon": 2310049803.0
+    },
+    "execution_ns": {
+      "candidate": 1368747353.5,
+      "baseline": 2336333155.5,
+      "codon": 2262429833.5
+    }
+  },
+  "input_sha256": "064c5894b1b848f1a1eb6dbb05821235233bb40b8faf77329bf20d9f9abc4239"
+}

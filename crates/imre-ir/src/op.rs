@@ -123,6 +123,7 @@ pub enum Builtin {
     PerfCounter,
     Monotonic,
     Factorial,
+    IsFinite,
     Sin,
     Cos,
     Sqrt,
@@ -213,6 +214,48 @@ impl Builtin {
         })
     }
 
+    /// Bind the signatures of the iterator consumers. Check the full
+    /// syntactic call before expansion. Arguments must still be evaluated
+    /// before an invalid call raises. Other families bind independently.
+    pub fn bind_consumer(
+        self,
+        p: &crate::Program,
+        count: usize,
+        keys: &[Symbol],
+    ) -> Result<(), String> {
+        match self {
+            Self::Sum => {
+                if count > 2 {
+                    return Err(format!("sum() takes at most 2 arguments ({count} given)"));
+                }
+                if count == keys.len() {
+                    return Err("sum() takes at least 1 positional argument (0 given)".into());
+                }
+                if let Some(&k) = keys.first()
+                    && p.name(k) != "start"
+                {
+                    return Err(format!(
+                        "sum() got an unexpected keyword argument '{}'",
+                        p.name(k)
+                    ));
+                }
+            }
+            Self::Any | Self::All => {
+                let name = if self == Self::All { "all" } else { "any" };
+                if !keys.is_empty() {
+                    return Err(format!("{name}() takes no keyword arguments"));
+                }
+                if count != 1 {
+                    return Err(format!(
+                        "{name}() takes exactly one argument ({count} given)"
+                    ));
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
     /// Called only for module objects without a Python implementation
     /// in the source graph. Explicit project modules retain precedence.
     pub fn exported(module: &str, name: &str) -> Option<Self> {
@@ -223,6 +266,7 @@ impl Builtin {
             ("time", "perf_counter") => PerfCounter,
             ("time", "monotonic") => Monotonic,
             ("math", "factorial") => Factorial,
+            ("math", "isfinite") => IsFinite,
             ("math", "log") => Log,
             ("math", "sqrt") => Sqrt,
             ("math", "sin") => Sin,

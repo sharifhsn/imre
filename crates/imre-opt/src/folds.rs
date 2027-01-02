@@ -7,8 +7,10 @@ use imre_ir::{
     VerifiedProgram,
 };
 
+mod compensated;
+use compensated::{Literals, Start};
 enum Consumer {
-    Sum(Option<Value>),
+    Sum(Option<Value>, Option<Start>),
     Stop(bool),
 }
 struct Fold {
@@ -45,6 +47,10 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
     let Kind::Native(operation) = frame.fact(callee).kind()? else {
         return None;
     };
+    if !matches!(operation, Builtin::Sum | Builtin::Any | Builtin::All) {
+        return None;
+    }
+    operation.bind_consumer(p, 1 + rest.len(), keys).ok()?;
     let src = frame.fact(source);
     let kind = src.kind()?;
     if !matches!(
@@ -55,22 +61,41 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
     }
     let empty = empty(a, src);
     let consumer = match operation {
-        Builtin::Sum
-            if rest.len() <= 1
-                && (keys.is_empty()
-                    || (rest.len() == 1 && matches!(keys,[name] if p.name(*name)=="start"))) =>
-        {
+        Builtin::Sum => {
             let initial = rest.first().copied();
-            if initial.is_some_and(|i| frame.fact(i).kind() != Some(Kind::Int))
-                || !(empty || a.elements(&src.sites).kind().is_some_and(Kind::integer))
-            {
+            let start = initial.map(|i| frame.fact(i));
+            let seed = match start {
+                None => Kind::Int,
+                Some(f) => f.kind()?,
+            };
+            if !seed.numeric() {
                 return None;
             }
-            Consumer::Sum(initial)
+            let compensation = if empty {
+                None
+            } else {
+                let items = a.elements(&src.sites);
+                let kinds = items.kinds.as_slice()?;
+                if kinds.is_empty() || !kinds.iter().all(|k| k.numeric()) {
+                    return None;
+                }
+                match seed {
+                    Kind::Float => Some(Start::Float),
+                    Kind::Int if kinds == [Kind::Float] => {
+                        if a.policy.wrap() || start.is_none_or(|f| f.interval.word()) {
+                            Some(Start::Word)
+                        } else {
+                            Some(Start::Checked)
+                        }
+                    }
+                    Kind::Bool if kinds == [Kind::Float] => None,
+                    _ if kinds.iter().all(|k| k.integer()) => None,
+                    _ => return None,
+                }
+            };
+            Consumer::Sum(initial, compensation)
         }
-        Builtin::All | Builtin::Any if rest.is_empty() && keys.is_empty() => {
-            Consumer::Stop(operation == Builtin::Any)
-        }
+        Builtin::All | Builtin::Any => Consumer::Stop(operation == Builtin::Any),
         _ => return None,
     };
     Some(Fold {
@@ -83,7 +108,7 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
 pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, String> {
     let mut count = 0;
     let mut edits = vec![];
-    let zero = p.intern("0");
+    let constants = Literals::new(p);
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, fr)| fr.reachable()) {
         let f = Func::at(i);
         let body = &p.function(f).body;
@@ -93,7 +118,7 @@ pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, Str
                 if let Some(fold) = resolve(p, a, frame, body, v) {
                     let builder = edit.get_or_insert_with(|| Builder::edit(body));
                     let exit = builder.open_call(b, v)?;
-                    fold.apply(builder, b, exit, zero, body.span(v));
+                    fold.apply(builder, b, exit, constants, body.span(v));
                     count += 1;
                 }
             }
@@ -114,10 +139,10 @@ fn jump(e: &mut Builder, b: BlockId, to: BlockId, args: &[Value], loc: Span) {
 }
 
 impl Fold {
-    fn apply(self, e: &mut Builder, b: BlockId, exit: BlockId, zero: Symbol, loc: Span) {
+    fn apply(self, e: &mut Builder, b: BlockId, exit: BlockId, constants: Literals, loc: Span) {
         let initial = match self.consumer {
-            Consumer::Sum(Some(start)) => start,
-            Consumer::Sum(None) => e.emit(b, Op::Int(zero), &[], loc),
+            Consumer::Sum(Some(start), _) => start,
+            Consumer::Sum(None, _) => e.emit(b, Op::Int(constants.zero), &[], loc),
             Consumer::Stop(stop) => e.emit(b, Op::Bool(!stop), &[], loc),
         };
         if self.empty {
@@ -125,10 +150,13 @@ impl Fold {
             return;
         }
         let it = e.emit(b, Op::Iter, &[self.source], loc);
+        if let Consumer::Sum(_, Some(start)) = self.consumer {
+            return start.expand(e, b, exit, [it, initial], constants, loc);
+        }
         let head = e.block();
         let live = e.block();
         let acc = match self.consumer {
-            Consumer::Sum(_) => {
+            Consumer::Sum(..) => {
                 jump(e, b, head, &[initial], loc);
                 e.param(head, loc)
             }
@@ -144,7 +172,7 @@ impl Fold {
         e.end(head, Term::Branch { condition, yes, no }, loc);
         let item = e.emit(live, Op::Item, &[step], loc);
         match self.consumer {
-            Consumer::Sum(_) => {
+            Consumer::Sum(..) => {
                 let add = e.emit(live, Op::Binary(Binary::Add), &[acc, item], loc);
                 jump(e, live, head, &[add], loc)
             }

@@ -23,6 +23,35 @@ def lines(*rows):
 
 
 SAME = {
+    "float-compensation": """
+        print(sum([1e16,1.0,-1e16]))
+        print(sum([1.0,-1e16],10000000000000000))
+        print(sum([1.0,-1e16],10000000000000000.0))
+        print(sum([1e16,1.0,-1e16],True))
+        print(sum([0.1]*100))
+        print(sum([1e16,1.0,-1e16]*17,0.25))
+    """,
+    "float-special": """
+        import math
+        print(sum([-0.0,-0.0],start=-0.0),sum([-0.0]),sum([-0.0],0.0))
+        print(sum([1e308,1e308]),sum([-1e308,-1e308]),sum([1e309,1.0]))
+        print(math.isfinite(sum([1e308,1e308])),math.isfinite(3.0))
+        print(math.isfinite(sum([1e309,-1e309])))
+    """,
+    "float-iterator": """
+        def run(n):
+            it=iter([0.25*i for i in range(n)])
+            print(sum(it),sum(it),sum(it,-0.0))
+        run(0)
+        run(5)
+        run(17)
+    """,
+    "float-seed": """
+        print(sum(range(10),start=0.25))
+        print(sum([1,1,1,1,1],1e16))
+        print(sum([True,False],start=True),sum([],start=True))
+        print(sum([10**16,1,-10**16],0.0))
+    """,
     "global-rebinding": """
         def query():
             return len([0,1])
@@ -1302,6 +1331,26 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "sum-initial-width": (
+        """
+        def f(x):
+            return sum([-18446744073709551616.0,1e16,1.0,-1e16],start=x)
+        print(f(2**64),f(9),f(-2**64))
+        """,
+        (),
+        lines(
+            tuple(
+                sum([-18446744073709551616.0, 1e16, 1.0, -1e16], signed(x))
+                for x in [2**64, 9, -(2**64)]
+            )
+        ),
+    ),
+    "sum-input-overflow": (
+        "print(sum([2**1200],start=0.25))",
+        (),
+        lines((0.25,)),
+        "OverflowError",
+    ),
     "sum-boundaries": (
         """
         x=9223372036854775807
@@ -1512,6 +1561,36 @@ CASES = {
     ),
 }
 ERRORS = {
+    "invalid-sum-positional": (
+        """
+        sum(iterable=[1,2])
+    """,
+        "TypeError",
+    ),
+    "invalid-sum-start": (
+        """
+        sum([1],2,start=0)
+    """,
+        "TypeError",
+    ),
+    "invalid-sum-key": (
+        """
+        sum([1],s=0)
+    """,
+        "TypeError",
+    ),
+    "invalid-all-count": (
+        """
+        all([True],False)
+    """,
+        "TypeError",
+    ),
+    "invalid-any-key": (
+        """
+        any(x=[1])
+    """,
+        "TypeError",
+    ),
     "scalar-not-callable": (
         """
         x=1
@@ -1838,7 +1917,9 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
             proc = subprocess.run(
                 [dest, *args], capture_output=True, check=False, timeout=10
             )
-            if error:
+            # An explicit word oracle also covers a Python exception
+            # avoided by the different integer contract in wrap64.
+            if error and (mode == "python" or wrap is None):
                 if proc.returncode != 1 or not proc.stderr.startswith(
                     error.encode() + b":"
                 ):

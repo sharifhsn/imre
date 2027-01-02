@@ -172,7 +172,12 @@ impl Solver<'_> {
                     return self.unknown(site, "unsupported enumerate keyword");
                 }
                 Kind::Native(b) => {
-                    let value = self.builtin(site, b, &args[1..]);
+                    let value = if b.bind_consumer(p, operands.len(), keywords).is_ok() {
+                        self.builtin(site, b, &args[1..])
+                    } else {
+                        self.effect(Obs::Raise);
+                        Fact::of(Kind::None)
+                    };
                     if kinds.len() > 1 {
                         self.out.frames[site.function.index()]
                             .native_results
@@ -328,7 +333,29 @@ impl Solver<'_> {
             Int if args.len() == 1 && args[0].kind().is_some_and(Kind::integer) => {
                 Fact::int(args[0].interval)
             }
-            Int | Sum => int(),
+            Int => int(),
+            Sum if (1..=2).contains(&args.len()) => {
+                if args[0].has(Kind::Iterator) {
+                    self.observe_roots(&args[0], Obs::Advance);
+                }
+                let items = self.items(&args[0]);
+                // The unchanged start can reach the consumer on exhaustion.
+                // Keep its actual kind, including bool. Resolve the loop
+                // operations once the complete input shape is available.
+                let mut result = args
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| Fact::int(Interval::point(0)));
+                if items.has(Kind::Float) || result.has(Kind::Float) {
+                    result.join(&Fact::of(Kind::Float), false, wrap);
+                }
+                if (result.has(Kind::Int) || result.has(Kind::Bool))
+                    && (items.has(Kind::Int) || items.has(Kind::Bool))
+                {
+                    result.join(&int(), false, wrap);
+                }
+                result
+            }
             Id | Hash => {
                 if b == Id
                     && let Some(arg) = args.first()
@@ -364,7 +391,14 @@ impl Solver<'_> {
                 .cardinality(&args[0])
                 .map(Fact::int)
                 .unwrap_or_default(),
-            Bool | All | Any | IsInstance => Fact::boolean(None),
+            All | Any if args.len() == 1 => {
+                if args[0].has(Kind::Iterator) {
+                    self.observe_roots(&args[0], Obs::Advance);
+                }
+                self.items(&args[0]);
+                Fact::boolean(None)
+            }
+            Bool | IsFinite | IsInstance => Fact::boolean(None),
             Str | Repr | Ascii => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)

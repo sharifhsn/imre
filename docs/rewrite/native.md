@@ -149,3 +149,31 @@ loop. `any` and `all` stop at the first decisive item, leaving aliases of
 the cursor at the correct position. Expansion requires one stable target
 and no local exception handler. Each rewritten revision is verified and
 solved again before use.
+
+### Binary64 summation
+
+The same expansion handles homogeneous floating-point sequences and
+numeric inputs with a floating-point start. Following the
+[CPython 3.14.5 implementation](https://github.com/python/cpython/blob/v3.14.5/Python/bltinmodule.c),
+the IR carries high and residual components on loop edges. Magnitude
+selects the order of the error calculation. An integer start is returned
+unchanged if empty. Otherwise the first mixed addition precedes the
+compensated loop. If the initial integer exceeds the signed word range,
+the result is the ordinary ordered high part.
+
+[PR 100426](https://github.com/python/cpython/pull/100426) explains why
+only nonzero finite residuals can be added at the end. Adding a zero
+could change the sign, and adding NaN could spoil an infinite result.
+[PR 122236](https://github.com/python/cpython/pull/122236) documents
+checked conversion of integer items during the float phase, including
+overflow. Differential tests cover both cases, a boolean start, a
+wide start, an exhausted iterator and partial cancellation. An explicit
+wrap oracle distinguishes conversion of a wrapped zero from a Python
+OverflowError. A mixed integer and float sequence starting in integer
+mode and complex summation are still outside this expansion.
+
+Invalid argument counts and keywords share the same binding checks
+before and after specialization. Their TypeError occurs after evaluating
+the operands. The native integration run at `debbf31be` passed 177
+single-file and 22 package cases with UBSan. The floating expansion
+passed a separate 17-case differential run and 102 scoped Rust tests.

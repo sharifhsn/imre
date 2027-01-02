@@ -71,6 +71,10 @@ impl Emit<'_> {
     ) -> ResultC<String> {
         use Builtin::*;
         let ty = dst.ty;
+        if let Err(message) = b.bind_consumer(self.p.program, args.len(), keys) {
+            writeln!(out, " fail(\"TypeError\",{});", quoted(&message)).unwrap();
+            return Ok(format!("({}){{0}}", t(ty)));
+        }
         if !keys.is_empty() && b != Print {
             return Err(format!("no keyword binding for {b:?}"));
         }
@@ -122,6 +126,7 @@ impl Emit<'_> {
                 })
             })?,
             (Float, [x]) => self.each(x, |x| self.as_float(x))?,
+            (IsFinite, [x]) => self.each(x, |x| Ok(format!("isfinite({})", self.as_float(x)?)))?,
             (Time, []) => "clock_seconds(CLOCK_REALTIME)".into(),
             (PerfCounter | Monotonic, []) => "clock_seconds(CLOCK_MONOTONIC)".into(),
             (Sin | Cos, [x]) => self.each(x, |x| {

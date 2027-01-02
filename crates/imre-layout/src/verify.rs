@@ -6,6 +6,14 @@ use imre_ir::{Body, Func, Op, Problem, Term, Unwind};
 /// operation to the backend. Any narrower conversion remains checked.
 pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
     let a = p.analysis;
+    if !p.regions_valid() {
+        let entry = p.program.function(imre_ir::Program::ENTRY);
+        return Err(Problem::new(
+            entry.file,
+            entry.body.end_span(Body::ENTRY),
+            "invalid allocation region proof",
+        ));
+    }
     for (index, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
         let f = Func::at(index);
         let fun = p.program.function(f);
@@ -31,7 +39,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
             for &v in &g.fields {
                 if matches!(
                     plan.inst(v).allocation,
-                    crate::Allocation::Frame | crate::Allocation::Buffer
+                    crate::Allocation::Frame
+                        | crate::Allocation::Buffer
+                        | crate::Allocation::Region
                 ) {
                     return Err(invalid("suspended frame would retain automatic storage"));
                 }
@@ -167,6 +177,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         {
                             return Err(err("inline list lacks an invariant literal shape".into()));
                         }
+                    }
+                    if inst.allocation == crate::Allocation::Region
+                        && !matches!(inst.action, Action::New(c, _) if tags.is_none() &&
+                            p.regions.get(&c).is_some_and(|r| r.proof.roots.contains(&site)))
+                    {
+                        return Err(err("record lacks a region proof".into()));
                     }
                     if (inst.allocation == crate::Allocation::Buffer)
                         != p.buffers.contains_key(&site)

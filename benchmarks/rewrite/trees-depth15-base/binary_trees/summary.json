@@ -1,0 +1,95 @@
+{
+  "args": [
+    "15"
+  ],
+  "expected": "stretch tree of depth 16\t check: 131071\n32768\t trees of depth 4\t check: 1015808\n8192\t trees of depth 6\t check: 1040384\n2048\t trees of depth 8\t check: 1046528\n512\t trees of depth 10\t check: 1048064\n128\t trees of depth 12\t check: 1048448\n32\t trees of depth 14\t check: 1048544\nlong lived tree of depth 15\t check: 65535",
+  "cpython": {
+    "wall_s": 19.21,
+    "user_s": 17.93,
+    "sys_s": 0.61,
+    "peak_kib": 19328
+  },
+  "python_source": "9f1b607108c6f91412056937abc52dc26489ec2b631bbf30b70890e7f62d8040",
+  "codon_source": "faf2dd52ab77b75ef164171dfb3d0178c1804d96e5d1c7fd73648d2b35014d54",
+  "native": {
+    "default": {
+      "bytes": 5202720,
+      "sha256": "e1c83d50316d663153c5f60816d71e1a3410a40bd8cbda06e786cee52f7ff983",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 11,
+        "int_mul": 0,
+        "int_sub": 3,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.18,
+        "user_s": 0.11,
+        "sys_s": 0.06,
+        "peak_kib": 8300
+      }
+    },
+    "wrap64": {
+      "bytes": 5155328,
+      "sha256": "9098f6576139cf30e56fc23dec5874e1ac29d1bdab52b8a796d7f2063a0536d4",
+      "ir_calls": {
+        "low_word": 22,
+        "wrap_word": 9,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 2.36,
+        "user_s": 2.23,
+        "sys_s": 0.03,
+        "peak_kib": 8096
+      }
+    },
+    "codon": {
+      "bytes": 116824,
+      "sha256": "f21a4b97b45ed14201377be356239fdcd389be1efa8dffc6bda922025fe7f33b",
+      "process": {
+        "wall_s": 0.62,
+        "user_s": 0.55,
+        "sys_s": 0.06,
+        "peak_kib": 15440
+      }
+    },
+    "portable": {
+      "bytes": 100440,
+      "sha256": "e62df13988a8bcc142870faa01a796d42065726d6fe94e6b8e6d524919989239",
+      "process": {
+        "wall_s": 0.61,
+        "user_s": 0.58,
+        "sys_s": 0.03,
+        "peak_kib": 15400
+      }
+    }
+  },
+  "profiles": {},
+  "wrap_wins": 0,
+  "paired_wall_ratio": 17.591002705605646
+}

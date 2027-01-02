@@ -16,6 +16,7 @@ pub use mapping::function_map;
 mod native;
 mod numeric;
 mod reflection;
+mod regions;
 mod sequence;
 mod slicing;
 mod text;
@@ -119,6 +120,7 @@ fn translate(
     modules
         .declare(p, &mut out)
         .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
+    regions::declare(p, &mut out);
     for (&f, g) in &p.generators {
         let sig = Emit { p, f }
             .resume_signature(g)
@@ -216,6 +218,9 @@ impl<'a> Emit<'a> {
     fn signature(&self) -> String {
         let params = self.code().params(Body::ENTRY);
         let mut args = Vec::new();
+        if let Some(c) = self.p.region_for(self.f) {
+            args.push(format!("struct im_region_{} *area", c.index()));
+        }
         if !self.code().is_generator() && self.p.analysis.frame(self.f).observes_handler() {
             args.push("const im_error *handled".to_string());
         }
@@ -266,6 +271,7 @@ impl<'a> Emit<'a> {
         {
             out.push_str(" im_error pending;\n");
         }
+        self.own_regions(out);
         for space in self
             .p
             .buffers

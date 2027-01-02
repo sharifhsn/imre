@@ -232,6 +232,10 @@ pub struct Analysis {
     pub projections: BTreeMap<Site, Projection>,
     pub sections: BTreeMap<Site, Section>,
     pub memory: BTreeMap<Place, Fact>,
+    /// All observed record allocations, grouped independently of their
+    /// physical layout. None for a site means its initializer is not known.
+    pub(crate) constructors: crate::classes::Constructors,
+    pub field_writers: BTreeMap<Place, BTreeSet<Site>>,
     /// All instructions that can write elements after initial construction.
     pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
     /// Instruction origins of effects that can invalidate replay. Kept
@@ -265,6 +269,8 @@ impl Analysis {
             projections: BTreeMap::new(),
             sections: BTreeMap::new(),
             memory: BTreeMap::new(),
+            constructors: BTreeMap::new(),
+            field_writers: BTreeMap::new(),
             element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),
             barriers: BTreeSet::new(),

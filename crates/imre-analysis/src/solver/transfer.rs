@@ -214,7 +214,14 @@ impl Solver<'_> {
                 self.binary(site, bin, &args[0], &args[1])
             }
             Op::Compare(c) => {
-                if matches!(c, Compare::Is | Compare::IsNot | Compare::Eq | Compare::Ne) {
+                // A singleton sentinel tests the tag, not the identity of
+                // another object. If the operand widens the solver revisits
+                // this operation and records the identity observation.
+                let null_test = matches!(c, Compare::Is | Compare::IsNot)
+                    && args.iter().any(|a| a.kind() == Some(Kind::None));
+                if matches!(c, Compare::Is | Compare::IsNot | Compare::Eq | Compare::Ne)
+                    && !null_test
+                {
                     for arg in args {
                         self.observe_functions(arg);
                         if matches!(c, Compare::Eq | Compare::Ne) && arg.has(Kind::Object) {
@@ -222,7 +229,7 @@ impl Solver<'_> {
                         }
                     }
                 }
-                if matches!(c, Compare::Is | Compare::IsNot) {
+                if matches!(c, Compare::Is | Compare::IsNot) && !null_test {
                     for arg in args {
                         self.observe_roots(arg, Obs::Identity);
                     }
@@ -241,9 +248,7 @@ impl Solver<'_> {
                     }
                 } else if args.iter().all(|a| a.kind().is_some_and(Kind::integer)) {
                     args[0].interval.compare(c, args[1].interval)
-                } else if matches!(c, Compare::Is | Compare::IsNot)
-                    && args.iter().any(|a| a.kind() == Some(Kind::None))
-                {
+                } else if null_test {
                     let eq = if args.iter().all(|a| a.kind() == Some(Kind::None)) {
                         Some(true)
                     } else if args.iter().any(|a| !a.has(Kind::None)) {

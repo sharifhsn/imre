@@ -1117,3 +1117,46 @@ use the same original revision on incomplete graphs. Commit the edits,
 drop the old analysis and solve again. Newly copied functions see the
 original bodies and resolve their own implicit calls in the next round.
 Numeric folds still need stable facts after all implicit calls.
+
+## Which invocation owns a recursive result
+
+[Codon's allocation pass](https://github.com/exaloop/codon/pull/39)
+removes redundant objects and promotes small, nonescaping requests to
+fixed stack slots. The [loop hoisting review](https://github.com/exaloop/codon/pull/534)
+includes a crashing example. The [current implementation](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/codon/cir/llvm/optimize.cpp)
+checks loop-carried values, release edges and alignment. Hoisting a
+single cell cannot represent two live children made by the same call
+site. The LLVM [conservative GC discussion](https://github.com/llvm/llvm-project/pull/113299)
+also distinguishes whether the collector frees a pointer from whether
+a callee can retain it. Imre has the builder's entire component and
+all incoming edges before lowering. Prove the lifetime there.
+
+OxCaml's [Reaper escape analysis](https://github.com/oxcaml/oxcaml/pull/8307)
+uses existing points-to edges, conservatively handling stores, tail
+calls and exceptions. A returned node can still have a bounded lifetime
+if the owner is one frame further out. Carry the argument through
+every recursive edge. Compare the [early end of an exclave](https://github.com/ocaml-flambda/ocaml-jst/pull/51).
+Imre has no need for an early end here. The caller stays alive while
+the builder and subsequent readers execute.
+
+Three failures shaped the lifetime rule.
+
+* [Lost end through renaming](https://github.com/oxcaml/oxcaml/pull/8295).
+  A renamed continuation can lose the use that kept cleanup alive.
+  Delay placement until after semantic rewrites, verify the entire
+  certificate and attach cleanup to the owning activation.
+* [Unwinding with stale allocator state](https://github.com/oxcaml/oxcaml/pull/7945).
+  Use a local head pointer and language-level unwind cleanup. Imre
+  does not implement asynchronous language exceptions.
+* [Per-iteration retention](https://github.com/oxcaml/oxcaml/pull/8862).
+  A correct lifetime can still hoard memory. Reject an outside call
+  in any live control-flow cycle, including an exception edge.
+
+[Zig's pool preheating](https://github.com/ziglang/zig/pull/25429)
+and [small arenas](https://github.com/ziglang/zig/pull/25236) motivate
+measuring allocation calls independently of elapsed time. A fixed
+first block limits the stack cost and avoids the allocator on short
+chains. Keep every earlier slab intact during growth. The
+[bumpalo rewind fix](https://github.com/fitzgen/bumpalo/pull/315)
+illustrates the danger of restoring a cursor across chunks. Release
+the whole area once on return or unwind. No partial reset is required.

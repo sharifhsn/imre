@@ -211,6 +211,7 @@ pub struct Plan<'a> {
     pub bodies: Vec<Option<BodyPlan>>,
     pub slots: BTreeMap<Place, Ty>,
     pub buffers: BTreeMap<Site, crate::Buffer>,
+    pub regions: BTreeMap<Class, crate::Region>,
     pub generators: BTreeMap<Func, GeneratorPlan>,
     pub store_choices: BTreeMap<Site, crate::StoreChoice>,
 }
@@ -378,6 +379,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
     let mut plan = Plan {
         generators,
         buffers: BTreeMap::new(),
+        regions: BTreeMap::new(),
         store_choices: BTreeMap::new(),
         program: p,
         analysis: a,
@@ -386,6 +388,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         slots,
     };
     plan.place_buffers(&mut budgets);
+    plan.place_regions(&mut budgets);
     plan.store_choices = crate::predication::select(&plan);
     verify::check(&plan)?;
     Ok(plan)

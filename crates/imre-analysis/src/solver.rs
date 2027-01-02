@@ -193,6 +193,7 @@ fn propagate(
         }
     }
     s.out.calls = crate::CallGraph::new(&s.out.frames);
+    s.out.constructors = crate::classes::constructors(p, &s.out, &s.local_effects);
     s.out.calls.propagate(p, s.local_effects, &mut s.out.frames);
     s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out)?;
@@ -329,6 +330,14 @@ impl<'a> Solver<'a> {
         self.out.slot(slot)
     }
     fn write(&mut self, slot: Place, fact: &Fact) {
+        if let Place::Field(..) = slot {
+            let writer = self.site(self.instruction);
+            self.out
+                .field_writers
+                .entry(slot)
+                .or_default()
+                .insert(writer);
+        }
         if let Place::Element(root) = slot {
             let writer = self.site(self.instruction);
             if root != writer && root.producer() != Some(writer) {

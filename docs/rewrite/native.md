@@ -745,3 +745,50 @@ iterator protocols and transport of an arbitrary exception object as the
 result of `yield from` a non-generator cursor. The native exception payload
 supports the tested textual stop messages. It does not yet implement the
 full Python `StopIteration.value` object interface.
+
+## Caller-owned record regions
+
+A recursive builder that returns a fresh homogeneous graph to a
+nonrecursive caller can use a typed region. A lifetime belongs to a
+**dynamic invocation** of the outside caller. Multiple roots may live
+at once. Calls within the builder component forward one hidden argument.
+The containing function can be called repeatedly. Every root has a
+distinct address for its whole lifetime.
+
+1. Share the allocation-to-initializer index with definite presence.
+   All allocations of a class must have known initializers and reside
+   in the same recursive component. Every entry must be direct, with
+   known binding and result provenance. Reject a resumption entry,
+   an owner in a loop or recursive group, and suspended functions.
+2. Follow inverse points-to edges through tuple components, including
+   nested tuples, parameters and return values. Refuse publication,
+   opaque observations, identity requests, captured references and
+   unknown provenance. A test against None observes only the tag.
+   Reject any graph passed *into* the producer component.
+3. Only constructors, with a proved fresh receiver, may write a
+   graph link. Ordinary scalar mutation is possible. Invoking the
+   initializer on an existing object invalidates the proof. This
+   matters when nested calls to an owner use the very same sites.
+4. Select physical storage only for same-class links and untraced
+   scalars. A heap-capable Python integer, a string or another graph
+   can reference collector-owned storage. An untraced slab cannot
+   keep it alive. Check the final physical slots separately from the
+   semantic lifetime. Reserve up to 1 KiB for the first block and
+   24 bytes for its header within the existing 4 KiB frame budget.
+   Grow by up to 256 records per slab. Check the LP64 size bounds
+   in the generated translation unit.
+5. Reconstruct and verify the certificate before emission. Check the
+   allocating instructions and all calls carrying the hidden argument.
+   The first block is automatic storage. Subsequent blocks use malloc,
+   with stable addresses and per-record initialization. A Clang cleanup
+   attached to the owning scope walks the slab list on any return,
+   including a C++ unwind to an outer Python handler. A caught error
+   inside the owner leaves the region valid until that owner exits.
+
+Inspect the proof with `imre plan FILE --dump`. Each region row lists
+the owner and producer function IDs, allocation roots, call edges,
+stride bound and capacities. Managed allocation remains available
+whenever any of these obligations fails. This is a conservative subset
+of recursive graphs. In particular, cycles formed by later mutation
+and heterogeneous graphs with externally managed fields need a separate
+proof of retention and tracing.

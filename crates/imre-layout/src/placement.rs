@@ -2,7 +2,8 @@
 //! A frame slot is established once per invocation and reinitialized on
 //! every visit to its definition. No slot is reused between live aliases.
 use crate::{Action, Layout, Ty, Types};
-use imre_analysis::{Analysis, Place, Site};
+use imre_analysis::{Analysis, Place, RecordRegion, Site};
+use imre_ir::{Class, Func};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,6 +14,7 @@ pub enum Allocation {
     Frame,
     Managed,
     Buffer,
+    Region,
 }
 
 /// Bound additional stack consumption, especially in recursive functions.
@@ -218,5 +220,125 @@ impl crate::Extent {
             }
             _ => Self::Resizable,
         }
+    }
+}
+
+/// A typed region starts with a fixed stack budget, then grows in
+/// nonmoving slabs. All capacities are measured in complete records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    pub proof: RecordRegion,
+    pub width: usize,
+    pub inline: usize,
+    pub slab: usize,
+}
+
+impl crate::Plan<'_> {
+    pub fn region_for(&self, builder: Func) -> Option<Class> {
+        self.regions
+            .iter()
+            .find_map(|(&c, r)| r.proof.builders.contains(&builder).then_some(c))
+    }
+
+    /// The backing allocator does not participate in root tracing. Reject
+    /// *any* layout that might contain an external managed reference, even
+    /// if the logical values have safe lifetimes. Width bounds include
+    /// flags after the fields and worst-case LP64 padding.
+    fn region_candidate(&self, proof: RecordRegion) -> Option<Region> {
+        let c = proof.class;
+        let mut fields = 0usize;
+        let mut flags = 0usize;
+        for (&slot, &ty) in &self.slots {
+            if !matches!(slot, Place::Field(class, _) if class == c) {
+                continue;
+            }
+            match self.types.get(ty) {
+                Layout::Record(class) | Layout::Nullable(class) if *class == c => (),
+                Layout::Bool | Layout::Float | Layout::Word | Layout::None => (),
+                _ => return None,
+            }
+            fields += 1;
+            flags += usize::from(self.needs_flag(slot));
+        }
+        let width = 8 * (fields + flags.div_ceil(8)).max(1);
+        if width > 1024 {
+            return None;
+        }
+        for s in &proof.roots {
+            let inst = self.body(s.function).inst(s.value);
+            if !matches!(&inst.action, Action::New(class, Some(_)) if *class == c)
+                || self.types.get(inst.ty) != &Layout::Record(c)
+                || !matches!(inst.allocation, Allocation::Managed | Allocation::Region)
+            {
+                return None;
+            }
+        }
+        for s in &proof.calls {
+            let inst = self.body(s.function).inst(s.value);
+            if !matches!(&inst.action, Action::Direct(call)
+                if proof.builders.contains(&call.callee)
+                    && self.analysis.frame(s.function).calls[&s.value].as_slice() == std::slice::from_ref(call))
+            {
+                return None;
+            }
+        }
+        Some(Region {
+            proof,
+            width,
+            inline: (1024 / width).min(64),
+            slab: (4096 / width).min(256),
+        })
+    }
+
+    pub(super) fn place_regions(&mut self, budgets: &mut [Budget]) {
+        for proof in self.analysis.record_regions(self.program) {
+            let Some(region) = self.region_candidate(proof) else {
+                continue;
+            };
+            let cost = region.width * region.inline + 24;
+            if region
+                .proof
+                .owners
+                .iter()
+                .any(|f| budgets[f.index()].0 + cost > 4096)
+            {
+                continue;
+            }
+            for f in &region.proof.owners {
+                budgets[f.index()].0 += cost;
+            }
+            for s in &region.proof.roots {
+                self.bodies[s.function.index()].as_mut().unwrap().values[s.value.index()]
+                    .as_mut()
+                    .unwrap()
+                    .allocation = Allocation::Region;
+            }
+            self.regions.insert(region.proof.class, region);
+        }
+    }
+
+    pub(super) fn regions_valid(&self) -> bool {
+        if self.regions.is_empty() {
+            return true;
+        }
+        // Re-derive the semantic certificate. Verify roots in both
+        // directions; a missed edge would leave a dangling hidden ABI.
+        let mut matched = 0;
+        for proof in self.analysis.record_regions(self.program) {
+            let Some(region) = self.regions.get(&proof.class) else {
+                continue;
+            };
+            if self.region_candidate(proof).as_ref() != Some(region)
+                || region
+                    .proof
+                    .roots
+                    .iter()
+                    .any(|s| self.body(s.function).inst(s.value).allocation != Allocation::Region)
+            {
+                return false;
+            }
+            matched += 1;
+        }
+        matched == self.regions.len()
     }
 }

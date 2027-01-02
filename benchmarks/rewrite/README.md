@@ -1485,3 +1485,43 @@ disappeared. Allocation counts are unchanged. Instruction counts fell
 by 6.3% and 7.4%. The wrapping times offer no evidence of a speedup.
 All 14 previously measured non-tree application executables were
 byte-identical to the preceding rewrite.
+
+### Caller-owned records
+
+Use the [tree commands](#lazy-maps-and-binary-trees) with the same inputs.
+Each row gives median program times in ms for this rewrite, the comparator
+and host-targeted Codon. Wins are paired against the comparator and Codon.
+Every timed and instrumented program produced all the CPython checksums.
+
+| Depth | Policy | Rounds | Comparator | Program ms | Wins |
+| ---: | --- | ---: | --- | --- | --- |
+| 10 | [Python](trees-region/binary_trees/python) | 42 | 99cdf7fb6 | 2.360 / 8.882 / 12.421 | 40 / 40 |
+| 10 | [wrap64](trees-region/binary_trees/wrap64) | 42 | 99cdf7fb6 | 4.207 / 19.336 / 24.394 | 41 / 42 |
+| 10 | [Python repeat](trees-region-repeat/binary_trees/python) | 48 | 99cdf7fb6 | 1.073 / 3.835 / 5.311 | 47 / 48 |
+| 10 | [wrap64 repeat](trees-region-repeat/binary_trees/wrap64) | 48 | 99cdf7fb6 | 0.870 / 3.680 / 6.006 | 48 / 48 |
+| 15 | [Python](trees-region-long/binary_trees/python) | 24 | saved Imre | 83.568 / 46.104 / 324.265 | 0 / 24 |
+| 15 | [wrap64](trees-region-long/binary_trees/wrap64) | 24 | saved Imre | 75.462 / 918.499 / 346.996 | 24 / 24 |
+
+Depth 10 uses CPU 4 and `compare.py --previous` with the readiness
+checkpoint. The repeat adds `--skip-instructions`. Load varied sharply
+during the first measurement. Both runs use byte-identical executables.
+Do not infer policy speedups by dividing times across rows. For depth
+15 use CPU 1, [a new baseline](trees-depth15-base) from
+`integer_modes.py --tree-depth 15 --rounds 12 --skip-instructions`
+and `compare.py --rounds 24 --skip-instructions` with no previous
+override. All three runs use the same candidate and Codon binaries.
+The depth-15 RSS samples were 4,480 and 4,224 KiB for the rewrite,
+8,300 and 8,096 KiB for the saved compiler and 15,440 KiB for Codon.
+
+At depth 10 Callgrind counts 10,905,139 and 8,043,839 instructions
+(62.5% and 69.5% lower than the preceding rewrite). The named
+`GC_malloc` counts fall to 23 and 19. The profiler also counts malloc,
+calloc, realloc and free. Both policies show 541 malloc and 541 free
+calls including process overhead. Counts at different layers overlap.
+The executables occupy 31,944 and 22,448 bytes excluding libraries.
+
+The old default still wins decisively at depth 15. Inspect its
+`default.ll` at the call to `fn_2`. A projection of the input tuple
+keys a previous successful result. Most invocations skip both the
+builder and recursive visitor. The new placement changes the cost of
+allocating a tree but still constructs and traverses every tree.

@@ -28,6 +28,8 @@ mod local;
 pub use local::LocalEffects;
 pub mod loops;
 mod presence;
+mod regions;
+pub use regions::RecordRegion;
 mod replay;
 mod safety;
 pub use replay::Replay;

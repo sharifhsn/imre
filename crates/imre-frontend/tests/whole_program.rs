@@ -219,6 +219,101 @@ fn values_carried_between_visits_cannot_share_a_frame_address() {
     );
 }
 
+const CHAIN: &str = "\
+class Link:
+ def __init__(self, tail):
+  self.tail = tail
+def build(n):
+ if n == 0: return Link(None)
+ return Link(build(n - 1))
+";
+
+#[test]
+fn recursive_family_shares_its_abi_proof_across_all_boundaries() {
+    use imre_layout::Allocation;
+    let p = program(&format!(
+        "{CHAIN}\
+def consume(n):
+ a = build(n)
+ b = (a, (a.tail,))
+ return b[1][0] is None
+def second(x):
+ return build(x).tail is not None
+print(consume(7), second(0))
+"
+    ));
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let a = solve(&p, mode);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        assert_eq!(plan.regions.len(), 1);
+        let c = Class::new(0);
+        let region = &plan.regions[&c];
+        let proof = &region.proof;
+        assert_eq!(&*proof.owners, &[Func::new(3), Func::new(4)]);
+        assert_eq!(&*proof.builders, &[Func::new(2)]);
+        assert_eq!(proof.roots.len(), 2);
+        assert_eq!(proof.calls.len(), 3);
+        let root = proof.roots[0];
+        assert_eq!(
+            plan.body(root.function).inst(root.value).allocation,
+            Allocation::Region
+        );
+        plan.regions.get_mut(&c).unwrap().inline = usize::MAX;
+        assert!(imre_layout::check(&plan).is_err());
+        plan.regions.remove(&c);
+        assert!(imre_layout::check(&plan).is_err());
+    }
+}
+
+#[test]
+fn retained_graphs_and_ambiguous_owners_cannot_use_a_region() {
+    for tail in [
+        "a=build(1)\ndef read():return a.tail\nprint(read() is None)\n",
+        "def f(n): return build(n)\nprint(f(2).tail is None)\n",
+        "def f(n): return ((build(n),),)\nf(2)\n",
+        "def f(n): return [build(n)]\nf(2)\n",
+        "def f(n):\n a=build(n)\n return lambda: a\nf(2)\n",
+        "def f(n):\n a=build(n)\n yield 3\n return a.tail\nnext(f(2))\n",
+        "def f(n):\n a=build(n)\n return id(a)\nf(2)\n",
+        "def f(n):\n a=build(n)\n return a is a.tail\nf(2)\n",
+        "def f(n):\n a=build(n)\n a.tail=a\nf(2)\n",
+        "def f(n):\n a=build(n)\n a.__init__(a)\nf(2)\n",
+        "def f(n):\n for i in range(n): build(i)\nf(3)\n",
+        "def f(n):\n if n: f(n-1)\n return build(n).tail is None\nf(3)\n",
+        "def f(n):\n a=build(n)\n def g(x=a): return x.tail\n g()\nf(3)\n",
+        "def f(n):\n a=build(n)\n return a.__init__\nf(3)\n",
+    ] {
+        let p = program(&format!("{CHAIN}{tail}"));
+        let a = solve(&p, Integers::Python);
+        assert!(a.record_regions(&p).is_empty(), "{tail}");
+    }
+}
+
+#[test]
+fn untraced_regions_cannot_hide_a_heap_reference() {
+    for payload in ["'hi'", "[1]", "1 << 128"] {
+        let definition = CHAIN.replace(
+            "self.tail = tail",
+            &format!("self.tail = tail\n  self.payload = {payload}"),
+        );
+        let p = program(&format!("{definition}print(build(3).tail is None)\n"));
+        let a = solve(&p, Integers::Python);
+        assert_eq!(a.record_regions(&p).len(), 1, "{payload}");
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert!(plan.regions.is_empty(), "{payload}");
+    }
+}
+
+#[test]
+fn a_forged_owner_cannot_extend_a_region_across_an_activation() {
+    let p = program(&format!("{CHAIN}print(build(9).tail is None)\n"));
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let region = plan.regions.values_mut().next().unwrap();
+    region.proof.owners[0] = Func::new(1);
+    assert!(imre_layout::check(&plan).is_err());
+}
+
 fn guaranteed(text: &str) -> Vec<String> {
     let p = program(text);
     let a = solve(&p, Integers::Python);

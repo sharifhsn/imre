@@ -9,7 +9,7 @@ mod placement;
 mod predication;
 pub use predication::StoreChoice;
 mod protocol;
-pub use placement::{Allocation, Buffer};
+pub use placement::{Allocation, Buffer, Region};
 mod selection;
 mod storage;
 mod verify;

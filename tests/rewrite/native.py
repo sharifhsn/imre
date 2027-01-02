@@ -25,6 +25,169 @@ def lines(*rows):
 
 
 SAME = {
+    "region-many-blocks": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def consume(a, b):
+            x = build(a)
+            y = build(b)
+            print(count(y), count(x), count(x) + count(y))
+        consume(680, 280)
+        consume(63, 64)
+        consume(320, 319)
+    """,
+    "region-branch": """
+        class Branch:
+            def __init__(self, left=None, right=None):
+                self.left = left
+                self.right = right
+        def make(n):
+            if n: return Branch(make(n-1), make(n-1))
+            return Branch()
+        def size(node):
+            left, right = node.left, node.right
+            if left is None: return 1
+            return 1 + size(left) + size(right)
+        def read(n):
+            return size(make(n))
+        print(read(3), read(6), read(11), read(12))
+    """,
+    "region-mutual": """
+        class Pair:
+            def __init__(self, tail, odd):
+                self.tail = tail
+                self.odd = odd
+        def red(n):
+            return Pair(blue(n-1), True) if n else Pair(None, True)
+        def blue(n):
+            return Pair(red(n-1), False) if n else Pair(None, False)
+        def visit(head):
+            here = head.odd
+            head.odd = not here
+            if head.tail is None: return int(here)
+            return here + visit(head.tail)
+        def run(n):
+            a = red(n)
+            print(visit(a), visit(a))
+        run(400)
+    """,
+    "region-unwind": """
+        class Node:
+            def __init__(self, other, n):
+                self.other = other
+                if n == 420:
+                    raise ValueError("too long")
+        def build(n):
+            if n: return Node(build(n-1), n)
+            return Node(None, n)
+        def depth(node):
+            if node.other is None: return 1
+            return 1 + depth(node.other)
+        def run(n):
+            return depth(build(n))
+        for n in (412, 420, 42, 470, 320):
+            try:
+                print(run(n))
+            except ValueError as exc:
+                print(str(exc))
+    """,
+    "region-nested-default": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def run(n):
+            x = build(n)
+            def saved(value=x):
+                return count(value)
+            return saved
+        f = run(350)
+        g = run(620)
+        print(g(), f())
+    """,
+    "region-return-tuple": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def wrapper(n): return ((build(n),),)
+        def run(m, n):
+            a = wrapper(m)
+            b = wrapper(n)
+            print(count(a[0][0]), count(b[0][0]))
+        run(340, 333)
+    """,
+    "region-external-write": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def change(node, n):
+            node.tail = build(n)
+        def read(n):
+            root = build(5)
+            change(root, n)
+            print(count(root))
+        read(360)
+    """,
+    "region-rebind-init": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def reset(node, n):
+            node.__init__(build(n))
+        def read(n):
+            root = build(5)
+            reset(root, n)
+            print(count(root))
+        read(388)
+    """,
+    "region-yield": """
+        class Link:
+            def __init__(self, tail):
+                self.tail = tail
+        def build(n):
+            if not n: return Link(None)
+            return Link(build(n-1))
+        def count(head):
+            if head.tail is None: return 1
+            return 1 + count(head.tail)
+        def produce(n):
+            head = build(n)
+            yield count(head)
+            yield count(head)
+        a = produce(353)
+        b = produce(361)
+        print(next(a), next(b), next(a), next(b))
+    """,
     "record-send-to-sequence": """
         class FalseRecord:
             def __bool__(self):

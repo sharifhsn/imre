@@ -28,6 +28,7 @@ PROBES = {
 }
 # Count at one named layer. Nested allocator calls are not disjoint.
 COUNTERS = (
+    "malloc", "calloc", "realloc", "free",
     "_rjem_malloc", "_rjem_calloc", "_rjem_realloc", "_rjem_sdallocx",
     "seq_alloc", "seq_alloc_atomic", "GC_malloc_kind", "GC_malloc", "GC_malloc_atomic",
     "GC_realloc", "__gmpz_init", "__gmpz_add", "__gmpz_sub", "__gmpz_mul", "as_z", "fresh_z",
@@ -116,6 +117,7 @@ def describe(binary, llvm=None):
         result["ir_calls"] = {
             name: len(re.findall(r"\bcall\b[^\n@]*@" + name + r"\(", asm))
             for name in ("low_word", "wrap_word", "imre_int_retain", "imre_int_release",
+                         "malloc", "calloc", "realloc", "free",
                          "GC_malloc", "GC_malloc_atomic", "GC_realloc", "__gmpz_init", "int_add",
                          "int_mul", "int_sub", "int_rem")
         }

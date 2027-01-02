@@ -21,19 +21,8 @@ pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
             continue;
         }
         let body = &p.function(f).body;
-        let edges = live_edges(body, frame);
-        let graph = Components::build(
-            body.blocks().filter(|&b| frame.live(b)),
-            &edges,
-            BlockId::index,
-        );
-        frame.at_most_once = vec![false; edges.len()];
-        for group in graph.order {
-            if group.recursive {
-                continue;
-            }
-            let b = group.members[0];
-            frame.at_most_once[b.index()] = true;
+        frame.at_most_once = once_per_call(body, frame);
+        for b in body.blocks().filter(|&b| frame.single_visit(b)) {
             for &v in body.ops(b) {
                 if let Some(targets) = frame.calls.get(&v) {
                     for call in targets {
@@ -67,6 +56,23 @@ pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
         }
     }
     unique
+}
+
+/// Individual activation bound, independent of its callers' multiplicity.
+pub(super) fn once_per_call(body: &Body, frame: &Frame) -> Vec<bool> {
+    let edges = live_edges(body, frame);
+    let graph = Components::build(
+        body.blocks().filter(|&b| frame.live(b)),
+        &edges,
+        BlockId::index,
+    );
+    let mut once = vec![false; edges.len()];
+    for group in graph.order {
+        if !group.recursive {
+            once[group.members[0].index()] = true;
+        }
+    }
+    once
 }
 
 fn live_edges(body: &Body, frame: &Frame) -> Vec<Vec<BlockId>> {

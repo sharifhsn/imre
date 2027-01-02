@@ -82,6 +82,12 @@ impl Emit<'_> {
             Allocation::Managed => {
                 writeln!(out, " {dest}=(__typeof__({dest}))heap(sizeof(*{dest}));").unwrap()
             }
+            Allocation::Region => {
+                let Some(c) = self.p.region_for(self.f) else {
+                    return Err("missing region argument".into());
+                };
+                writeln!(out, " {dest}=im_take_{}(area);", c.index()).unwrap()
+            }
             Allocation::Buffer => {
                 let root = imre_analysis::Site::new(self.f, v);
                 let owner = self.p.buffers[&root].owner;
@@ -653,6 +659,15 @@ impl Emit<'_> {
         out: &mut String,
     ) -> ResultC<String> {
         let mut args = vec![];
+        if let Some(c) = self.p.region_for(binding.callee) {
+            args.push(if self.p.region_for(self.f) == Some(c) {
+                "area".into()
+            } else if self.p.regions[&c].proof.owners.contains(&self.f) {
+                format!("&owned_{}", c.index())
+            } else {
+                return Err("region out of scope".into());
+            });
+        }
         if !self.p.program.function(binding.callee).body.is_generator()
             && self.p.analysis.frame(binding.callee).observes_handler()
         {

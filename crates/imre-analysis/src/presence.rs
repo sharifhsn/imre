@@ -48,46 +48,11 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Slots {
     // A binding that was never read also needs no readiness bit.
     module.retain(|s| !global.observed.contains(s));
 
-    // Every instance in this language subset comes from a class call.
-    // Require positive evidence at *each* live allocation. A new allocation
-    // primitive must participate here before it can use compact fields.
-    let mut constructors = BTreeMap::new();
-    for &effect in effects {
-        let Observation::Allocate(site) = effect else {
-            continue;
-        };
-        let Some(kinds) = a.value(site).kinds.as_slice() else {
-            return module;
-        };
-        for &kind in kinds {
-            let Kind::Record(c) = kind else { continue };
-            let frame = a.frame(site.function);
-            let body = &p.function(site.function).body;
-            let target = frame
-                .calls
-                .get(&site.value)
-                .and_then(|calls| match &calls[..] {
-                    [call]
-                        if kinds.len() == 1
-                            && matches!(body.op(site.value), Op::Call | Op::CallNamed(_))
-                            && frame.fact(body.args(site.value)[0]).kind()
-                                == Some(Kind::Class(c))
-                            && call.inputs.first() == Some(&Input::Instance) =>
-                    {
-                        Some(call.callee)
-                    }
-                    _ => None,
-                });
-            constructors
-                .entry(c)
-                .or_insert_with(BTreeSet::new)
-                .insert(target);
-        }
-    }
     // Distinct versions can see different argument facts and take
     // different paths. A class has one layout. Intersect guarantees
     // across every reachable implementation and reject unknown entries.
-    for (class, targets) in constructors {
+    for (&class, sites) in &a.constructors {
+        let targets: BTreeSet<_> = sites.values().copied().collect();
         let Some(slots) = classes.get(&class) else {
             continue;
         };

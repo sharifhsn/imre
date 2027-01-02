@@ -2,8 +2,9 @@
 //! only once all evaluated bases have a single concrete target. Methods
 //! bind the most derived receiver irrespective of their defining class.
 
-use crate::{Analysis, Fact, Kind, Place};
-use imre_ir::{Builtin, Class, Program, Symbol};
+use crate::{Analysis, Fact, Input, Kind, Observation, Place, Site};
+use imre_ir::{Builtin, Class, Func, Op, Program, Symbol};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct Hierarchy {
@@ -143,4 +144,50 @@ impl Analysis {
         }
         Resolution::Absent
     }
+}
+
+/// Every instance in the current language subset comes from a class
+/// call. Unknown allocation mechanisms cannot prove a unique constructor.
+/// Inspect local effects once, including latent or unconsumed functions.
+pub(super) type Constructors = BTreeMap<Class, BTreeMap<Site, Option<Func>>>;
+
+pub(super) fn constructors(
+    p: &Program,
+    a: &Analysis,
+    effects: &[BTreeSet<Observation>],
+) -> Constructors {
+    let mut all = Constructors::new();
+    for &effect in effects.iter().flatten() {
+        let Observation::Allocate(site) = effect else {
+            continue;
+        };
+        let fact = a.value(site);
+        let Some(kinds) = fact.kinds.as_slice() else {
+            return Constructors::new();
+        };
+        for &kind in kinds {
+            let Kind::Record(c) = kind else { continue };
+            let frame = a.frame(site.function);
+            let body = &p.function(site.function).body;
+            let target = frame
+                .calls
+                .get(&site.value)
+                .and_then(|calls| match &calls[..] {
+                    [call]
+                        if site.producer().is_none()
+                            && kinds.len() == 1
+                            && fact.sites.only() == Some(site)
+                            && matches!(body.op(site.value), Op::Call | Op::CallNamed(_))
+                            && frame.fact(body.args(site.value)[0]).kind()
+                                == Some(Kind::Class(c))
+                            && call.inputs.first() == Some(&Input::Instance) =>
+                    {
+                        Some(call.callee)
+                    }
+                    _ => None,
+                });
+            all.entry(c).or_default().insert(site, target);
+        }
+    }
+    all
 }

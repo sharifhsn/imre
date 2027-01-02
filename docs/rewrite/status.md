@@ -931,3 +931,25 @@ invoking truth hooks.
 All 13 added cases passed ASan and UBSan under both policies at O0 and
 O3. All 187 Rust tests and Clippy passed. [Binary tree measurements](../../benchmarks/rewrite/README.md#readiness-through-specialization)
 show a smaller record, with unchanged allocation counts.
+
+## Regions for recursive builders
+
+All 584 program and 25 module checks of the lazy map checkpoint
+completed with UBSan. The 130 focused cases at the subsequent
+readiness checkpoint passed ASan and UBSan in both integer modes
+at O0/O3.
+
+[Typed regions](native.md#caller-owned-record-regions) add a lifetime
+certificate shared with the allocation plan. The optimizer also
+distinguishes a test against None from a request for the actual identity.
+All 191 Rust tests and strict Clippy passed. Nine new programs passed
+differential ASan and UBSan checks with both policies at O0/O3.
+A separate wrap64 O3 run with leak detection enabled confirmed region
+selection and clean exit for chains, branching trees, mutual recursion
+and unwinding from a failing initializer after multiple slab allocations.
+
+All 14 previous non-tree executables were byte-identical to the readiness
+checkpoint. The unmodified Black graph retains 361 live functions and
+889 issues with identical normalized diagnostics to the map checkpoint.
+[Tree results](../../benchmarks/rewrite/README.md#caller-owned-records)
+include the remaining depth-15 regression against the saved default.

@@ -7,6 +7,7 @@ impl Emit<'_> {
             Layout::List(..) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
             Layout::DictView { .. } => format!("({})->n", self.view_table(x)),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
+            Layout::Handle(imre_ir::native::Handle::Names) => format!("({}).n", x.code),
             Layout::Handle(imre_ir::native::Handle::Children(_)) => {
                 format!("im_children_len({})", x.code)
             }
@@ -130,6 +131,14 @@ impl Emit<'_> {
                     Layout::Text if args.len() == 2 => {
                         format!("text_at({s},{})", self.as_index(&args[1])?)
                     }
+                    Layout::Handle(imre_ir::native::Handle::Names) if args.len() == 2 => self
+                        .convert(
+                            &View::new(
+                                Ty::TEXT,
+                                format!("im_name_at({s},{})", self.as_index(&args[1])?),
+                            ),
+                            dst.ty,
+                        )?,
                     Layout::Handle(imre_ir::native::Handle::Children(c)) if args.len() == 2 => {
                         let ty = self
                             .p
@@ -236,6 +245,7 @@ impl Emit<'_> {
                         format!("{s}.a{i}"),
                     ),
                     Layout::List(ty, _) => View::new(*ty, format!("{s}->data[{i}]")),
+                    Layout::Handle(_) => self.sequence_item(src(), &i.to_string())?,
                     _ => return Err("unexpected projection".into()),
                 };
                 self.convert(&x, dst.ty)?

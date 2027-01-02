@@ -33,7 +33,7 @@ impl Emit<'_> {
                 {
                     format!("print_text({})", self.formatted(Presentation::Str, x)?)
                 }
-                _ if matches!(self.layout(x.ty), Layout::Tuple(_) | Layout::List(..)) => {
+                _ if matches!(self.layout(x.ty), Layout::Tuple(_) | Layout::List(..)|Layout::Handle(imre_ir::native::Handle::Names)) => {
                     format!("print_text({})", self.formatted(Presentation::Str, x)?)
                 }
                 Ty::EXCEPTION => format!("print_text(({s}).detail)"),

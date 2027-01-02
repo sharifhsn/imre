@@ -11,6 +11,8 @@ pub enum Handle {
     Family(Class),
     /// Node sequence borrowed from its parent, with this element base.
     Children(Class),
+    /// A borrowed tuple of static text entries, no node lifetime required.
+    Names,
 }
 
 pub struct Signature<const N: usize> {
@@ -117,6 +119,7 @@ pub enum Projection {
     Children(u32, Handle),
     Node(u32, Handle),
     Position(u32),
+    Names(syntax::Metadata),
 }
 
 impl Program {
@@ -127,6 +130,9 @@ impl Program {
             Handle::Node(c) | Handle::Family(c) => self.syntax_kind(c)?,
             _ => return None,
         };
+        if let Some(names) = syntax::Metadata::named(name) {
+            return Some(Projection::Names(names));
+        }
         if let Some((slot, field)) = base.field_projection(name) {
             let slot = u32::try_from(slot).ok()?;
             return match field.layout {

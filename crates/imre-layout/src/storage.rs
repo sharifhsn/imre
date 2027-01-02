@@ -164,6 +164,7 @@ pub struct Types {
     rows: Vec<Layout>,
     intern: HashMap<Layout, Ty>,
     pub(crate) direct_env: HashMap<Func, Ty>,
+    pub(crate) syntax: HashMap<Class, imre_ir::syntax::Kind>,
     pub(crate) properties: HashMap<imre_analysis::Property, crate::PropertyShape>,
 }
 
@@ -173,6 +174,7 @@ impl Default for Types {
             rows: vec![],
             intern: HashMap::new(),
             direct_env: HashMap::new(),
+            syntax: HashMap::new(),
             properties: HashMap::new(),
         };
         for layout in [
@@ -255,14 +257,39 @@ impl Types {
         id
     }
 
+    /// If both a native family and a more specific class occur at a
+    /// join, an exact tag wins over any optional widening or narrowing.
+    pub fn injection(&self, src: Ty, arms: &[(Kind, Ty)]) -> Option<usize> {
+        if let Some(i) = arms.iter().position(|&(_, t)| t == src) {
+            return Some(i);
+        }
+        let mut choices = arms
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, ty))| self.bridge(src, *ty).is_some());
+        let (index, _) = choices.next()?;
+        choices.next().is_none().then_some(index)
+    }
+
     /// A concrete conversion must account for every possible source tag.
     /// Narrowing variants and word extraction require a checked projection.
     pub fn bridge(&self, src: Ty, dst: Ty) -> Option<Conversion> {
         use Conversion::*;
+        use imre_ir::native::Handle::{Family, Node};
         if src == dst {
             return Some(Same);
         }
         match (self.get(src), self.get(dst)) {
+            (Layout::Handle(Node(a) | Family(a)), Layout::Handle(Family(b)))
+                if self.syntax.get(a)?.is_a(*self.syntax.get(b)?) =>
+            {
+                Some(Same)
+            }
+            (Layout::Handle(Family(a)), Layout::Handle(Node(b) | Family(b)))
+                if self.syntax.get(b)?.is_a(*self.syntax.get(a)?) =>
+            {
+                Some(CheckedSyntax(*self.syntax.get(b)? as u8))
+            }
             (Layout::Word, Layout::Integer) => Some(Widen),
             (Layout::Integer, Layout::Word) => Some(CheckedWord),
             (Layout::None, Layout::Nullable(_)) => Some(Null),
@@ -281,12 +308,7 @@ impl Types {
                 (self.bridge(Ty::NONE, dst).is_some() || self.bridge(record, dst).is_some())
                     .then_some(Dispatch)
             }
-            (_, Layout::Variant(arms)) => arms
-                .iter()
-                .filter(|(_, part)| self.bridge(src, *part).is_some())
-                .count()
-                .eq(&1)
-                .then_some(Dispatch),
+            (_, Layout::Variant(arms)) => self.injection(src, arms).map(|_| Dispatch),
             _ => None,
         }
     }
@@ -297,6 +319,7 @@ pub enum Conversion {
     Same,
     Widen,
     CheckedWord,
+    CheckedSyntax(u8),
     Null,
     Nullable,
     CheckedPresent,

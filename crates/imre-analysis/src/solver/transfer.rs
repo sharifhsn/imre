@@ -371,7 +371,9 @@ impl Solver<'_> {
                         }
                         self.read(Place::Registered(key))
                     }
-                    Some(Kind::Handle(imre_ir::native::Handle::Children(_))) => self.items(obj),
+                    Some(Kind::Handle(
+                        imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Names,
+                    )) => self.items(obj),
                     Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
                     Some(Kind::Bytes) => Fact::octet(),
                     Some(Kind::Tuple(len)) if args[1].exact_int().is_some() => {
@@ -432,7 +434,7 @@ impl Solver<'_> {
                 if matches!(args[0].kind(), Some(Kind::Tuple(_))) {
                     self.each(&args[0], |s| Place::Component(s, i))
                 } else {
-                    self.each(&args[0], Place::Element)
+                    self.items(&args[0])
                 }
             }
             Op::Iter => self.iterator(site, &args[0]),
@@ -644,15 +646,16 @@ impl Solver<'_> {
                 k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
                     Fact::of(result)
                 }
-                Kind::Handle(handle)
-                    if let Some(projection) = self.p.project_handle(handle, label) =>
-                {
+                k if let Some(projection) = k.native_projection(self.p, label) => {
                     use imre_ir::native::Projection;
                     match projection {
                         Projection::Children(_, h) | Projection::Node(_, h) => Fact {
                             sites: object.sites.clone(),
                             ..Fact::of(Kind::Handle(h))
                         },
+                        Projection::Names(_) => {
+                            Fact::of(Kind::Handle(imre_ir::native::Handle::Names))
+                        }
                         Projection::Position(_) => {
                             Fact::int(crate::Interval::new(0, u32::MAX.into()))
                         }

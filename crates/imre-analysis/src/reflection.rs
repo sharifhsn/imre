@@ -64,6 +64,16 @@ impl Kind {
         }
     }
 
+    pub fn native_projection(self, p: &Program, name: &str) -> Option<imre_ir::native::Projection> {
+        match self {
+            Self::Handle(h) => p.project_handle(h, name),
+            Self::SyntaxType(_) => {
+                imre_ir::syntax::Metadata::named(name).map(imre_ir::native::Projection::Names)
+            }
+            _ => None,
+        }
+    }
+
     /// `type(value)` is an ordinary Python value. For example the class
     /// of an integer can be called, stored and compared with `int`.
     pub fn python_type(self) -> Option<Kind> {
@@ -81,7 +91,7 @@ impl Kind {
             Self::Bytes => Self::Native(B::Bytes),
             Self::Range => Self::Native(B::Range),
             Self::List | Self::Argv => Self::Native(B::List),
-            Self::Tuple(_) => Self::Native(B::Tuple),
+            Self::Tuple(_) | Self::Handle(imre_ir::native::Handle::Names) => Self::Native(B::Tuple),
             Self::Set => Self::Native(B::Set),
             Self::Slice => Self::Native(B::Slice),
             Self::Dict | Self::ModuleRegistry => Self::Native(B::Dict),

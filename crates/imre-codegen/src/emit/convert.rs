@@ -43,20 +43,14 @@ impl Emit<'_> {
             let absent = self.project(&View::new(Ty::NONE, "0"), dst)?;
             return Ok(format!("(({}) ? {present} : {absent})", x.code));
         }
-        let mut choices = arms
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, ty))| self.p.types.bridge(x.ty, *ty).is_some());
-        let Some((i, &(_, part))) = choices.next() else {
+        let Some(i) = self.p.types.injection(x.ty, arms) else {
             return Err(format!(
                 "no arm for {:?} in {:?}",
                 self.layout(x.ty),
                 self.layout(dst)
             ));
         };
-        if choices.next().is_some() {
-            return Err("ambiguous variant payload".into());
-        }
+        let (_, part) = arms[i];
         if self.p.types.payload(part).empty() {
             return Ok(format!("({}){{.tag={i}}}", t(dst)));
         }
@@ -86,6 +80,9 @@ impl Emit<'_> {
         let s = &x.code;
         Ok(match self.p.types.bridge(x.ty, dst) {
             Some(Same | Nullable) => s.clone(),
+            Some(CheckedSyntax(tag)) => format!(
+                "(imre_syntax_v1_is_a(im_syntax_tag({s}),{tag}) ? ({s}) : (fail(\"RuntimeError\",\"invalid syntax narrowing\"),(im_syntax){{0}}))"
+            ),
             Some(Null) => format!("({})NULL", t(dst)),
             Some(CheckedPresent) => format!(
                 "(({s}) ? ({s}) : (fail(\"AttributeError\",\"unexpected None\"), ({})NULL))",
@@ -134,6 +131,7 @@ impl Emit<'_> {
             Text | Bytes => format!("(({s}).n!=0)"),
             Argv => "(im_argc!=0)".into(),
             Handle(imre_ir::native::Handle::Children(_))=>format!("(im_children_len({s})!=0)"),
+            Handle(imre_ir::native::Handle::Names)=>format!("(({s}).n!=0)"),
             Handle(_)=>"true".into(),
             Target(imre_analysis::Kind::NotImplemented,_)=>"(fail(\"TypeError\",\"NotImplemented should not be used in a boolean context\"),false)".into(),
             Exception | Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => {

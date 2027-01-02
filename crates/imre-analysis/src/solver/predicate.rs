@@ -3,7 +3,7 @@
 //! the check, never a later load from the same field or mutable global.
 use super::{Fact, Kind, Obs, Place, Solver};
 use crate::Hierarchy;
-use imre_ir::{Body, Builtin, Compare, Op, Unary, Value};
+use imre_ir::{Body, Builtin, Compare, Op, Program, Unary, Value, native::Handle};
 
 enum Test {
     Exact(Kind),
@@ -11,6 +11,24 @@ enum Test {
 }
 
 impl Test {
+    /// Return only a statically identified class. A tuple of different
+    /// targets or a dynamic class token supplies no single layout proof.
+    fn instance_target(&self) -> Option<imre_ir::Class> {
+        let k = match self {
+            Self::Exact(k) => *k,
+            Self::Check {
+                subclass: false,
+                targets,
+            } if targets.len() == 1 => targets[0],
+            _ => return None,
+        };
+        if let Kind::Class(c) = k {
+            Some(c)
+        } else {
+            None
+        }
+    }
+
     fn evaluate(&self, h: &Hierarchy, k: Kind) -> Option<bool> {
         match self {
             Self::Exact(target) => {
@@ -48,7 +66,14 @@ fn local(body: &Body, mut v: Value) -> Value {
 }
 
 impl Guard {
-    pub(super) fn refine(&self, h: &Hierarchy, body: &Body, input: Value, fact: &mut Fact) {
+    pub(super) fn refine(
+        &self,
+        p: &Program,
+        h: &Hierarchy,
+        body: &Body,
+        input: Value,
+        fact: &mut Fact,
+    ) {
         if local(body, input) != self.subject {
             return;
         }
@@ -57,6 +82,29 @@ impl Guard {
             .filtered(|k| self.test.evaluate(h, k).is_none_or(|b| b == self.truth));
         if fact.bottom() {
             *fact = Fact::default()
+        } else if self.truth
+            && let Some(c) = self.test.instance_target()
+            && let Some(k) = p.syntax_kind(c)
+            && let Some(handle) = p.syntax_node(k)
+            && let Some(kinds) = fact.kinds.as_slice()
+            && kinds.iter().all(|kind| matches!(kind, Kind::Handle(_)))
+        {
+            // A family is one semantic alternative even though its row
+            // tag may vary. Intersection with a descendant refines the
+            // tag while preserving the original owner and aliases.
+            let mut result = crate::Choices::Empty;
+            for &kind in kinds {
+                let refined = match kind {
+                    Kind::Handle(Handle::Family(base))
+                        if p.syntax_kind(base).is_some_and(|b| k.is_a(b)) =>
+                    {
+                        Kind::Handle(handle)
+                    }
+                    _ => kind,
+                };
+                result.join(&crate::Choices::One(refined));
+            }
+            fact.kinds = result;
         }
     }
 }

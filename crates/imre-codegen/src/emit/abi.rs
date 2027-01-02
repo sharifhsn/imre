@@ -310,6 +310,10 @@ impl Modules {
                 Integer => "integer".into(),
                 Float => "double".into(),
                 Text | Bytes => "text".into(),
+                Handle(imre_ir::native::Handle::Names) => {
+                    super::schema::names(p, out);
+                    "im_names".into()
+                }
                 Handle(_) => "im_syntax".into(),
                 Bool => "bool".into(),
                 Exception => "im_error".into(),
@@ -530,6 +534,11 @@ fn sequence_format(
                 sequence_format(types, part, nested, strings, repr, bytes, writer);
             }
         }
+        Layout::Handle(imre_ir::native::Handle::Names) => {
+            *strings = true;
+            *writer = true;
+            *repr = true;
+        }
         Layout::Tuple(fields) => {
             *strings = true;
             for &part in fields {
@@ -550,7 +559,14 @@ fn sequence_format(
 pub(super) fn pointer_free(types: &Types, ty: Ty) -> bool {
     use Layout::*;
     match types.get(ty) {
-        None | Erased | Bool | Word | Float | Unbound | Argv => true,
+        None
+        | Erased
+        | Bool
+        | Word
+        | Float
+        | Unbound
+        | Argv
+        | Handle(imre_ir::native::Handle::Names) => true,
         Tuple(ts) | Slice(ts) => ts.iter().all(|&t| pointer_free(types, t)),
         Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
         Frozen(t) | Target(_, t) | Range(t) => pointer_free(types, *t),

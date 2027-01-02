@@ -21,6 +21,7 @@ mod properties;
 mod reflection;
 mod regions;
 mod reuse;
+mod schema;
 mod sequence;
 mod slicing;
 mod text;

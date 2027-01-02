@@ -15,6 +15,9 @@ impl Emit<'_> {
             | Layout::DictView { .. }
             | Layout::Tuple(_)
             | Layout::Bytes
+            | Layout::Handle(
+                imre_ir::native::Handle::Names | imre_ir::native::Handle::Children(_),
+            )
             | Layout::Argv => self.length(x).map(Some),
             _ => Ok(None),
         }
@@ -39,6 +42,13 @@ impl Emit<'_> {
                 };
                 let apply = emit(*number, "current.start".into())?;
                 writeln!(out," {} current={s}; for(word i=0;i<{};i++) {{ {apply} if(i+1<{}) current.start={step}(current.start,current.step); }}",t(x.ty),limit()?,limit()?).unwrap();
+            }
+            Layout::Handle(
+                imre_ir::native::Handle::Names | imre_ir::native::Handle::Children(_),
+            ) => {
+                let field = self.sequence_item(x, "i")?;
+                let apply = emit(field.ty, field.code)?;
+                writeln!(out, " for(word i=0;i<{};i++) {{ {apply} }}", limit()?).unwrap();
             }
             Layout::List(elem, _) | Layout::Set(elem) if *elem == Ty::ERASED => {
                 writeln!(

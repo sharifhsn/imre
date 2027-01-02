@@ -55,6 +55,43 @@ except IndexError:
 '''.splitlines()
 
 
+def ast_fields():
+    yield from r'''
+import ast
+def fields(s):
+    rows = ast.parse(s).body
+    for x in rows:
+        names = x._fields
+        print(type(x).__name__, type(names).__name__, names, len(names), sorted(names))
+        if names:
+            print(names[0], names[-1])
+        for key in names:
+            print(key)
+        print(x._attributes,x._fields == x.__match_args__, x._fields is type(x)._fields)
+        print(x._fields == ("value",), type(x)._attributes == x._attributes)
+fields("pass\nx=5\n42\nif True: pass\nimport os")
+import ast
+for s in ast.parse("x=1\n42\nprint(x)\npass").body:
+    if isinstance(s,ast.Expr):
+        print("Expr",s.value.__class__.__name__, s._fields)
+    elif ast.Assign is type(s):
+        print("Assign",len(s.targets),type(s.value).__name__)
+    elif isinstance(s, ast.Pass):
+        print("Pass",s._fields)
+    else:
+        print("unexpected")
+import ast
+def names():
+    return ast.parse("if True: pass").body[0]._fields
+print(names(),names() is names())
+print(list(names()),list(names())[0])
+def inherit(code):
+    x,y,z=ast.parse(code).body
+    print(x._attributes is y._attributes,x._fields is z._fields)
+inherit("x=1\ny\nz=0")
+'''.splitlines()
+
+
 def ast_flags():
     yield from r'''
 import ast
@@ -107,6 +144,7 @@ CASES = {
     "ast-metadata": ast_metadata,
     "ast-parse": ast_parse,
     "ast-flags": ast_flags,
+    "ast-fields": ast_fields,
     "ast-ownership": ast_ownership,
 }
 

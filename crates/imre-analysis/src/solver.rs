@@ -543,7 +543,7 @@ impl<'a> Solver<'a> {
                 );
             }
             if let Some(g) = &guard {
-                g.refine(&self.out.hierarchy, body, input, &mut fact);
+                g.refine(self.p, &self.out.hierarchy, body, input, &mut fact);
             }
             self.publish(Key::Value(self.site(param)), &fact);
         }

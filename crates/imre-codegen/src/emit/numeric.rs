@@ -237,8 +237,43 @@ impl Emit<'_> {
         {
             return self.tuple_compare(op, (x, xs), (y, ys));
         }
+        if equality {
+            use imre_ir::native::Handle::Names;
+            let pair = match (left, right) {
+                (L::Handle(Names), L::Tuple(fields)) => Some((a, b, fields)),
+                (L::Tuple(fields), L::Handle(Names)) => Some((b, a, fields)),
+                _ => None,
+            };
+            if let Some((names, tuple, fields)) = pair {
+                if matches!(op, Is | IsNot) && !fields.is_empty() {
+                    return Err("static tuple has no retained identity".into());
+                }
+                let mut eq = format!("(({names}).n=={}", fields.len());
+                for (i, &ty) in fields.iter().enumerate() {
+                    let field = self.compare(
+                        Eq,
+                        &View::new(Ty::TEXT, format!("({names}).data[{i}]")),
+                        &View::new(ty, format!("({tuple}).a{i}")),
+                    )?;
+                    eq.push_str(&format!(" && ({field})"));
+                }
+                eq.push(')');
+                return Ok(if equal { eq } else { format!("!{eq}") });
+            }
+        }
         if equality && let (L::Handle(l), L::Handle(r)) = (left, right) {
-            use imre_ir::native::Handle::Children;
+            use imre_ir::native::Handle::{Children, Names};
+            if matches!(l, Names) || matches!(r, Names) {
+                if !matches!((l, r), (Names, Names)) {
+                    return Ok((!equal).to_string());
+                }
+                let same = if matches!(op, Is | IsNot) {
+                    format!("(({a}).data==({b}).data)")
+                } else {
+                    format!("im_names_equal({a},{b})")
+                };
+                return Ok(if equal { same } else { format!("!{same}") });
+            }
             let left_list = matches!(l, Children(_));
             if left_list != matches!(r, Children(_)) {
                 return Ok((!equal).to_string());

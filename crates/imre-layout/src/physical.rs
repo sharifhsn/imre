@@ -698,8 +698,8 @@ impl Selector<'_> {
                         .find_map(|name| self.p.names.find(name))
                         .ok_or("missing special name")?,
                 ),
-                (Op::Get(n), Kind::Handle(h))
-                    if let Some(projection) = self.p.project_handle(h, self.p.name(n)) =>
+                (Op::Get(n), kind)
+                    if let Some(projection) = kind.native_projection(self.p, self.p.name(n)) =>
                 {
                     Action::HandleField(projection)
                 }
@@ -871,8 +871,8 @@ impl Selector<'_> {
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
             Op::Get(n)
-                if let Some(Kind::Handle(h)) = frame.fact(args[0]).kind()
-                    && let Some(field) = self.p.project_handle(h, self.p.name(n)) =>
+                if let Some(kind) = frame.fact(args[0]).kind()
+                    && let Some(field) = kind.native_projection(self.p, self.p.name(n)) =>
             {
                 Action::HandleField(field)
             }

@@ -472,7 +472,9 @@ impl Fact {
                     sites: self.sites.clone(),
                     ..Fact::of(Kind::Handle(imre_ir::native::Handle::Family(c)))
                 },
-                Kind::Argv | Kind::Str => Fact::of(Kind::Str),
+                Kind::Handle(imre_ir::native::Handle::Names) | Kind::Argv | Kind::Str => {
+                    Fact::of(Kind::Str)
+                }
                 Kind::Bytes => Fact::octet(),
                 Kind::Dict => read_sites(&self.sites, wrap, |s| read(Place::Key(s))),
                 _ if stored => continue,

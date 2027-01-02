@@ -1046,3 +1046,13 @@ projections, reflective traversal, mutation, and full syntax-error detail.
 No executable Python code objects are produced. The corpus check compares
 root type, statement and type-ignore counts, top-level statement types
 and their four source coordinates. It cannot establish tree equivalence.
+
+A successful instance or exact-type guard narrows an arena row on the
+corresponding SSA edge. Re-reading a mutable source cannot reuse that
+guard. The physical plan verifies every projected slot against the
+receiver schema. A narrowing ABI conversion checks the actual row tag.
+The generated `_fields`, `__match_args__` and `_attributes` views point into
+static text pools, so a generator returning a tuple of names need not pin
+the original parse. Located subclasses share their base's attribute
+tuple. Sort, iteration, checked unpacking and materialization consume the
+same borrowed sequence. Run the `ast-fields` case for the differential.

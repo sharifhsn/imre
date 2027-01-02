@@ -668,6 +668,20 @@ impl Emit<'_> {
                 use imre_ir::native::Projection;
                 let s = &args[0].code;
                 match *field {
+                    Projection::Names(meta) => {
+                        let tag = match self.layout(args[0].ty) {
+                            Layout::Target(imre_analysis::Kind::SyntaxType(_), _) => s.clone(),
+                            Layout::Handle(imre_ir::native::Handle::Node(c)) => (self
+                                .p
+                                .program
+                                .syntax_kind(*c)
+                                .ok_or("missing syntax class")?
+                                as u8)
+                                .to_string(),
+                            _ => format!("im_syntax_tag({s})"),
+                        };
+                        format!("{}[{tag}]", super::schema::table(meta))
+                    }
                     Projection::Children(slot, _) => format!("im_children({s},{slot})"),
                     Projection::Node(slot, _) => format!("im_child({s},{slot},-1)"),
                     Projection::Position(slot) => self.convert(

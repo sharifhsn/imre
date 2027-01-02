@@ -187,7 +187,14 @@ impl<'a> Selector<'a> {
                 }
             }
             Kind::Float => Ty::FLOAT,
-            Kind::Handle(h) => self.types.insert(Layout::Handle(h)),
+            Kind::Handle(h) => {
+                if let imre_ir::native::Handle::Node(c) | imre_ir::native::Handle::Family(c) = h {
+                    self.types
+                        .syntax
+                        .insert(c, self.p.syntax_kind(c).ok_or("missing native class")?);
+                }
+                self.types.insert(Layout::Handle(h))
+            }
             Kind::Str => Ty::TEXT,
             Kind::Bytes => Ty::BYTES,
             Kind::Exception => Ty::EXCEPTION,

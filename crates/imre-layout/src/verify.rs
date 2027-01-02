@@ -281,6 +281,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("unpacking lacks an exact size".into()));
                             }
                         }
+                        Action::HandleField(projection) => {
+                            let Op::Get(n) = body.op(v) else {
+                                return Err(err("native field without an attribute".into()));
+                            };
+                            if p.types
+                                .get(input_type())
+                                .exact_kind()
+                                .and_then(|k| k.native_projection(p.program, p.program.name(n)))
+                                != Some(*projection)
+                            {
+                                return Err(err("native field incompatible with class".into()));
+                            }
+                        }
                         Action::Metadata(m) => {
                             let Op::Get(n) = body.op(v) else {
                                 return Err(err("metadata without an attribute".into()));

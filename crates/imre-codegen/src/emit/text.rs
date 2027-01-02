@@ -14,7 +14,14 @@ impl Emit<'_> {
             } else {
                 Presentation::Repr
             };
-            if let Layout::List(item, _) = *self.layout(x.ty) {
+            let sequence = match *self.layout(x.ty) {
+                Layout::List(item, _) => Some((item, "[", "]", "->", false)),
+                Layout::Handle(imre_ir::native::Handle::Names) => {
+                    Some((Ty::TEXT, "(", ")", ".", true))
+                }
+                _ => None,
+            };
+            if let Some((item, open, close, access, singleton)) = sequence {
                 // Empty lists with no observed element require no dummy
                 // representation. An initialized element is copied before
                 // formatting, and a resizable length is read on every turn.
@@ -26,15 +33,21 @@ impl Emit<'_> {
                 let element = t(item);
                 let child = View::new(item, format!("child_{id}"));
                 let part = self.formatted(inner, &child)?;
+                let comma = if !singleton {
+                    String::new()
+                } else {
+                    format!(r#" if (({len})==1) write_span(&w_{id},(text){{",",1}});"#)
+                };
                 return Ok(format!(
                     r#"({{ text_writer w_{id}={{0}};
- write_span(&w_{id},(text){{"[",1}});
+ write_span(&w_{id},(text){{"{open}",1}});
  for (word i_{id}=0;i_{id}<({len});++i_{id}) {{
-    {element} child_{id}=({s})->data[i_{id}];
+    {element} child_{id}=({s}){access}data[i_{id}];
     if (i_{id}) write_span(&w_{id},(text){{", ",2}});
     write_span(&w_{id},{part});
  }}
- write_span(&w_{id},(text){{"]",1}});
+ {comma}
+ write_span(&w_{id},(text){{"{close}",1}});
  (text){{w_{id}.data,w_{id}.used}}; }})"#
                 ));
             }

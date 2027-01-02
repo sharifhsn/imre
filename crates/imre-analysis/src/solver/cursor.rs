@@ -446,7 +446,7 @@ impl Solver<'_> {
             Kind::List | Kind::Argv | Kind::Handle(imre_ir::native::Handle::Children(_)) => {
                 I::ListIterator
             }
-            Kind::Tuple(_) => I::TupleIterator,
+            Kind::Tuple(_) | Kind::Handle(imre_ir::native::Handle::Names) => I::TupleIterator,
             Kind::Set => I::SetIterator,
             Kind::Dict => I::DictIterator(crate::ProjectionKind::Keys),
             Kind::DictView(view) => I::DictIterator(view),

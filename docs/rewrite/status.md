@@ -827,3 +827,17 @@ bypass paths and possible wraparound preserve checks.
 comparisons with UBSan passed. The 15 new comparisons also passed with
 ASan and UBSan together. The [application results](../../benchmarks/rewrite/README.md#relational-bounds)
 include an instruction reduction without a comparable timing gain.
+
+## Predicated list updates
+
+A late, verified plan decision converts a small conditional update of
+a previously read list word into a select. All 160 Rust tests and strict
+Clippy passed. The complete UBSan run covered 461 distinct programs
+and 25 module cases. A repeated test label hid one new program with
+an optional operand. After renaming it, both cases passed together
+under ASan and UBSan, bringing coverage to 462 plus 25. The runner
+now rejects duplicate literal case names and suite collisions. A
+deliberate duplicate was rejected before execution. The 15 bounds
+cases and 12 distinct update cases passed with both sanitizers.
+[Fannkuch timings](../../benchmarks/rewrite/README.md#same-address-word-stores)
+include a 48-round repetition without other compiler or test jobs.

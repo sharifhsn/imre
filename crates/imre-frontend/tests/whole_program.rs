@@ -1709,3 +1709,41 @@ fn successful_indices_refine_later_aliases_only() {
         assert_eq!(list_modes(text, mode), [Bounds::Checked, Bounds::Checked]);
     }
 }
+
+#[test]
+fn conditional_update_needs_an_available_load_and_identical_join() {
+    for mode in [Integers::Python, Integers::Wrap64] {
+        for (suite, choice) in [
+            ("if a[0]>2: a[0]=7", Some(true)),
+            ("if a[0]>2: pass\n else: a[0]=7", Some(false)),
+            ("if a[0]>2: a[1]=7", None),
+            ("if a[0]>2:\n  other=9\n  a[0]=7", None),
+            ("if a[0]>2:\n  print(other)\n  a[0]=7", None),
+            ("if a[0]>2: a[0]=3//other", None),
+            ("x=a[0]\n a[0]=4\n if x>2: a[0]=7", None),
+            ("try:\n  if a[0]>2: a[0]=7\n except IndexError: pass", None),
+        ] {
+            let p = program(&format!(
+                "def f(a,other):\n {suite}\n return a[0]+other\nprint(f([1,2],0),f([3,4],1))"
+            ));
+            let a = solve(&p, mode);
+            let mut plan = imre_layout::lower(&p, &a).unwrap();
+            assert_eq!(
+                plan.store_choices.len(),
+                usize::from(choice.is_some()),
+                "{suite}"
+            );
+            if let Some(when_true) = choice {
+                let (&store, proof) = plan.store_choices.iter_mut().next().unwrap();
+                assert_eq!(proof.when_true, when_true);
+                proof.previous = store.value;
+                assert!(
+                    imre_layout::check(&plan)
+                        .unwrap_err()
+                        .message
+                        .contains("conditional store")
+                );
+            }
+        }
+    }
+}

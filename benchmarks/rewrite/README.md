@@ -1281,3 +1281,31 @@ ordinary build. Totals for these separate traces include startup noise.
 In the new default build the comparison at line 16 runs 13,063,680
 times. The taken update executes 6,531,840 times. This suggests a
 branch cost, even when the access is already proved safe.
+
+## Same-address word stores
+
+Repeat the Fannkuch measurement above using `fann-rel2` as `--previous`.
+The [first batch](fann-pred1) includes Callgrind and timed samples. Use
+`--skip-instructions` for [CPU 3](fann-pred-cpu3) and for the final
+[CPU 4 run](fann-pred-quiet) with compiler and test jobs idle. All three
+runs have byte-identical candidate executables per policy. The first
+two used an earlier compiler before recognizing equal constant keys
+and adding the plan dump. Both overlapped other jobs on this machine.
+All outputs matched CPython's `Pfannkuchen(9) = 30`.
+
+| CPU | Policy | Rounds | Process ms prior / new / Codon | Process wins vs prior / Codon | Execution ms prior / new / Codon | Execution wins vs prior / Codon |
+|---|---|---:|---|---|---|---|
+| 4 | Python | 36 | 123.83 / 72.56 / 132.91 | 34 / 35 | 120.60 / 68.70 / 113.08 | 35 / 34 |
+| 4 | wrap64 | 36 | 111.50 / 68.23 / 111.06 | 35 / 31 | 109.17 / 65.09 / 92.08 | 35 / 29 |
+| 3 | Python | 48 | 190.49 / 115.72 / 196.76 | 47 / 47 | 184.94 / 108.09 / 168.75 | 47 / 47 |
+| 3 | wrap64 | 48 | 214.00 / 132.13 / 201.37 | 45 / 46 | 208.09 / 125.93 / 177.50 | 46 / 44 |
+| 4 quiet | Python | 48 | 82.20 / 48.25 / 82.57 | 48 / 46 | 79.38 / 45.87 / 72.79 | 48 / 46 |
+| 4 quiet | wrap64 | 48 | 85.93 / 53.25 / 80.86 | 48 / 48 | 83.81 / 51.01 / 72.13 | 48 / 48 |
+
+Default instructions went up from 348,223,443 to 368,178,887. The
+wrap64 count rose from 384,081,229 to 404,036,700. The binary sizes
+were 26,072 and 16,912 bytes respectively. The [mapped profiles](fann-pred-map)
+use the same separate trace procedure. A value selection removes a
+branch at the price of executing the small update on both paths.
+This evidence covers input 9 on this host. It does not establish a
+benefit for all branches or hardware.

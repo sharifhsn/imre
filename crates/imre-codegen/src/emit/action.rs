@@ -22,6 +22,20 @@ impl Emit<'_> {
         let raw = self.code().args(v);
         let mut args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
         let dest = self.view(v);
+        if matches!(inst.action, Action::SetIndex(_))
+            && let Some(choice) = self
+                .p
+                .store_choices
+                .get(&imre_analysis::Site::new(self.f, v))
+        {
+            let invert = if choice.when_true { "" } else { "!" };
+            args[2].code = format!(
+                "({invert}{} ? {} : {})",
+                local(choice.test),
+                args[2].code,
+                local(choice.previous)
+            );
+        }
         if let Action::Dispatch(arms) = &inst.action {
             let input = args[0].clone();
             let Layout::Variant(tags) = self.layout(input.ty) else {

@@ -6,6 +6,8 @@
 mod numeric;
 mod physical;
 mod placement;
+mod predication;
+pub use predication::StoreChoice;
 mod protocol;
 pub use placement::{Allocation, Buffer};
 mod selection;

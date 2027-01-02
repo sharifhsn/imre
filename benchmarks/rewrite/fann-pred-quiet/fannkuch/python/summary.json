@@ -1,0 +1,52 @@
+{
+  "case": "fannkuch",
+  "policy": "python",
+  "expected": "Pfannkuchen(9) = 30",
+  "cpu": [
+    4
+  ],
+  "source": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+  "args": [
+    "9"
+  ],
+  "compiler": "4ae78a59e8d65fb04b450c594091c4f5dc837020825373bd46dc6d64e36d6c85",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 26072,
+    "sha256": "52234f4112055ab2958272289e1a9d33d51b858e775ef7df8e4d809ad329bf23",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 18,
+      "GC_malloc_atomic": 8,
+      "GC_realloc": 1,
+      "__gmpz_init": 14,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.04,
+    "user_s": 0.04,
+    "sys_s": 0.0,
+    "peak_kib": 1280
+  },
+  "baseline": "186de81065f461a5f635feb09dc8b18f6afc8ba8d48180ed3396621f343ea02f",
+  "codon": "a697347c980d129b3b7a729e50d291a78bc5e8d4971bb1e1e1bd679a40307ce7",
+  "median": {
+    "wall_ns": {
+      "candidate": 48246431.0,
+      "baseline": 82202093.0,
+      "codon": 82568293.5
+    },
+    "execution_ns": {
+      "candidate": 45873046.0,
+      "baseline": 79382539.0,
+      "codon": 72791814.5
+    }
+  }
+}

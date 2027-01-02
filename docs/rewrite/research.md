@@ -960,3 +960,21 @@ A handler or a path bypassing the access cannot use that witness. A
 symbolic proof that would cross an explicit wrapping operation needs an
 independent no-overflow proof. This excludes some safe programs and lets
 the ordinary checked implementation handle them.
+
+## When a store can use a select
+
+[LLVM 197983](https://github.com/llvm/llvm-project/pull/197983)
+describes how a size heuristic can exclude a same-address store before
+the proof runs. [LLVM 143766](https://github.com/llvm/llvm-project/pull/143766)
+proposes handling phi nodes when flattening a branch. Imre keeps the
+join arguments and path refinements as explicit proof obligations.
+Only already readable locations with an identical incoming value on
+the bypass are eligible for a write on both paths.
+
+[LLVM 244382](https://github.com/llvm/llvm-project/pull/244382) and
+[LLVM 245173](https://github.com/llvm/llvm-project/pull/245173)
+discuss target-specific losses from moving between selects and branches.
+Predictability and critical path length matter. Keep the eligible arm
+small, emit a value choice, allow target selection to decide the machine
+instruction, and check actual timings on the workload. Dynamic instruction
+count increased on Fannkuch while its elapsed time fell.

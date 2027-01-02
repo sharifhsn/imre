@@ -148,6 +148,17 @@ impl Frame {
     pub fn origin(&self, value: Value) -> Value {
         self.origins[value.index()]
     }
+    /// Numeric equality for already evaluated integers. Equal singleton
+    /// values suffice for an index, but do not imply object identity.
+    pub fn same_integer(&self, a: Value, b: Value) -> bool {
+        self.fact(a).kind().is_some_and(Kind::integer)
+            && self.fact(b).kind().is_some_and(Kind::integer)
+            && (self.origin(a) == self.origin(b)
+                || self
+                    .fact(a)
+                    .exact_int()
+                    .is_some_and(|x| self.fact(b).exact_int() == Some(x)))
+    }
     pub fn fact(&self, value: Value) -> &Fact {
         &self.values[value.index()]
     }

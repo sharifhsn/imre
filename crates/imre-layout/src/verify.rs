@@ -892,6 +892,13 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
             }
         }
     }
+    if !p.store_choices.is_empty() && p.store_choices != crate::predication::select(p) {
+        return Err(Problem::new(
+            p.program.function(imre_ir::Program::ENTRY).file,
+            Default::default(),
+            "conditional store lacks a safe previous value or join",
+        ));
+    }
     Ok(())
 }
 

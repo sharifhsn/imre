@@ -240,6 +240,9 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
         for (id, ty) in p.types.rows() {
             println!("{id:?} {ty:?}");
         }
+        for (site, choice) in &p.store_choices {
+            println!("conditional {site:?} {choice:?}");
+        }
         for (root, exposure) in &p.analysis.exposure {
             println!(
                 "lifetime {root:?} {exposure:?} buffer={:?}",

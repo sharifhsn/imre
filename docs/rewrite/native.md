@@ -567,3 +567,23 @@ as its count. A length query must refer to the same receiver. Stop after
 32 steps or on uncertainty. To narrow the key at its definition using
 the extent of a created list, require the list to dominate that point.
 The physical verifier repeats the proof before permitting direct access.
+
+## Conditional word updates
+
+The physical plan may execute the same-address update arm on either
+outcome of a boolean branch. A `StoreChoice` stores the old word on a
+miss. The branch test and a read of that exact element have already
+executed. Require a private arm, identical projected arguments and
+unchanged physical types and facts. The arm ends in one forward store
+into a native word list. Other allowed work consists of small integer
+operations without failure or side effects and reads of that same
+element. Conversion, exception edges, calls with effects, different
+indices and stronger assumptions on the taken path disqualify the
+choice. The source branch remains intact in semantic SSA.
+
+Recompute choices when verifying the plan. An entry is meaningful only
+for this body revision and policy. Replacing a skipped write with a write
+of the same value relies on the current single-threaded private native
+storage model. This rule cannot be applied to externally observable
+writes, atomic storage, user-defined item protocols or shared-memory
+parallel operations.

@@ -350,6 +350,8 @@ impl<'a> Emit<'a> {
         match term {
             Term::Jump(edge) => self.edge(edge, out)?,
             Term::Branch { condition, yes, no } => match (frame.taken(yes), frame.taken(no)) {
+                (true, true) if self.p.update_edge(self.f, yes) => self.edge(yes, out)?,
+                (true, true) if self.p.update_edge(self.f, no) => self.edge(no, out)?,
                 (true, true) => {
                     writeln!(out, " if ({}) {{", self.truth(&self.view(condition))?).unwrap();
                     self.edge(yes, out)?;

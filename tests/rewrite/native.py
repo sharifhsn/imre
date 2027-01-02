@@ -6,6 +6,7 @@ Run with the same Python 3.14 used for correctness baselines.
 from __future__ import annotations
 
 import argparse
+import ast
 import math
 import subprocess
 import sys
@@ -24,6 +25,125 @@ def lines(*rows):
 
 
 SAME = {
+    "choice-add": """
+        def update(a,n):
+            if n>=a[0]:
+                a[0]+=1
+            return a[0]
+        a=[2,4]
+        for n in [0,2,2,4,0,7]:
+            print(update(a,n))
+    """,
+    "choice-invert": """
+        def update(a,n):
+            if n<a[0]:
+                pass
+            else:
+                a[0]=n
+            return a[0]
+        a=[0]
+        for n in [1,2,0,-1,7,3,10]:
+            print(update(a,n))
+    """,
+    "choice-alias": """
+        def update(a,n):
+            b=a
+            if n<=a[0]:
+                b[0]^=3
+            return a[0]
+        a=[4]
+        for n in [4,9,-1,13]:
+            print(update(a,n))
+    """,
+    "choice-bounds-loop": """
+        def apply(a):
+            for i in range(len(a)):
+                for j in range(i-1,-1,-1):
+                    if a[j] <= a[i]:
+                        a[i]+=1
+            for i in range(len(a)):
+                print(a[i])
+        apply([5,1,2,3,2,1,7,-5])
+        apply([0,10])
+    """,
+    "choice-mutation": """
+        def edit(a):
+            a[0]=9
+            return 99
+        def change(a):
+            if a[0]>edit(a):
+                a[0]+=1
+            print(a[0])
+        change([2])
+    """,
+    "choice-index": """
+        def change(a,i):
+            if a[0]>5:
+                a[i]+=1
+            print(a[0])
+        change([1],5)
+        change([7],0)
+    """,
+    "choice-failure": """
+        def change(a,i):
+            if a[0]>5:
+                a[0]+=7//i
+            print(a[0])
+        change([1],0)
+        change([7],2)
+    """,
+    "choice-join": """
+        def change(a,i):
+            x=42
+            if i<=a[0]:
+                x=i
+                a[0]-=3
+            print(x,a[0])
+        change([2],1)
+        change([1],2)
+    """,
+    "choice-store-optional": """
+        def change(a,i):
+            if i is not None and a[0]<i:
+                a[0]=i+4
+            print(a[0])
+        change([4],None)
+        change([4],3)
+        change([4],8)
+    """,
+    "choice-exception": """
+        def change(a):
+            try:
+                if a[0]>2:
+                    a[0]+=3
+                print(a[0])
+            except IndexError:
+                print("missing")
+        change([])
+        change([3])
+        change([1])
+    """,
+    "choice-subscript-callback": """
+        def select(a):
+            a[0]=99
+            return 0
+        def change(a):
+            if a[0]>1:
+                a[select(a)]+=1
+            print(a[0])
+        change([7])
+        change([1])
+    """,
+    "choice-skipped-unbound": """
+        def change(a,ok):
+            if ok:
+                value=6
+            if a[0]>2:
+                a[0]=value
+            print(a[0])
+        change([1],False)
+        change([7],True)
+    """,
     "relation-ranges": """
         def exercise(n):
             a=[0]*n
@@ -4705,6 +4825,26 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
                 )
 
 
+def case_names():
+    # Dict construction silently overwrites a reused literal label. Check
+    # the source as well as collisions between the assembled suites.
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Dict):
+            seen = {}
+            for key in stmt.value.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    if key.value in seen:
+                        raise ValueError(
+                            f"duplicate case {key.value} on lines {seen[key.value]} and {key.lineno}"
+                        )
+                    seen[key.value] = key.lineno
+    labels = [*SAME, *CASES, *ERRORS]
+    if len(set(labels)) != len(labels):
+        raise ValueError("case name shared between suites")
+    return labels
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", type=Path, required=True)
@@ -4714,7 +4854,7 @@ def main():
     ap.add_argument(
         "--jobs", type=int, default=1, help="Concurrent independent case directories"
     )
-    ap.add_argument("--case", action="append", choices=[*SAME, *CASES, *ERRORS])
+    ap.add_argument("--case", action="append", choices=case_names())
     opts = ap.parse_args()
     if opts.jobs < 1:
         ap.error("--jobs must be positive")

@@ -146,6 +146,9 @@ pub struct Analysis {
     pub memory: BTreeMap<Place, Fact>,
     /// All instructions that can write elements after initial construction.
     pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
+    /// Instruction origins of effects that can invalidate replay. Kept
+    /// sparse so region queries do not need to re-run the solver.
+    pub(crate) barriers: BTreeSet<Site>,
     pub exposure: BTreeMap<Site, crate::Exposure>,
     /// All possible reads occur after successful initialization.
     pub initialized: BTreeSet<Place>,
@@ -172,6 +175,7 @@ impl Analysis {
             memory: BTreeMap::new(),
             element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),
+            barriers: BTreeSet::new(),
             initialized: BTreeSet::new(),
             unique_functions: BTreeSet::new(),
             observed_functions: BTreeSet::new(),

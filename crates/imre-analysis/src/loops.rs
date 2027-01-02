@@ -2,7 +2,7 @@
 //! region once from dominance and edges, independent of source nesting.
 use crate::{Analysis, Frame, Interval, Kind, Place, Site};
 use imre_ir::{Binary, BlockId, Body, EdgeId, Func, Graph, Op, Term, Unwind, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub struct CursorLoop {
     pub steps: Option<i64>,
@@ -18,7 +18,7 @@ pub struct CursorLoop {
 
 /// Shared proof that every successful turn consumes one distinct cursor
 /// position and that no other operation can consume or reset this cursor.
-pub(super) struct CursorGate {
+pub struct CursorGate {
     pub source: Kind,
     pub cursor: Value,
     pub advance: Value,
@@ -90,6 +90,93 @@ impl CursorGate {
             }
             _ => None,
         }
+    }
+}
+
+/// An outermost cyclic component with one entry. This query includes
+/// every structural edge so rewrites can use it before reachability is
+/// solved again. Members and entry come from the original CFG.
+pub struct Cycle {
+    pub header: BlockId,
+    pub members: Vec<BlockId>,
+}
+impl Cycle {
+    pub fn outer(body: &Body, g: &Graph) -> impl Iterator<Item = Cycle> {
+        let edges: Vec<_> = body
+            .blocks()
+            .map(|b| body.outgoing(b).map(|e| body.target(e)).collect())
+            .collect();
+        crate::Components::build(body.blocks(), &edges, BlockId::index)
+            .order
+            .into_iter()
+            .filter_map(move |c| {
+                if !c.recursive || c.members.contains(&Body::ENTRY) {
+                    return None;
+                }
+                let mut entries = c.members.iter().copied().filter(|&b| {
+                    g.incoming(b)
+                        .iter()
+                        .any(|&e| c.members.binary_search(&g.source(e)).is_err())
+                });
+                let header = entries.next()?;
+                if entries.next().is_some() {
+                    return None;
+                }
+                Some(Cycle {
+                    header,
+                    members: c.members,
+                })
+            })
+    }
+}
+
+/// Trace unchanged values through block parameters and local reads.
+/// Every incoming path, including nested cycles, must come from the same
+/// header input. The witness includes the copies visited, so clients can
+/// also check competing uses.
+pub struct Forwarding<'a> {
+    body: &'a Body,
+    graph: &'a Graph,
+    params: BTreeMap<Value, (BlockId, usize)>,
+}
+impl<'a> Forwarding<'a> {
+    pub fn new(body: &'a Body, graph: &'a Graph, cycle: &Cycle) -> Self {
+        let mut params = BTreeMap::new();
+        for &b in &cycle.members {
+            if b != cycle.header {
+                for (i, &p) in body.params(b).iter().enumerate() {
+                    params.insert(p, (b, i));
+                }
+            }
+        }
+        Self {
+            body,
+            graph,
+            params,
+        }
+    }
+    pub fn trace(&self, source: Value, target: Value) -> Option<BTreeSet<Value>> {
+        let mut aliases = BTreeSet::new();
+        let mut work = vec![target];
+        while let Some(v) = work.pop() {
+            if !aliases.insert(v) || v == source {
+                continue;
+            }
+            match self.body.op(v) {
+                Op::ReadLocal(_) => work.push(self.body.args(v)[0]),
+                Op::Param => {
+                    let &(b, i) = self.params.get(&v)?;
+                    work.extend(
+                        self.graph
+                            .incoming(b)
+                            .iter()
+                            .map(|&e| self.body.inputs(e)[i]),
+                    );
+                }
+                _ => return None,
+            }
+        }
+        aliases.contains(&source).then_some(aliases)
     }
 }
 

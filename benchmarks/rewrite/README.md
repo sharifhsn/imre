@@ -718,3 +718,44 @@ instruction counts across these batches. The old compiler required
 350,620,063 and 310,099,982 instructions respectively. Its repeated
 reduction pass could reuse a private invariant computation across the
 outer loop. The view optimization still repeats that work 100 times.
+
+## Repeating a private scalar computation
+
+Keep the original 100-turn sources and run `compare.py` with
+`--case spectral_norm --rounds 18`, the complete typed cursor
+`--base` and the read-only views output as `--previous`. Each row won
+18/18 process pairs against each comparator and printed the original
+answer. CPU 3 used `--skip-instructions`. Medians are in milliseconds.
+
+| CPU | Policy | Views | Current | Codon | Current program | Codon program |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | [Python](repeat-regions/spectral_norm/python/summary.json) | 362.31 | 6.01 | 494.94 | 3.82 | 485.66 |
+| 4 | [wrap64](repeat-regions/spectral_norm/wrap64/summary.json) | 372.62 | 5.69 | 496.35 | 3.76 | 488.75 |
+| 3 | [Python](repeat-core3/spectral_norm/python/summary.json) | 501.24 | 8.68 | 688.80 | 4.94 | 673.00 |
+| 3 | [wrap64](repeat-core3/spectral_norm/wrap64/summary.json) | 521.04 | 7.48 | 681.98 | 5.16 | 673.15 |
+
+The default path took 36,507,361 guest instructions, wrap64 took
+36,507,164. Both reached 81 calls to GC_malloc_kind and peaked at
+1,280 KiB. Executables grew to 20,904 bytes. The source repeats an
+identical private computation 100 times. Imre computes it once and
+still performs all 100 ordered additions. The speed ratio here will
+not generalize to varying inputs.
+
+**Control with no reuse.** In a separate staging directory, replace
+only `bench_spectral_norm(100)` with `bench_spectral_norm(1)` in both
+`spectral_norm/python.py` and `spectral_norm/codon.py`. Verify identical
+files and use `integer_modes.py --apps DIR --case spectral_norm --rounds 30`.
+All three outputs matched CPython byte for byte (`1279742195.5668461`).
+Each Imre policy won all 30 wall pairs on both CPUs. The table shows
+program medians and wins, excluding process startup.
+
+| CPU | Python ms | wrap64 ms | Codon ms | Python wins | wrap64 wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [4](spectral-single/spectral_norm/samples.json) | 3.54 | 3.59 | 4.53 | 29/30 | 29/30 |
+| [3](spectral-single-b/spectral_norm/samples.json) | 5.28 | 4.93 | 6.25 | 22/30 | 28/30 |
+
+The first control preceded the extension to unchanged loop inputs.
+The second used the same compiler as the full comparison, with
+36,508,099 and 36,508,260 instructions against 64,339,406 for portable
+Codon. Separate per-run timings, compiler digests and RSS probes are
+provided alongside the samples.

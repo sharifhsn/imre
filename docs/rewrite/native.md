@@ -95,3 +95,34 @@ bits, including signed zero. The second compiles programs and checks
 stdout, exception category and exit status. Word-mode outputs with
 deliberate overflow have their own oracle. The tests also check dynamic
 dependencies with `readelf`. Historical application suites remain separate.
+
+### Conditional reuse across iterations
+
+The solver keeps the instruction origins of possible external effects
+in a sparse table. A write into the current allocation or its product
+is initialization. Other writes require an independent proof. A replay
+query uses the condensation order of the bound call graph, rejecting
+recursion, unknown calls, identity observations, opaque changes, I/O
+and externally advanced cursors. Direct private comprehension builders
+and cursors are checked against the definition inside the region.
+An allocation-site match alone could refer to a previous instance.
+
+A range loop may reuse a scalar if each other input comes back
+unchanged, every path to the scalar is independent of the position and
+state, and only the final ordered add or subtract reads the accumulator.
+The forwarding proof checks every incoming value including nested phi
+cycles. Only single-entry outer components with one latch and no early
+exit qualify. The first successful step computes the contribution, and
+two new header parameters carry the contribution and a first-turn flag.
+Each later step still consumes the cursor and executes the original
+arithmetic. Zero turns evaluate no part of the body. A propagated
+exception can still stop the first computation. The proof assumes a
+single-threaded program with no asynchronous changes to Python state.
+Local exceptional continuations and suspension disqualify the region.
+
+The recovery compiler's `reductions/repeated.rs` guarded a prefix in
+the source statement tree. The rewrite uses semantic dependencies and
+effect origins before choosing representations. The same replay query
+can be used by other transformations that preserve the first execution.
+It is insufficient to justify speculative evaluation or sharing a fresh
+object with observable identity.

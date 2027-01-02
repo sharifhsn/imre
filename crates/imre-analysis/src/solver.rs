@@ -259,6 +259,12 @@ impl<'a> Solver<'a> {
         {
             self.notify(Key::Memory(key));
         }
+        if !matches!(effect, Obs::Read(_) | Obs::Allocate(_) | Obs::Raise) {
+            let origin = self.site(self.instruction);
+            if effect.barrier(origin) {
+                self.out.barriers.insert(origin);
+            }
+        }
         self.local_effects[self.current.function.index()].insert(effect);
     }
 

@@ -10,10 +10,12 @@ mod guards;
 mod specialize;
 pub use specialize::{Budget, specialize};
 mod reductions;
+mod repeat;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
     pub shortened_reductions: usize,
+    pub repeated_regions: usize,
     pub forwarded_copies: usize,
     pub revised_bodies: usize,
     pub versions: usize,
@@ -34,6 +36,7 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         return Ok((a, report));
     }
     let mut edits = vec![];
+    let replay = imre_analysis::Replay::new(p, &a);
     for index in 0..p.functions.len() {
         let f = Func::at(index);
         if !a.frame(f).reachable() {
@@ -48,7 +51,11 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         }
         let graph = imre_ir::verify_body(code)?;
         let mut revision = None;
-        report.shortened_reductions += reductions::rewrite(p, &a, f, &graph, &mut revision);
+        let shortened = reductions::rewrite(p, &a, f, &graph, &mut revision);
+        report.shortened_reductions += shortened;
+        if shortened == 0 {
+            report.repeated_regions += repeat::rewrite(code, &a, &replay, f, &graph, &mut revision);
+        }
         report.forwarded_copies += copies::rewrite(code, a.frame(f), &graph, &mut revision)?;
         if let Some(edit) = revision {
             report.revised_bodies += 1;

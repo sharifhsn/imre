@@ -1,0 +1,50 @@
+{
+  "case": "spectral_norm",
+  "policy": "python",
+  "expected": "127974219556.68478",
+  "cpu": [
+    3
+  ],
+  "source": "1877aa28e65ec64b694bd8898f31cec091eed2c4f060b1a4638f5555f61d510a",
+  "args": [],
+  "compiler": "a2940fc7464176dc2028e986d8182b92509226c81bee3326c9c74f33f7b9de87",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 20904,
+    "sha256": "efde9e04e4cac4a628449262c7c773f342fe7bb193ae4aa76c02c62739892039",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 3,
+      "GC_malloc_atomic": 4,
+      "GC_realloc": 1,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.0,
+    "user_s": 0.0,
+    "sys_s": 0.0,
+    "peak_kib": 1280
+  },
+  "baseline": "39b2ed78871f01f6eb443357a277ce05c5adc8bd3241e8851e204184df61ba7b",
+  "codon": "298f425d43a58620af4826f91a733da6c7bc88d80c098935c53b587c03ee7c28",
+  "median": {
+    "wall_ns": {
+      "candidate": 8679347.5,
+      "baseline": 501243926.0,
+      "codon": 688798569.0
+    },
+    "execution_ns": {
+      "candidate": 4937291.0,
+      "baseline": 498353123.5,
+      "codon": 673000812.5
+    }
+  }
+}

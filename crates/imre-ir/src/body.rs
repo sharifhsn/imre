@@ -210,6 +210,27 @@ impl Builder {
         builder
     }
 
+    /// Leave the prefix through `value` in its original block with an
+    /// open terminator. Move the suffix and outgoing edges intact. In
+    /// particular, projections restricted to an incoming edge can stay
+    /// at the beginning of the original block.
+    pub fn split_after(&mut self, block: BlockId, value: Value) -> BlockId {
+        let b = &mut self.blocks[block.index()];
+        let i = b
+            .ops
+            .iter()
+            .position(|&v| v == value)
+            .expect("missing split point");
+        let suffix = Draft {
+            params: vec![],
+            ops: b.ops.split_off(i + 1),
+            end: b.end.take(),
+        };
+        let next = BlockId::at(self.blocks.len());
+        self.blocks.push(suffix);
+        next
+    }
+
     /// Interpose a fresh, unterminated block. The returned continuation
     /// carries the original argument tuple to the original destination.
     /// This is only for ordinary edges, never handler or resume entries.

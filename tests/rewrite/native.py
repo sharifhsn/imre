@@ -23,6 +23,113 @@ def lines(*rows):
 
 
 SAME = {
+    "repeat-borrow": """
+        def total(xs):
+            t=0
+            for k in [i*i for i in xs]:
+                t+=k
+            return t
+        def f(xs,n):
+            x=101
+            for i in range(n):
+                x+=total(xs)
+            y=x
+            for j in range(n):
+                y-=total(xs)
+            return x,y
+        x,y=f([1,3,5],21)
+        print(x,y)
+        x,y=f([8,7],0)
+        print(x,y)
+    """,
+    "repeat-random": """
+        import random
+        def draw(a):
+            return random.randrange(a)
+        def f(n):
+            total=0
+            for i in range(n):
+                total+=draw(32)
+            return total
+        random.seed(8)
+        print(f(8),f(16))
+    """,
+    "repeat-branches": """
+        def term(n):
+            return n*n+1
+        def f(n,a):
+            s=1
+            for i in range(n):
+                if a:
+                    b=term(7)
+                else:
+                    b=term(10)
+                s+=b
+            return s
+        print(f(30,True),f(31,False))
+    """,
+    "repeat-order": """
+        def kernel(x):
+            t=0.0
+            for j, v in enumerate([x*0.1, x*0.3, x*0.7]):
+                t+=v*j
+            return t
+        def repeated(n,x):
+            total=0.0001
+            for i in range(n):
+                total+=kernel(x)
+            return total
+        print(repeated(0,3),repeated(19,2),repeated(55,17))
+    """,
+    "repeat-nested": """
+        def f(n, x):
+            total=81
+            for i in range(n):
+                amounts=[j+x for j in range(5)]
+                p=0
+                for j,k in zip(amounts,amounts):
+                    p+=j*k
+                total-=p
+            return total
+        print(f(0,3),f(17,1),f(37,9))
+    """,
+    "repeat-empty": """
+        def term(x):
+            return 10//x
+        def f(n,x):
+            answer=6
+            for i in range(n):
+                answer+=term(x)
+            return answer
+        print(f(0,0),f(-1,0),f(13,5),f(7,3))
+    """,
+    "repeat-mutators": """
+        def step(x):
+            x[0]+=3
+            return x[0]
+        def f(n):
+            x=[1]
+            total=0
+            it=iter([9,5,7])
+            for i in range(n):
+                total+=step(x)
+            print(total,x[0])
+            for i in range(n):
+                total+=next(it,-9)
+            return total
+        print(f(0),f(2),f(10))
+    """,
+    "repeat-dependence": """
+        def f(n):
+            total=0
+            for i in range(n):
+                partial=0
+                for j in range(5):
+                    partial+=i+j+total
+                total+=partial
+            return total
+        print(f(0),f(7))
+    """,
     "copy-observations": """
         def mutate(a):
             a[0]=10
@@ -1302,6 +1409,19 @@ CASES = {
     ),
 }
 ERRORS = {
+    "repeat-raises": (
+        """
+        def term(x):
+            return 10//x
+        def f(n,x):
+            answer=6
+            for i in range(n):
+                answer+=term(x)
+            return answer
+        print(f(2,0))
+    """,
+        "ZeroDivisionError",
+    ),
     "division-sign-change": (
         """
         def f(j):

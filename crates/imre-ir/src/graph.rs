@@ -30,6 +30,11 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// No operation, terminator or edge refers to this value.
+    pub fn unused(&self, value: Value) -> bool {
+        matches!(self.users[value.index()], Use::Unused)
+    }
+
     /// An edge, a terminator, or a second use disqualifies forwarding.
     /// Include structurally present dead rows so the proof survives edits.
     pub fn sole_user(&self, v: Value) -> Option<Value> {

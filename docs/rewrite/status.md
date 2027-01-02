@@ -799,3 +799,19 @@ programs under both policies and at O0 and O3. The Rust suites passed
 The public ty pin also passed the complete 427 single-file and 25
 package comparisons at this checkpoint. The eight additional input
 variants were covered by the targeted run above.
+
+## Source parameter and control-graph checkpoint
+
+The SSA builder closes the whole function before folding copy components.
+Entry parameters and proof-carrying branch projections stay distinct.
+Dense renumbering updates call context, exceptional edges, instruction
+arguments, terminators and spans together. Later optimization revisions
+preserve published IDs. A single iterative graph traversal also computes
+loop components and the interprocedural effect order.
+
+154 Rust tests passed, including exhaustive comparison with transitive
+closure on all 65,536 directed graphs of order four. Strict Clippy and
+all 435 program and 25 module comparisons passed with undefined behavior
+checks. [Measurements](../../benchmarks/rewrite/README.md#ssa-copies-on-black-and-the-application-suite)
+cover the edit profile, the controlled comparison and executable identity.
+Black still stops at analysis.

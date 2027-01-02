@@ -1194,3 +1194,51 @@ The output still contains unresolved block parameters and missing
 modules. The 22 unsupported class-body statements no longer appear.
 Do not interpret fewer distinct diagnostics as verified functionality
 of the formatter.
+
+### SSA copies on Black and the application suite
+
+Compare public `c219785c8` with the source parameter pass. Linux CPU 4,
+alternating fresh processes, other verification work sharing the quota.
+Use the preceding `black_graph.py` setup, the CPython source library,
+and this revision's `black_entry.py`. First use both compilers with
+their own edit profiles for eight rounds. Then rebuild the earlier
+revision with
+`--config 'profile.edit.package.imre-ir.opt-level=1'` and run six rounds.
+The benchmark exits nonzero in both runs because the diagnostic and
+fact hashes differ. The same CPython reference prints `x = 1`.
+
+| Median | [Edit before](black-copies.json) | Edit after | [Controlled before](black-copies-controlled.json) | Controlled after |
+|---|---:|---:|---:|---:|
+| Frontend ms | 2,614.2 | 2,081.1 | 2,352.0 | 2,149.3 |
+| Verify ms | 520.7 | 95.5 | 126.0 | 101.7 |
+| Analysis ms | 2,046.2 | 1,932.4 | 2,140.8 | 1,984.2 |
+| Process ms | 5,420.2 | 4,221.5 | 4,719.7 | 4,343.6 |
+| Peak KiB | 192,826 | 192,374 | 194,638 | 192,526 |
+
+The shared machine was variable. One controlled baseline analysis
+alone took 5.62 seconds. The structural changes are more reliable.
+Run `inspect` with the same entry, site and stdlib to see 746,164 →
+587,457 values across 85,578 blocks. Both analyses reach 360 functions,
+1,644 blocks and 1,962 calls. Block transfers fall from 3,247 to 3,106
+and subscriptions from 37,860 to 35,253. Total issues fall from 925 to
+891 while distinct reports rise from 841 to 845. Nine generic unresolved
+parameter reports disappear. Thirteen reports refer more directly to
+operations such as the missing `Path` binding and `stat` attribute.
+Neither revision can compile Black.
+
+[Application builds](copy-artifacts.json) record SHA-256 and byte counts.
+Use each source from the integer and application suites, including
+Codon's original `bench/codon/sum.py`. Repeat the following for both
+compilers, both modes and all seven sources with the same Clang 18.
+
+```sh
+"$IMRE" build "$SOURCE" --no-cache --clang "$CLANG" --opt-level 3 \
+  -C "int-overflow=$MODE" --emit-c "$OUT.c" --emit-llvm "$OUT.ll" -o "$OUT"
+sha256sum "$SOURCE" "$OUT"
+wc -c "$OUT" "$OUT.c" "$OUT.ll"
+```
+
+All fourteen executables matched their corresponding baseline byte for
+byte. Default Go generated C fell from 138,101 to 125,879 bytes. The
+executable stayed at 35,352 bytes. The reduction in intermediate code
+gives no native speedup on these builds.

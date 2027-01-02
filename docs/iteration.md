@@ -487,3 +487,18 @@ Publishing the complete revision `6b8fe8362` and repinning without
 overrides took 139.65 s at 757,224 KiB with the same two Cargo jobs
 and less contention. Plan on paying the revision change at integration
 boundaries even when normal edit builds stay fast.
+
+### Editing semantic IR
+
+The edit profile now builds the small `imre-ir` package at optimization
+level 1. Its debug assertions and incremental builds stay enabled. The
+frontend, analysis and backend retain their existing settings. This
+targets the cost of constructing and verifying each program. On the
+[Black probe](../benchmarks/rewrite/README.md#ssa-copies-on-black-and-the-application-suite),
+verification fell from 521 to 95 ms with both the profile and source join
+changes. The matched-profile figures were 126 and 102 ms.
+
+With two Cargo jobs on CPUs 2 and 3, the first IR profile change and
+relink took 20.46 s at 264,180 KiB. Subsequent IR changes took 8.86 and
+12.07 s in this environment. This is a warm edit workflow. The time
+saved depends on how many programs run per compiler edit.

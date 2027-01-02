@@ -206,6 +206,6 @@ impl Ssa {
             }
             i += 1;
         }
-        self.builder.finish()
+        self.builder.finish_source()
     }
 }

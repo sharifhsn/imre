@@ -45,63 +45,39 @@ impl<N: Copy + Ord> Components<N> {
         targets: &[Vec<N>],
         index: fn(N) -> usize,
     ) -> Self {
-        let mut callers = vec![vec![]; targets.len()];
-        let nodes: Vec<N> = nodes.collect();
-        for &node in &nodes {
-            for &next in &targets[index(node)] {
-                callers[index(next)].push(node);
-            }
-        }
-        // Traverse the reverse graph first to obtain sink-first components.
-        let mut seen = vec![false; targets.len()];
-        let mut finish = vec![];
-        let mut stack = vec![];
-        for node in nodes {
-            if seen[index(node)] {
-                continue;
-            }
-            stack.push((node, false));
-            while let Some((f, leaving)) = stack.pop() {
-                if leaving {
-                    finish.push(f);
-                } else if !std::mem::replace(&mut seen[index(f)], true) {
-                    stack.push((f, true));
-                    stack.extend(callers[index(f)].iter().map(|&g| (g, false)));
-                }
-            }
-        }
         let mut owner = vec![None; targets.len()];
         let mut order = vec![];
-        let mut search = vec![];
-        for root in finish.into_iter().rev() {
-            if owner[index(root)].is_some() {
-                continue;
-            }
-            let group = Group(u32::try_from(order.len()).unwrap());
-            let mut members = vec![];
-            let mut callees = vec![];
-            search.push(root);
-            while let Some(f) = search.pop() {
-                if let Some(existing) = owner[index(f)] {
-                    if existing != group {
-                        callees.push(existing);
-                    }
-                    continue;
+        imre_ir::components(
+            targets.len(),
+            nodes,
+            index,
+            |v| targets[index(v)].iter().copied(),
+            |group| {
+                let id = Group(u32::try_from(order.len()).unwrap());
+                for &v in group {
+                    owner[index(v)] = Some(id);
                 }
-                owner[index(f)] = Some(group);
-                members.push(f);
-                search.extend(&targets[index(f)]);
-            }
-            let recursive = members.len() > 1 || targets[index(root)].contains(&root);
-            members.sort_unstable();
-            callees.sort_unstable();
-            callees.dedup();
-            order.push(Component {
-                members,
-                callees,
-                recursive,
-            });
-        }
+                let mut callees = vec![];
+                for &v in group {
+                    for &w in &targets[index(v)] {
+                        let other = owner[index(w)].expect("unvisited dependency");
+                        if other != id {
+                            callees.push(other);
+                        }
+                    }
+                }
+                let mut members = group.to_vec();
+                let recursive = members.len() > 1 || targets[index(group[0])].contains(&group[0]);
+                members.sort_unstable();
+                callees.sort_unstable();
+                callees.dedup();
+                order.push(Component {
+                    members,
+                    callees,
+                    recursive,
+                });
+            },
+        );
         Self { order, owner }
     }
 }

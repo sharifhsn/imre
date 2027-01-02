@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod components;
+pub use components::components;
 mod catalog;
 pub use catalog::*;
 mod diagnostics;

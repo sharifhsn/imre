@@ -73,5 +73,10 @@ incremental = true
 opt-level = 1
 debug-assertions = false
 
+# SSA construction, dominance checks and compact IR access are on
+# nearly every driver path. Optimize this small crate independently.
+[profile.edit.package.imre-ir]
+opt-level = 1
+
 [profile.edit.build-override]
 opt-level = 0

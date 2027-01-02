@@ -1,0 +1,223 @@
+{
+  "before": "1576db56b66b016802497e5f1ac26fb3f87ed0eeb8fda9d0898c44d648657e41",
+  "after": "20dc46f6d942dc2ac76b9f76e93dbe7a0fb2f288c2ddd2ae7ba2ff5a72b3a7cc",
+  "cases": {
+    "go": {
+      "source": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+      "python": {
+        "before": {
+          "executable": "a8bb24fe479ece8f0262390094a7d09a712e9917107f06b469322b165ff6a639",
+          "bytes": 35352,
+          "c_bytes": 138101,
+          "llvm_bytes": 281194
+        },
+        "after": {
+          "executable": "a8bb24fe479ece8f0262390094a7d09a712e9917107f06b469322b165ff6a639",
+          "bytes": 35352,
+          "c_bytes": 125879,
+          "llvm_bytes": 281213
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "fbfe2a231254133bc448b54060dece1ed9eea9c13991eb0efbe82a8b744474de",
+          "bytes": 30048,
+          "c_bytes": 127010,
+          "llvm_bytes": 229856
+        },
+        "after": {
+          "executable": "fbfe2a231254133bc448b54060dece1ed9eea9c13991eb0efbe82a8b744474de",
+          "bytes": 30048,
+          "c_bytes": 114788,
+          "llvm_bytes": 229856
+        }
+      }
+    },
+    "fannkuch": {
+      "source": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+      "python": {
+        "before": {
+          "executable": "2b4a7cd6e2ad753df619ab2273629235f47c3f1f452907328deeae7905dd1794",
+          "bytes": 26072,
+          "c_bytes": 59023,
+          "llvm_bytes": 127448
+        },
+        "after": {
+          "executable": "2b4a7cd6e2ad753df619ab2273629235f47c3f1f452907328deeae7905dd1794",
+          "bytes": 26072,
+          "c_bytes": 51959,
+          "llvm_bytes": 127448
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "e98db35c4d6ebb02a4e513acb71a4e022ff5e4647318d11e91a58b72d2d05f56",
+          "bytes": 21008,
+          "c_bytes": 34017,
+          "llvm_bytes": 46204
+        },
+        "after": {
+          "executable": "e98db35c4d6ebb02a4e513acb71a4e022ff5e4647318d11e91a58b72d2d05f56",
+          "bytes": 21008,
+          "c_bytes": 30488,
+          "llvm_bytes": 46204
+        }
+      }
+    },
+    "float": {
+      "source": "9048d147ef211e0ccdde178b05f22f2e9a894ce6a525afc37ef6ff1c2e85c173",
+      "python": {
+        "before": {
+          "executable": "acef652390fd30258f7d8ddd717edda1fb3d9b951169d3c6699bbda9917a9c39",
+          "bytes": 16888,
+          "c_bytes": 28506,
+          "llvm_bytes": 29144
+        },
+        "after": {
+          "executable": "acef652390fd30258f7d8ddd717edda1fb3d9b951169d3c6699bbda9917a9c39",
+          "bytes": 16888,
+          "c_bytes": 28506,
+          "llvm_bytes": 29144
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "acef652390fd30258f7d8ddd717edda1fb3d9b951169d3c6699bbda9917a9c39",
+          "bytes": 16888,
+          "c_bytes": 28506,
+          "llvm_bytes": 29144
+        },
+        "after": {
+          "executable": "acef652390fd30258f7d8ddd717edda1fb3d9b951169d3c6699bbda9917a9c39",
+          "bytes": 16888,
+          "c_bytes": 28506,
+          "llvm_bytes": 29144
+        }
+      }
+    },
+    "nbody": {
+      "source": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+      "python": {
+        "before": {
+          "executable": "874337b554411c19bc78816f2f3829ea30707ab8257847d0cf4a7d752c4876a0",
+          "bytes": 26168,
+          "c_bytes": 62564,
+          "llvm_bytes": 106975
+        },
+        "after": {
+          "executable": "874337b554411c19bc78816f2f3829ea30707ab8257847d0cf4a7d752c4876a0",
+          "bytes": 26168,
+          "c_bytes": 59611,
+          "llvm_bytes": 106975
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "d875420f378392fcff5c90fa5e4dd0b7e155b81702e014edbcbe91a683daf211",
+          "bytes": 21480,
+          "c_bytes": 51311,
+          "llvm_bytes": 92755
+        },
+        "after": {
+          "executable": "d875420f378392fcff5c90fa5e4dd0b7e155b81702e014edbcbe91a683daf211",
+          "bytes": 21480,
+          "c_bytes": 48358,
+          "llvm_bytes": 92755
+        }
+      }
+    },
+    "primes": {
+      "source": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310",
+      "python": {
+        "before": {
+          "executable": "4f420fe2a21b43965f09c4677e484ed53fb366de31beb2ad1ee7548c7c952a15",
+          "bytes": 21744,
+          "c_bytes": 34625,
+          "llvm_bytes": 59368
+        },
+        "after": {
+          "executable": "4f420fe2a21b43965f09c4677e484ed53fb366de31beb2ad1ee7548c7c952a15",
+          "bytes": 21744,
+          "c_bytes": 33721,
+          "llvm_bytes": 59368
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "c25965887715e9f68deae6984aaa4df3bcb7e525fbd8182bc7e252295a195207",
+          "bytes": 16696,
+          "c_bytes": 22668,
+          "llvm_bytes": 25765
+        },
+        "after": {
+          "executable": "c25965887715e9f68deae6984aaa4df3bcb7e525fbd8182bc7e252295a195207",
+          "bytes": 16696,
+          "c_bytes": 21764,
+          "llvm_bytes": 25765
+        }
+      }
+    },
+    "spectral_norm": {
+      "source": "1877aa28e65ec64b694bd8898f31cec091eed2c4f060b1a4638f5555f61d510a",
+      "python": {
+        "before": {
+          "executable": "b0f26947232d3a4628cb7b03b1d999f82bbe53162f0f9339842c41f9cc68b1cd",
+          "bytes": 20904,
+          "c_bytes": 33370,
+          "llvm_bytes": 41692
+        },
+        "after": {
+          "executable": "b0f26947232d3a4628cb7b03b1d999f82bbe53162f0f9339842c41f9cc68b1cd",
+          "bytes": 20904,
+          "c_bytes": 31778,
+          "llvm_bytes": 41692
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "b0f26947232d3a4628cb7b03b1d999f82bbe53162f0f9339842c41f9cc68b1cd",
+          "bytes": 20904,
+          "c_bytes": 33370,
+          "llvm_bytes": 41692
+        },
+        "after": {
+          "executable": "b0f26947232d3a4628cb7b03b1d999f82bbe53162f0f9339842c41f9cc68b1cd",
+          "bytes": 20904,
+          "c_bytes": 31778,
+          "llvm_bytes": 41692
+        }
+      }
+    },
+    "sum": {
+      "source": "dd36126daae0548c29ee6b28d1e9732eb5e0b83f7148d57d067a1182ec2e98aa",
+      "python": {
+        "before": {
+          "executable": "4b1aaa20a2fed64d4b03e886858ef6546c8665cc741d7431f864de49f1f01169",
+          "bytes": 17200,
+          "c_bytes": 31711,
+          "llvm_bytes": 26531
+        },
+        "after": {
+          "executable": "4b1aaa20a2fed64d4b03e886858ef6546c8665cc741d7431f864de49f1f01169",
+          "bytes": 17200,
+          "c_bytes": 31302,
+          "llvm_bytes": 26531
+        }
+      },
+      "wrap64": {
+        "before": {
+          "executable": "ff819a507b19cf27b571137954b2bafd2a00ba8ec98e135b0d6835fa6071881b",
+          "bytes": 16576,
+          "c_bytes": 19704,
+          "llvm_bytes": 18210
+        },
+        "after": {
+          "executable": "ff819a507b19cf27b571137954b2bafd2a00ba8ec98e135b0d6835fa6071881b",
+          "bytes": 16576,
+          "c_bytes": 19295,
+          "llvm_bytes": 18210
+        }
+      }
+    }
+  }
+}

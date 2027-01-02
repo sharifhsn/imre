@@ -912,3 +912,30 @@ also documents costs at wildcard re-exports and cached inference
 boundaries. Reuse a borrowed name in the index. Intern once across the
 compiler graph when a name must outlive the parsed file. The shared
 binding query allocates no new name pool.
+
+### Source joins and identity
+
+[Wasmtime 13711](https://github.com/bytecodealliance/wasmtime/pull/13711)
+used the SSA builder to remove redundant block arguments. Review raised
+the cost of construction and the hazard of special block categories.
+Sightglass results were neutral. In Imre a copy still matters if an edge
+projects the type or interval. [LLVM 151132](https://github.com/llvm/llvm-project/pull/151132)
+illustrates the difficulty of recovering predicate information across
+joins and the cost of additional analysis. Keep the projections at
+construction. Track successful value identity separately from facts
+known on a particular path. The source graph also admits critical
+edges. The stronger invariant behind
+[Swift 90776](https://github.com/swiftlang/swift/pull/90776) cannot be
+assumed here. Preserve both argument lists of a conditional jump.
+
+An initial bounded sweep through block parameters depended on block
+order. A second attempt eagerly propagated disagreements to users and
+left 622,421 values on the Black graph. The current implementation uses
+one iterative Tarjan traversal shared with control-flow regions and
+the interprocedural effect graph. It gives groups in dependency order
+without allocating reverse adjacency lists. A component with disagreeing
+external inputs stays opaque, even if partial forwarding inside it could
+eliminate additional rows. This leaves 587,457 values. Bounded sweeps
+left 574,862 but missed some mutually recursive copies and changed Go
+machine code. The component rule has no iteration cutoff and supports
+the same identity query on verified revisions.

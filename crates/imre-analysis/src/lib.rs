@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod calls;
+mod effects;
+pub use effects::{EffectIter, Effects};
 mod classes;
 pub use classes::{Hierarchy, Resolution};
 mod domain;

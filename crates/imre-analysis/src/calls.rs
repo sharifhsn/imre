@@ -4,7 +4,7 @@
 //! stack space proportional to the number of modules.
 use crate::{Frame, Observation};
 use imre_ir::Func;
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Group(u32);
@@ -138,49 +138,21 @@ impl CallGraph {
     /// Effects in this lattice describe possible observations. No conclusion
     /// about termination follows from the absence of observations.
     pub(super) fn propagate(&self, mut direct: Vec<BTreeSet<Observation>>, frames: &mut [Frame]) {
-        let mut scratch = vec![];
+        let mut union = crate::effects::Union::new(&direct);
         for component in &self.order {
-            scratch.clear();
             for f in &component.members {
-                scratch.extend(std::mem::take(&mut direct[f.index()]));
+                for effect in std::mem::take(&mut direct[f.index()]) {
+                    union.insert(effect);
+                }
             }
             for g in &component.callees {
                 let child = self.order[g.index()].members[0];
-                scratch.extend_from_slice(&frames[child.index()].effects.0);
+                union.extend(&frames[child.index()].effects);
             }
-            scratch.sort_unstable();
-            scratch.dedup();
-            let summary = Effects(Arc::from(&scratch[..]));
+            let summary = union.finish();
             for f in &component.members {
                 frames[f.index()].effects = summary.clone();
             }
         }
-    }
-}
-
-/// All members of a recursive component share one sorted, immutable row.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Effects(Arc<[Observation]>);
-
-impl Effects {
-    pub fn contains(&self, e: &Observation) -> bool {
-        self.0.binary_search(e).is_ok()
-    }
-    pub fn iter(&self) -> std::slice::Iter<'_, Observation> {
-        self.0.iter()
-    }
-}
-
-impl fmt::Debug for Effects {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.iter()).finish()
-    }
-}
-
-impl<'a> IntoIterator for &'a Effects {
-    type Item = &'a Observation;
-    type IntoIter = std::slice::Iter<'a, Observation>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
     }
 }

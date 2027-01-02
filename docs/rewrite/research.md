@@ -456,3 +456,23 @@ include every live path back to the header, and bound each temporary
 before choosing its representation. Exclude wrapping arithmetic from
 this refinement. The previous zero-demand shortcut keeps its independent
 proof for unsigned distances in the wrapping policy.
+
+## Solving large effect sets
+
+A profile of the Black package plus CPython library put 32.7% of all
+instructions into repeatedly sorting transitive observations. Callees in
+the condensation graph already have immutable rows. [Rust #147619](https://github.com/rust-lang/rust/pull/147619)
+and [#147630](https://github.com/rust-lang/rust/pull/147630) study unions
+of chunked bitsets and avoiding unnecessary work on equal chunks. In Imre
+the same observation has a stable rank within a solve, even when shared
+by unrelated dependencies. Store nonempty 64-bit words per component.
+Use one dense accumulator for the whole solve and clear only touched words.
+
+[ty #24161](https://github.com/astral-sh/ruff/pull/24161) weighs interning
+sets against repeated construction. [ty #21686](https://github.com/astral-sh/ruff/pull/21686)
+raises a separate question about depending on hash iteration order in a
+fixed point. Keep the observation dictionary local to the solve, ordered
+by logical value. Externally visible equality and iteration use the actual
+observations. Use direct indexing for dense SSA, return and pending cells,
+and a lookup-only map for abstract places whose keys consist of compiler
+IDs. No scheduling decision depends on iterating the map.

@@ -546,3 +546,18 @@ two functions sharing a counter. There is no change to either generated
 Go C file. Both still return 3162. Black analysis still reports 1,188
 unresolved sites. 79 Rust tests, scoped Clippy, 84 script cases and 20
 package cases passed, including the native UBSan runs.
+
+## One arithmetic selection rule
+
+Layout chooses word, checked, boolean, binary64, exact word or wide
+ratio, explicit type failure, or dispatch to typed alternatives. The
+emitter consumes the planned path. It asks the same selector for the
+projected leaves and for the arithmetic in `pow` and `divmod`. Both
+builtins also share the operators' transfer functions. A runtime
+negative exponent can now select a floating result from a union.
+Mixed `divmod` no longer fabricates a pair of integer slots.
+
+81 Rust tests and scoped Clippy passed. 89 script and 20 package cases
+passed, with separate wrapping results and UBSan. The primitive numeric
+driver passed 5,646 pairs × 33 checks at O0, O3 and under UBSan. The
+complex-number and general user-defined operator paths are incomplete.

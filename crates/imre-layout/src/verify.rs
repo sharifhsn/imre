@@ -353,10 +353,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
                             conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
                         }
-                        Action::Binary(_, NumberPath::Word) => {
-                            if !inst.ty.small()
-                                || args.iter().any(|&v| !plan.ty(v).small())
-                                || (!a.policy.wrap() && !frame.fact(v).interval.word())
+                        Action::Binary(bin, path) => {
+                            if !matches!(body.op(v),Op::Binary(b)|Op::Augment(b) if b==*bin)
+                                || p.types
+                                    .binary_path(*bin, plan.ty(args[0]), plan.ty(args[1]), inst.ty)
+                                    .map_err(err)?
+                                    != *path
+                            {
+                                return Err(err(
+                                    "arithmetic plan disagrees with its operands".into()
+                                ));
+                            }
+                            if *path == NumberPath::Word
+                                && !a.policy.wrap()
+                                && !frame.fact(v).interval.word()
                             {
                                 return Err(err("unproved native integer operation".into()));
                             }

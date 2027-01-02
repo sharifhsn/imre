@@ -125,7 +125,7 @@ impl Emit<'_> {
                 dst.code.clone()
             }
             (Pow, [x, y]) => self.binary(Binary::Pow, x, y, ty)?,
-            (Divmod, [x, y]) if x.ty.integer() && y.ty.integer() => {
+            (Divmod, [x, y]) => {
                 let Layout::Tuple(fields) = self.layout(ty) else {
                     return Err("invalid divmod result".into());
                 };

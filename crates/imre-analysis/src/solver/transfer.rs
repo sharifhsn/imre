@@ -414,7 +414,7 @@ impl Solver<'_> {
         out
     }
 
-    fn binary(&mut self, site: Site, op: Binary, a: &Fact, b: &Fact) -> Fact {
+    pub(super) fn binary(&mut self, site: Site, op: Binary, a: &Fact, b: &Fact) -> Fact {
         use Binary::*;
         let policy = self.out.policy;
         let (Some(left), Some(right)) = (a.kinds.as_slice(), b.kinds.as_slice()) else {

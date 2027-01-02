@@ -14,20 +14,6 @@ fn op_symbol(op: Compare) -> ResultC<&'static str> {
 }
 
 impl Emit<'_> {
-    /// Select a concrete result inside a tagged union, preserving Python's
-    /// distinct bool and int alternatives.
-    fn integer_result(&self, ty: Ty) -> ResultC<Ty> {
-        match self.layout(ty) {
-            Layout::Variant(arms) => arms
-                .iter()
-                .find(|(k, _)| *k == imre_analysis::Kind::Int)
-                .map(|v| v.1)
-                .ok_or_else(|| "missing integer result arm".into()),
-            _ if ty.integer() => Ok(ty),
-            _ => Err("expected an integer result".into()),
-        }
-    }
-
     pub(super) fn unary(&self, op: Unary, x: &View, dst: Ty) -> ResultC<String> {
         self.each(x, |x| {
             let s = &x.code;
@@ -42,7 +28,7 @@ impl Emit<'_> {
                 };
                 return self.convert(&View::new(Ty::FLOAT, e), dst);
             }
-            let result = self.integer_result(dst)?;
+            let result = self.p.types.integer_result(dst)?;
             let wide = x.ty == Ty::INTEGER || result == Ty::INTEGER;
             let ty = if wide { Ty::INTEGER } else { Ty::WORD };
             let a = self.as_int(x, ty)?;
@@ -59,21 +45,31 @@ impl Emit<'_> {
     }
 
     pub(super) fn binary(&self, op: Binary, l: &View, r: &View, dst: Ty) -> ResultC<String> {
-        self.each(l, |x| self.each(r, |y| self.pair(op, x, y, dst)))
+        let path = self.p.types.binary_path(op, l.ty, r.ty, dst)?;
+        self.planned_binary(op, path, l, r, dst)
     }
 
-    fn pair(&self, op: Binary, x: &View, y: &View, dst: Ty) -> ResultC<String> {
+    pub(super) fn planned_binary(
+        &self,
+        op: Binary,
+        path: NumberPath,
+        x: &View,
+        y: &View,
+        dst: Ty,
+    ) -> ResultC<String> {
         use Binary::*;
-        if !x.ty.numeric() || !y.ty.numeric() {
-            return Err(format!(
-                "unsupported operands {:?} and {:?}",
-                self.layout(x.ty),
-                self.layout(y.ty)
+        use NumberPath as P;
+        if path == P::Alternatives {
+            return self.each(x, |l| self.each(y, |r| self.binary(op, l, r, dst)));
+        }
+        if path == P::TypeError {
+            return Ok(format!(
+                "(fail(\"TypeError\",\"unsupported operand types\"),({}){{0}})",
+                t(dst)
             ));
         }
-        let inputs = x.ty.integer() && y.ty.integer();
-        if inputs && op == TrueDiv {
-            let e = if x.ty.small() && y.ty.small() {
+        if matches!(path, P::WordRatio | P::WideRatio) {
+            let e = if path == P::WordRatio {
                 format!("ratio64({},{})", x.code, y.code)
             } else {
                 format!(
@@ -84,7 +80,7 @@ impl Emit<'_> {
             };
             return self.convert(&View::new(Ty::FLOAT, e), dst);
         }
-        if !inputs || (op == Pow && dst == Ty::FLOAT) {
+        if path == P::Float {
             let a = self.as_float(x)?;
             let b = self.as_float(y)?;
             let e = match op {
@@ -98,7 +94,7 @@ impl Emit<'_> {
             };
             return self.convert(&View::new(Ty::FLOAT, e), dst);
         }
-        if x.ty == Ty::BOOL && y.ty == Ty::BOOL && matches!(op, And | Or | Xor) {
+        if path == P::Boolean {
             let symbol = match op {
                 And => "&",
                 Or => "|",
@@ -107,8 +103,7 @@ impl Emit<'_> {
             let b = format!("(bool)(({}){symbol}({}))", x.code, y.code);
             return self.convert(&View::new(Ty::BOOL, b), dst);
         }
-        let target = self.integer_result(dst)?;
-        let wide = x.ty == Ty::INTEGER || y.ty == Ty::INTEGER || target == Ty::INTEGER;
+        let wide = path == P::Checked;
         let ty = if wide { Ty::INTEGER } else { Ty::WORD };
         let a = self.as_int(x, ty)?;
         let b = self.as_int(y, ty)?;

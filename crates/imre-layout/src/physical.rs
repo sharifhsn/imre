@@ -19,8 +19,13 @@ pub enum Evidence {
 pub enum NumberPath {
     Word,
     Checked,
+    Boolean,
     Float,
+    WordRatio,
+    WideRatio,
+    /// A finite set of operand layouts. Specialize again after projection.
     Alternatives,
+    TypeError,
 }
 
 /// Storage precision and descriptor binding are independent. A Python
@@ -562,16 +567,7 @@ impl Selector<'_> {
             Op::Binary(bin) | Op::Augment(bin) => {
                 let x = self.choose(frame.fact(args[0]))?;
                 let y = self.choose(frame.fact(args[1]))?;
-                let path = if x.small() && y.small() && ty.small() {
-                    NumberPath::Word
-                } else if x.integer() && y.integer() && ty.integer() {
-                    NumberPath::Checked
-                } else if x.numeric() && y.numeric() && ty == Ty::FLOAT {
-                    NumberPath::Float
-                } else {
-                    NumberPath::Alternatives
-                };
-                Action::Binary(bin, path)
+                Action::Binary(bin, self.types.binary_path(bin, x, y, ty)?)
             }
             Op::Unary(u) => Action::Unary(u),
             Op::Compare(_)

@@ -3,6 +3,7 @@
 //! is the shared solve.
 #![forbid(unsafe_code)]
 
+mod numeric;
 mod physical;
 mod placement;
 mod protocol;

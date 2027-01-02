@@ -1,6 +1,6 @@
 use super::{Key, Obs, Solver, Task};
 use crate::{Call, Fact, Input, Interval, Kind, Member, Place, Site, alternatives};
-use imre_ir::{Body, Builtin, Func, Op, Program, Symbol, Value};
+use imre_ir::{Binary, Body, Builtin, Func, Op, Program, Symbol, Value};
 
 pub fn bind(
     p: &Program,
@@ -299,10 +299,7 @@ impl Solver<'_> {
             }
             Abs if args.first().and_then(Fact::kind) == Some(Kind::Float) => Fact::of(Kind::Float),
             Abs => int(),
-            Pow if args.len() == 2 && args[1].interval.max.is_some_and(|x| x < 0) => {
-                Fact::of(Kind::Float)
-            }
-            Pow => int(),
+            Pow if args.len() == 2 => self.binary(site, Binary::Pow, &args[0], &args[1]),
             Min | Max => {
                 if args.len() == 1 {
                     self.items(&args[0])
@@ -314,11 +311,12 @@ impl Solver<'_> {
                     out
                 }
             }
-            Divmod => {
-                for i in 0..2 {
-                    self.write(Place::Component(site, i), &int());
+            Divmod if args.len() == 2 => {
+                for (i, op) in [(0, Binary::FloorDiv), (1, Binary::Rem)] {
+                    let value = self.binary(site, op, &args[0], &args[1]);
+                    self.write(Place::Component(site, i), &value);
+                    self.write(Place::Element(site), &value);
                 }
-                self.write(Place::Element(site), &int());
                 Fact::object(Kind::Tuple(2), site)
             }
             Len => {

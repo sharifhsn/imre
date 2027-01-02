@@ -737,3 +737,62 @@ fn a_late_store_or_a_deletion_disallows_copying_a_capture() {
         assert!(a.immutable_cells.is_empty(), "{body}");
     }
 }
+
+#[test]
+fn changing_a_checked_add_to_a_word_is_a_verifier_error() {
+    use imre_layout::{Action, NumberPath};
+    let p = program("def add(x):return x+1\nprint(add(9223372036854775807))");
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let mut edits = 0;
+    for inst in plan
+        .bodies
+        .iter_mut()
+        .flatten()
+        .flat_map(|b| b.values.iter_mut().flatten())
+    {
+        if let Action::Binary(Binary::Add, path) = &mut inst.action {
+            assert_eq!(*path, NumberPath::Checked);
+            *path = NumberPath::Word;
+            edits += 1;
+        }
+    }
+    assert_eq!(edits, 1);
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("arithmetic plan")
+    );
+}
+
+#[test]
+fn quotient_and_bitwise_boolean_have_distinct_lowerings() {
+    use imre_layout::{NumberPath as N, Ty as T, Types};
+    let types = Types::default();
+    assert_eq!(
+        types.binary_path(Binary::TrueDiv, T::WORD, T::WORD, T::FLOAT),
+        Ok(N::WordRatio)
+    );
+    assert_eq!(
+        types.binary_path(Binary::TrueDiv, T::INTEGER, T::WORD, T::FLOAT),
+        Ok(N::WideRatio)
+    );
+    assert_eq!(
+        types.binary_path(Binary::TrueDiv, T::FLOAT, T::WORD, T::FLOAT),
+        Ok(N::Float)
+    );
+    assert_eq!(
+        types.binary_path(Binary::Xor, T::BOOL, T::BOOL, T::BOOL),
+        Ok(N::Boolean)
+    );
+    assert_eq!(
+        types.binary_path(Binary::And, T::INTEGER, T::WORD, T::WORD),
+        Ok(N::Checked)
+    );
+    assert!(
+        types
+            .binary_path(Binary::TrueDiv, T::WORD, T::WORD, T::WORD)
+            .is_err()
+    );
+}

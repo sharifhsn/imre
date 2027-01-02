@@ -22,6 +22,25 @@ def lines(*rows):
 
 
 SAME = {
+    "dynamic-exponent": """
+        for e in [-5, -1, 0, 2, 7]:
+            print(pow(-2,e),(-2)**e)
+        for x in [2.0, 3, True]:
+            print(pow(x,0.5), pow(x,2), x**2)
+        for x in [False, True, 2]:
+            print(x & True, x ^ False, x | True)
+    """,
+    "dynamic-divmod": """
+        for a in [2,3.5,-2.0,-5]:
+            for b in [3,-2,-1.5]:
+                d,r=divmod(a,b)
+                print(d,r,a//b,a%b,a/b)
+    """,
+    "true-division-rounded": """
+        for a in [-2**63,2**63-1, 2**53+1]:
+            for b in [3, 2**53+3, -7, 2**63-1]:
+                print(a/b)
+    """,
     "capture-comprehension": """
         def values(x):
             f=lambda: x
@@ -799,6 +818,18 @@ CASES = {
     ),
 }
 ERRORS = {
+    "invalid-floating-operator": (
+        """
+        print(1.0 & 7)
+    """,
+        "TypeError",
+    ),
+    "zero-runtime-negative": (
+        """
+        for e in [1,-1]:print(pow(0,e))
+    """,
+        "ZeroDivisionError",
+    ),
     "closure-deleted": (
         """
         def run(x):

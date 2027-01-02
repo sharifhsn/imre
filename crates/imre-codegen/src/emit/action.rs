@@ -434,7 +434,7 @@ impl Emit<'_> {
             }
             Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
-            Binary(op, _) => self.binary(*op, &args[0], &args[1], dst)?,
+            Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
             Truth => self.truth(&args[0])?,
             Tuple | List | Set | Dict | Index | SetIndex | Unpack(_) | Project(_) | Iterator

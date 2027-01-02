@@ -98,6 +98,9 @@ impl Frame {
 #[derive(Debug, Default, Clone)]
 pub struct Statistics {
     pub transfers: usize,
+    /// Additional block transfers in the coarse solve, if replayed.
+    pub preliminary_transfers: usize,
+    pub bounded_values: usize,
     pub changes: usize,
     pub subscriptions: usize,
     pub widenings: usize,

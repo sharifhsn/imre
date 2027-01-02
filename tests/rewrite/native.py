@@ -22,6 +22,37 @@ def lines(*rows):
 
 
 SAME = {
+    "feedback-mutation": """
+        def count(xs):
+            positive = negative = 0
+            for x in xs:
+                if x<0:
+                    negative+=1
+                    continue
+                if x==1: xs.append(2)
+                if x>0: positive+=1
+            return positive-negative
+        def score():
+            return total+3
+        items=[0,1,-2,4]
+        total=count(items)
+        print(total, score(), len(items))
+    """,
+    "feedback-descending": """
+        def vote(n):
+            x=11
+            for i in range(n,-1,-1):
+                if i%2: x-=3
+                x+=1
+            return x
+        def width(s):
+            n=0
+            for c in s:
+                if c==" ":continue
+                n+=1
+            return n
+        print(vote(10), vote(-1), width("é 月 🌍"))
+    """,
     "callback-specialization": """
         def apply(callback, data):
             return callback(data)
@@ -286,6 +317,21 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "feedback-boundary": (
+        """
+        def move(start):
+            high = 0
+            for i in range(2):
+                start+=2
+                high=start
+                start-=1
+            return high, start
+        big, end = move(9223372036854775805)
+        print(big, end)
+        """,
+        [],
+        lines((MIN, X)),
+    ),
     "full-turn": (
         """
         def turns(n):

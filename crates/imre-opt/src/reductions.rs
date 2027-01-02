@@ -2,13 +2,12 @@
 //! it reached a nonzero value. This runs before choosing a machine layout.
 //! It neither assumes a particular source-level control pattern nor
 //! treats a signed overflow flag as a proof of monotonicity.
-use crate::loops::RangeLoop;
+use imre_analysis::loops::{CursorLoop, offsets};
 use imre_analysis::{Analysis, Frame, Interval, Kind};
 use imre_ir::{
-    Binary, BlockId, Body, Builder, Compare, EdgeId, Func, Graph, Op, Program, Term, Unary, Value,
+    BlockId, Body, Builder, Compare, EdgeId, Func, Graph, Op, Program, Term, Unary, Value,
     verify_body,
 };
-use std::collections::BTreeMap;
 
 #[derive(Debug)]
 struct Stop {
@@ -27,9 +26,12 @@ pub(super) fn rewrite(p: &Program, a: &Analysis, f: Func) -> Result<Option<(Body
     let mut stops = vec![];
     let mut changes = 0;
     for b in body.blocks().filter(|&b| frame.live(b)) {
-        let Some(region) = RangeLoop::discover(body, &graph, a, f, b) else {
+        let Some(region) = CursorLoop::discover(body, &graph, a, f, b) else {
             continue;
         };
+        if region.source != Kind::Range {
+            continue;
+        }
         if let Some(edges) = short_circuit(body, &graph, frame, &region, a.policy.wrap()) {
             stops.extend(edges);
             changes += 1;
@@ -69,7 +71,7 @@ fn short_circuit(
     body: &Body,
     g: &Graph,
     frame: &Frame,
-    r: &RangeLoop,
+    r: &CursorLoop,
     wrap: bool,
 ) -> Option<Vec<Stop>> {
     let exit = body.target(r.exit);
@@ -159,59 +161,4 @@ fn observed(body: &Body, frame: &Frame, exit: BlockId, edge: EdgeId) -> Option<(
             _ => return None,
         }
     }
-}
-
-/// Abstractly execute one iteration relative to the candidate parameter.
-/// An absent map entry means "no relation known". At a merge, every
-/// incoming edge must provide a relation. Operations outside the slice
-/// may freely compute other pure predicates or carry other state.
-fn offsets(
-    body: &Body,
-    g: &Graph,
-    frame: &Frame,
-    r: &RangeLoop,
-    count: Value,
-) -> BTreeMap<Value, Interval> {
-    let mut values = BTreeMap::from([(count, Interval::point(0))]);
-    for b in std::iter::once(r.header).chain(r.order.iter().copied()) {
-        if b != r.header {
-            for (i, &param) in body.params(b).iter().enumerate() {
-                let mut inputs = g
-                    .incoming(b)
-                    .iter()
-                    .filter(|&&e| frame.taken(e))
-                    .map(|&e| values.get(&body.inputs(e)[i]).copied());
-                if let Some(Some(first)) = inputs.next()
-                    && let Some(merged) =
-                        inputs.try_fold(first, |d, e| Some(d.union(e?, false, false)))
-                {
-                    values.insert(param, merged);
-                }
-            }
-        }
-        for &v in body.ops(b) {
-            let args = body.args(v);
-            let translated = |x: Value, y: Value, op| {
-                let offset = values.get(&x)?;
-                let d = frame.fact(y).interval;
-                let sum = offset.binary(op, d, Default::default());
-                sum.word().then_some(sum)
-            };
-            let next = match body.op(v) {
-                Op::ReadLocal(_) => values.get(&args[0]).copied(),
-                Op::Augment(Binary::Add) | Op::Binary(Binary::Add) => {
-                    translated(args[0], args[1], Binary::Add)
-                        .or_else(|| translated(args[1], args[0], Binary::Add))
-                }
-                Op::Augment(Binary::Sub) | Op::Binary(Binary::Sub) => {
-                    translated(args[0], args[1], Binary::Sub)
-                }
-                _ => None,
-            };
-            if let Some(delta) = next {
-                values.insert(v, delta);
-            }
-        }
-    }
-    values
 }

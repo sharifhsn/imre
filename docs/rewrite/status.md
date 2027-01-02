@@ -397,3 +397,29 @@ function allocates no such rows. [Identical Black diagnostics and facts](../../b
 accompany a 32% drop in median analysis time. 61 scoped Rust tests,
 Clippy, 39 scripts and 18 packages passed. A deliberately invalid body
 replacement tests that verification remains mandatory after specialization.
+
+## Bounded iteration after widening
+
+The analysis library now owns [cursor-loop discovery and relative transfers](research.md#iterator-limits-and-affine-updates).
+Both range refinement and the zero-test optimizer consume them. A completed
+coarse solve establishes the bounds on input values. Relative updates
+must cover every feedback path including unchanged values. For up to N
+steps, the header can observe N updates. The body can see only N−1
+prior updates, plus its current partial update. Project in i128 and keep
+only representable intervals. In particular, `x += 2` before `x -= 1`
+can still require arbitrary precision even when the net increment fits.
+
+For a program with new bounds, replay the fixed point from bottom under
+the same policy and routes. This charges another solve and benefits
+callees, aliases, storage and return values. Statistics expose both
+transfer counts. No refinement runs on failed solves or in wrapping
+mode. Only single-entry cursor loops with acyclic iteration bodies are
+accepted. Breaks, nested cycles and handler edges restrict coverage.
+
+Go's final solve proves bounds on 101 SSA values. Its layout goes from
+390 to 530 word values, from 239 to 99 arbitrary-precision values and
+from 30 to 21 checked binary operations. The coarse pass transferred
+958 blocks. The refined pass transferred 678. There were 66 passing
+scoped Rust tests, 42 passing scripts and 18 passing packages including
+UBSan and differential checks for growing a list during traversal,
+descending ranges and transient overflow.

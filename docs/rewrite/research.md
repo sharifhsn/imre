@@ -432,3 +432,27 @@ actual wrapper argument is initially unknown. Revisit forwarding calls
 after solving the new graph. Reuse the version for the same declaration
 and input shape. Keep declaration-owned defaults shared, including when
 the original implementation no longer has any callers.
+
+## Iterator limits and affine updates
+
+[Rust #149495](https://github.com/rust-lang/rust/pull/149495) restores
+an upper bound on filtered counts that LLVM can lose. The essential
+condition is a guarantee on successful steps. CPython's
+[islice discussion](https://github.com/python/cpython/pull/145333) and
+[iteration changes](https://github.com/python/cpython/pull/128637)
+illustrate why a length hint, sharing a container, and sharing an iterator
+have different semantics. A private list cursor can keep advancing while
+the list grows. Its index still has a signed size limit. A Python range
+can exceed that limit. Its distinct items give a bound when their proven
+span is small enough.
+
+[LLVM #208581](https://github.com/llvm/llvm-project/pull/208581) studies
+the predicate needed to make a final stride safe. [#154982](https://github.com/llvm/llvm-project/pull/154982)
+discusses cyclic recurrences in narrow arithmetic. [#240807](https://github.com/llvm/llvm-project/pull/240807)
+exposes a circular dependency between loop guards and range sharpening.
+Derive Imre's bounds from a completed conservative solve. Count successful
+steps separately from header evaluations, analyze an acyclic iteration,
+include every live path back to the header, and bound each temporary
+before choosing its representation. Exclude wrapping arithmetic from
+this refinement. The previous zero-demand shortcut keeps its independent
+proof for unsigned distances in the wrapping policy.

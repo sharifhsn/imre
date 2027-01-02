@@ -1,10 +1,11 @@
-//! Natural loops driven by a single private range cursor. Identify the
+//! Natural loops driven by a single private cursor. Identify the
 //! region once from dominance and edges, independent of source nesting.
-use imre_analysis::{Analysis, Frame, Kind, Place, Site};
-use imre_ir::{BlockId, Body, EdgeId, Func, Graph, Op, Term, Unwind, Value};
-use std::collections::VecDeque;
+use crate::{Analysis, Frame, Interval, Kind, Place, Site};
+use imre_ir::{Binary, BlockId, Body, EdgeId, Func, Graph, Op, Term, Unwind, Value};
+use std::collections::{BTreeMap, VecDeque};
 
-pub(super) struct RangeLoop {
+pub struct CursorLoop {
+    pub source: Kind,
     pub header: BlockId,
     pub advance: Value,
     pub enter: EdgeId,
@@ -14,7 +15,7 @@ pub(super) struct RangeLoop {
     pub order: Vec<BlockId>,
 }
 
-impl RangeLoop {
+impl CursorLoop {
     pub fn discover(
         body: &Body,
         g: &Graph,
@@ -43,9 +44,9 @@ impl RangeLoop {
             function: f,
             value: cursor,
         };
+        let source = a.slot(Place::IteratorSource(site)).kind()?;
         if body.op(cursor) != Op::Iter
             || !a.exposure.get(&site)?.frame_local()
-            || a.slot(Place::IteratorSource(site)).kind() != Some(Kind::Range)
             || !unique_use(body, cursor, advance)
             || body.ops(header).contains(&cursor)
         {
@@ -72,7 +73,16 @@ impl RangeLoop {
             return None;
         }
         let order = iteration(body, g, frame, header, yes, advance)?;
+        // A backedge must be reached through a successful step. A
+        // dominance test on Advance alone also includes its false arm.
+        if back
+            .iter()
+            .any(|&e| e != yes && !order.contains(&g.source(e)))
+        {
+            return None;
+        }
         Some(Self {
+            source,
             header,
             advance,
             enter: enter?,
@@ -139,4 +149,68 @@ fn iteration(
         }
     }
     (order.len() == discovered).then_some(order)
+}
+
+/// Abstractly execute one iteration relative to the candidate parameter.
+/// An absent map entry means "no relation known". At a merge, every
+/// incoming edge must provide a relation. Operations outside the slice
+/// may freely compute other pure predicates or carry other state.
+pub fn offsets(
+    body: &Body,
+    g: &Graph,
+    frame: &Frame,
+    r: &CursorLoop,
+    count: Value,
+) -> BTreeMap<Value, Interval> {
+    let mut values = BTreeMap::from([(count, Interval::point(0))]);
+    for b in std::iter::once(r.header).chain(r.order.iter().copied()) {
+        if b != r.header {
+            for (i, &param) in body.params(b).iter().enumerate() {
+                if frame.fact(param).kind() != Some(Kind::Int) {
+                    continue;
+                }
+                let mut inputs = g
+                    .incoming(b)
+                    .iter()
+                    .filter(|&&e| frame.taken(e))
+                    .map(|&e| values.get(&body.inputs(e)[i]).copied());
+                if let Some(Some(first)) = inputs.next()
+                    && let Some(merged) =
+                        inputs.try_fold(first, |d, e| Some(d.union(e?, false, false)))
+                {
+                    values.insert(param, merged);
+                }
+            }
+        }
+        for &v in body.ops(b) {
+            if frame.fact(v).kind() != Some(Kind::Int) {
+                continue;
+            }
+            let args = body.args(v);
+            let translated = |x: Value, y: Value, op| {
+                let offset = values.get(&x)?;
+                if !frame.fact(y).kind()?.integer() {
+                    return None;
+                }
+                let d = frame.fact(y).interval;
+                let sum = offset.binary(op, d, Default::default());
+                sum.word().then_some(sum)
+            };
+            let next = match body.op(v) {
+                Op::ReadLocal(_) => values.get(&args[0]).copied(),
+                Op::Augment(Binary::Add) | Op::Binary(Binary::Add) => {
+                    translated(args[0], args[1], Binary::Add)
+                        .or_else(|| translated(args[1], args[0], Binary::Add))
+                }
+                Op::Augment(Binary::Sub) | Op::Binary(Binary::Sub) => {
+                    translated(args[0], args[1], Binary::Sub)
+                }
+                _ => None,
+            };
+            if let Some(delta) = next {
+                values.insert(v, delta);
+            }
+        }
+    }
+    values
 }

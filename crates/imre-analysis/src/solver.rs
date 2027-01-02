@@ -22,6 +22,7 @@ struct Task {
 
 struct Solver<'a> {
     p: &'a Program,
+    limits: crate::induction::Limits,
     out: Analysis,
     current: Task,
     queue: VecDeque<Task>,
@@ -43,12 +44,37 @@ pub fn analyze_verified(p: &imre_ir::VerifiedProgram, policy: Policy) -> Result<
 }
 
 fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
+    let coarse = propagate(p, policy, Default::default())?;
+    if policy.wrap() || !coarse.issues.is_empty() {
+        return Ok(coarse);
+    }
+    let limits = crate::induction::derive(p, &coarse)?;
+    if limits.is_empty() {
+        return Ok(coarse);
+    }
+    let preliminary_transfers = coarse.stats.transfers;
+    let bounded_values = limits.len();
+    drop(coarse);
+    // Recompute dependent effects, liveness, slots and return values
+    // from bottom, with the same immutable program and policy.
+    let mut out = propagate(p, policy, limits)?;
+    out.stats.preliminary_transfers = preliminary_transfers;
+    out.stats.bounded_values = bounded_values;
+    Ok(out)
+}
+
+fn propagate(
+    p: &Program,
+    policy: Policy,
+    limits: crate::induction::Limits,
+) -> Result<Analysis, String> {
     let entry = Task {
         function: Program::ENTRY,
         block: Body::ENTRY,
     };
     let mut s = Solver {
         p,
+        limits,
         out: Analysis::new(p, policy),
         current: entry,
         queue: VecDeque::new(),
@@ -178,6 +204,20 @@ impl<'a> Solver<'a> {
             Key::Value(v) => &mut self.out.frames[v.function.index()].values[v.value.index()],
             Key::Memory(slot) => self.out.memory.entry(slot).or_default(),
             Key::Return(f) => &mut self.out.frames[f.index()].result,
+        };
+        let mut bounded;
+        let fact = if !self.limits.is_empty()
+            && let Key::Value(site) = key
+            && let Some(&interval) = self.limits.get(&site)
+            && fact.kind() == Some(Kind::Int)
+        {
+            // This interval encloses every concrete visit. Publish the
+            // entire bound at once so widening cannot later erase it.
+            bounded = fact.clone();
+            bounded.interval = interval;
+            &bounded
+        } else {
+            fact
         };
         let count = self.changes.entry(key).or_default();
         // Only a cell with repeatedly expanding integer bounds pays the

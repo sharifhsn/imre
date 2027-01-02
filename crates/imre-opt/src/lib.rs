@@ -5,7 +5,6 @@
 use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
-mod loops;
 mod specialize;
 pub use specialize::{Budget, specialize};
 mod reductions;

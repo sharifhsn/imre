@@ -805,17 +805,9 @@ impl Selector<'_> {
                         Action::TupleBoundsError
                     }
                 }
-                _ => Action::Index(Bounds::select(
-                    self.a,
-                    frame.fact(args[0]),
-                    frame.fact(args[1]),
-                )),
+                _ => Action::Index(Bounds::select(self.a, body, frame, args)),
             },
-            Op::SetIndex => Action::SetIndex(Bounds::select(
-                self.a,
-                frame.fact(args[0]),
-                frame.fact(args[1]),
-            )),
+            Op::SetIndex => Action::SetIndex(Bounds::select(self.a, body, frame, args)),
             Op::Unpack(n) => Action::Unpack {
                 arity: n,
                 exact: self
@@ -856,7 +848,7 @@ impl Selector<'_> {
 }
 
 /// Normalize a scalar list index exactly once. All unchecked choices
-/// require the full interval to fit the shortest possible live list.
+/// require either a stable interval or a relation to this exact list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bounds {
     Checked,
@@ -867,9 +859,11 @@ pub enum Bounds {
 impl Bounds {
     pub(crate) fn select(
         a: &Analysis,
-        object: &imre_analysis::Fact,
-        index: &imre_analysis::Fact,
+        body: &imre_ir::Body,
+        frame: &imre_analysis::Frame,
+        args: &[Value],
     ) -> Self {
+        let (object, index) = (frame.fact(args[0]), frame.fact(args[1]));
         if object.kind() != Some(Kind::List) || !index.kind().is_some_and(Kind::integer) {
             return Self::Checked;
         }
@@ -881,7 +875,11 @@ impl Bounds {
             return Self::Checked;
         };
         if n <= 0 || lo < -n || hi >= n {
-            return Self::Checked;
+            return if a.forward_index(body, frame, args[0], args[1]) {
+                Self::Forward
+            } else {
+                Self::Checked
+            };
         }
         if lo >= 0 {
             Self::Forward

@@ -110,6 +110,9 @@ impl Call {
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub(crate) at_most_once: Vec<bool>,
+    /// Structural aliases in this activation. Computed only for live
+    /// functions. Refinements still belong to individual SSA rows.
+    origins: Box<[Value]>,
     pub values: Vec<Fact>,
     pub blocks: Vec<bool>,
     pub edges: Vec<bool>,
@@ -128,6 +131,7 @@ impl Frame {
     }
     pub(crate) fn allocate(&mut self, body: &imre_ir::Body) {
         debug_assert!(self.blocks.is_empty());
+        self.origins = body.origins().into_boxed_slice();
         self.values.resize_with(body.values().len(), Fact::default);
         self.blocks.resize(body.blocks().len(), false);
         self.edges.resize(body.edges().len(), false);
@@ -138,6 +142,11 @@ impl Frame {
     }
     pub fn reachable(&self) -> bool {
         !self.blocks.is_empty()
+    }
+    /// Same successful value after checked reads and control joins.
+    /// This does not extend to a different load from the same address.
+    pub fn origin(&self, value: Value) -> Value {
+        self.origins[value.index()]
     }
     pub fn fact(&self, value: Value) -> &Fact {
         &self.values[value.index()]

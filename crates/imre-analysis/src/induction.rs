@@ -103,10 +103,16 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
         } else {
             Op::Advance
         };
-        if !body.values().any(|v| body.op(v) == interested) {
+        let post = crate::relations::Postconditions::collect(a, body, frame);
+        let loops = body.values().any(|v| body.op(v) == interested);
+        if post.is_empty() && !loops {
             continue;
         }
         let graph = verify_body(body)?;
+        post.apply(f, body, frame, &graph, &mut result);
+        if !loops {
+            continue;
+        }
         for header in body.blocks().filter(|&b| frame.live(b)) {
             let Some(r) = CursorLoop::discover(body, &graph, a, f, header) else {
                 continue;

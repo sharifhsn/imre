@@ -1,0 +1,35 @@
+instructions	via_inline_caller	first	limit	symbol	block	value	module	qualname	line	column	start	end	op	action	layout	allocation
+39191040	26127360	1711	1713	im_fn_1	8	v61	__main__	perm	16	16	314	318	Index	Index(Checked)	Word	None
+39191040	26127360	1715	1717	im_fn_1	8	v64	__main__	perm	16	24	322	326	Index	Index(Checked)	Word	None
+35925120	0	1631	1632	im_fn_1	2	v26	__main__	perm	11	16	199	205	Binary(FloorDiv)	Binary(FloorDiv, UnsignedDivision)	Word	None
+26127360	0	1717	1718	im_fn_1	8	v65	__main__	perm	16	16	314	326	Compare(Le)	Compare(Le)	Bool	None
+22683015	9073206	1446	1448	im_fn_0	19	v171	__main__	__main__	34	26	576	580	Index	Index(Checked)	Word	None
+22498564	0	1592	1601	im_fn_1	0	v9	__main__	perm	7	9	124	131	Binary(Mul)	Sequence(Repeat)	List(Ty(3), Resizable)	Buffer
+13609809	9073206	1450	1452	im_fn_0	19	v174	__main__	__main__	34	32	582	586	Index	Index(Checked)	Word	None
+13609809	9073206	1463	1466	im_fn_0	19	v184	__main__	__main__	34	19	569	573	SetIndex	SetIndex(Checked)	None	None
+13063680	6531840	1634	1637	im_fn_1	2	v29	__main__	perm	11	9	192	196	SetIndex	SetIndex(Checked)	None	None
+13063680	0	1745	1748	im_fn_1	10	v74	__main__	perm	17	17	344	348	SetIndex	SetIndex(Checked)	None	None
+9797760	9797760	1612	1613	im_fn_1	1	v14	__main__	perm	9	5	137	223	Advance	Advance	Step(Ty(3))	None
+7646020	3823010	1481	1483	im_fn_0	20	v193	__main__	__main__	38	13	638	642	Index	Index(Checked)	Word	None
+6531840	6531840	1744	1745	im_fn_1	10	v73	__main__	perm	17	17	344	353	Augment(Add)	Binary(Add, Word)	Word	None
+6448108	0	1431	1432	im_fn_0	18	v165	__main__	__main__	33	15	544	549	Compare(Lt)	Compare(Lt)	Bool	None
+6448108	0	1433	1442	im_fn_0	18	-	__main__	__main__	33	15	544	549	Branch { condition: Value(166), yes: EdgeId(19), no: EdgeId(20) }	Term	-	-
+5806080	5806080	1677	1678	im_fn_1	5	v49	__main__	perm	15	24	283	288	Binary(Sub)	Binary(Sub, Word)	Word	None
+4536603	0	1457	1460	im_fn_0	19	v180	__main__	__main__	34	13	563	567	SetIndex	SetIndex(Checked)	None	None
+4536603	4536603	1468	1469	im_fn_0	19	v187	__main__	__main__	35	13	599	605	Augment(Add)	Binary(Add, Word)	Word	None
+4536603	4536603	1471	1472	im_fn_0	19	v190	__main__	__main__	36	13	618	624	Augment(Sub)	Binary(Sub, Word)	Word	None
+2274385	0	1399	1400	im_fn_0	15	v153	__main__	__main__	30	11	499	500	Truth	Truth	Bool	None
+2274385	0	1400	1407	im_fn_0	15	-	__main__	__main__	30	11	499	500	Branch { condition: Value(153), yes: EdgeId(16), no: EdgeId(17) }	Term	-	-
+1814400	0	1421	1424	im_fn_0	17	v160	__main__	__main__	41	17	679	700	Call	Native(Max)	Integer	None
+1088640	725760	1365	1367	im_fn_0	13	v132	__main__	__main__	28	9	483	487	Index	Index(Checked)	Word	None
+22	22	1377	1378	im_fn_0	14	v136	__main__	__main__	43	21	722	725	Format(Default)	Format(Default)	Text	None
+21	21	1382	1385	im_fn_0	14	v141	__main__	__main__	43	1	702	742	Call	Native(Print)	None	None
+16	15	1380	1381	im_fn_0	14	v139	__main__	__main__	43	28	729	740	Format(Default)	Format(Default)	Text	None
+14	14	1334	1335	im_fn_0	11	v114	__main__	__main__	24	6	406	412	Call	Native(Time)	Float	None
+12	12	1159	1160	im_fn_0	0	v24	__main__	__main__	21	9	377	384	Index	Index(Checked)	Text	None
+9	9	1386	1387	im_fn_0	14	v143	__main__	__main__	44	6	748	754	Call	Native(Time)	Float	None
+7	7	1338	1339	im_fn_0	11	v118	__main__	__main__	25	18	430	437	Call	Native(Factorial)	Word	None
+5	5	1381	1382	im_fn_0	14	v140	__main__	__main__	43	7	708	741	JoinText	JoinSpan	Text	None
+2	0	1390	1391	im_fn_0	14	v147	__main__	__main__	45	7	761	768	Binary(Sub)	Binary(Sub, Float)	Float	None
+1	0	1161	1162	im_fn_0	0	v197	__main__	__main__	21	5	373	385	FitsIndex(20)	FitsIndex(20)	Bool	None
+1	0	1162	1169	im_fn_0	0	-	__main__	__main__	21	5	373	385	Branch { condition: Value(197), yes: EdgeId(24), no: EdgeId(25) }	Term	-	-

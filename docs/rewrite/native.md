@@ -544,3 +544,26 @@ member order is the first syntactic binding order. Observing a dynamic
 namespace dictionary, custom metaclass preparation, class creation
 keywords, annotation evaluation and user descriptors require additional
 semantics.
+
+## Relations on completed SSA facts
+
+Each live frame has one origin map for successful local reads and SSA
+copies. An origin distinguishes values, including different reads of
+mutable memory at different instructions. Facts on a projected edge
+remain local. A successful operation can tighten the interval of a later
+copy only if control flow establishes that the operation has completed.
+The same narrowed solve that handles loop bounds consumes the results.
+Keep up to sixteen witnesses per origin. These include the domains of
+integer factorial, square root, logarithm and shifts, plus the signed
+bounds implied by successful list reads and writes.
+
+To remove a forward list check, require a nonnegative native key and a
+stable length across all alternatives. Try to discharge the mathematical
+inequality `key + 1 <= len(receiver)`. Reduce it through additions of
+constants and values produced by successful range steps. Ascending ranges
+exclude their stop. Descending ranges include their start. A fresh list
+repetition with a provably nonempty source has at least as many elements
+as its count. A length query must refer to the same receiver. Stop after
+32 steps or on uncertainty. To narrow the key at its definition using
+the extent of a created list, require the list to dominate that point.
+The physical verifier repeats the proof before permitting direct access.

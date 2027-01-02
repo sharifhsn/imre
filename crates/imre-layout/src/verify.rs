@@ -169,12 +169,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                             Layout::List(..)
                                         )
                                         || !plan.ty(args[1]).small()
-                                        || *mode
-                                            != Bounds::select(
-                                                a,
-                                                frame.fact(args[0]),
-                                                frame.fact(args[1]),
-                                            )))
+                                        || *mode != Bounds::select(a, body, frame, args)))
                             {
                                 return Err(err("list access lacks a stable bound".into()));
                             }

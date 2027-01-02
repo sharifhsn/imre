@@ -1242,3 +1242,42 @@ All fourteen executables matched their corresponding baseline byte for
 byte. Default Go generated C fell from 138,101 to 125,879 bytes. The
 executable stayed at 35,352 bytes. The reduction in intermediate code
 gives no native speedup on these builds.
+
+## Relational bounds
+
+Use the previous `compare.py` recipe on CPU 4 with the original sources,
+CPython 3.14.5 answers and Codon 0.20.9. Use the Fannkuch base (9),
+long N-body base (200,000 steps) and first native Go base. For
+`3b51d61b6` use [fann-copies](fann-copies) after `list-bounds` with
+18 rounds and [nb-copies](nb-copies) after `nb-pow-confirm` with 24
+rounds and `--skip-instructions`. Set `--previous` to those two
+results and `go-classes` respectively for the runs below. All three
+participants ran in balanced order. Compare only within rows, since
+compiler builds and test jobs on other CPUs shared the machine quota.
+
+| Input | Policy | Rounds | Process ms prior / new / Codon | New wins vs prior / Codon | Execution ms new / Codon | Execution wins vs Codon | New instructions |
+|---|---|---:|---|---|---|---:|---:|
+| [Fannkuch](fann-rel2) | Python | 24 | 75.29 / 74.48 / 75.28 | 13 / 18 | 72.41 / 67.79 | 2 | 348,223,443 |
+| Fannkuch | wrap64 | 24 | 86.48 / 85.40 / 79.31 | 17 / 6 | 83.05 / 70.79 | 2 | 384,081,229 |
+| [N-body](nb-rel2) | Python | 36 | 69.89 / 74.58 / 87.00 | 18 / 27 | 71.67 / 74.24 | 21 | 396,716,890 |
+| N-body | wrap64 | 36 | 67.47 / 65.31 / 79.88 | 22 / 28 | 61.84 / 70.05 | 26 | 393,243,475 |
+| [Go](go-rel2) | Python | 12 | 984.62 / 981.84 / 1076.34 | 6 / 12 | 977.24 / 1057.38 | 12 | 4,010,892,098 |
+| Go | wrap64 | 12 | 1007.17 / 1043.22 / 1144.77 | 3 / 11 | 1040.60 / 1131.52 | 10 | 3,539,175,965 |
+
+The Go executable hashes match their respective prior builds. The 3.6%
+increase in wrap64 median process time measures noise for identical code.
+Both policies recorded 323,201 GC_malloc, 232,461 GC_malloc_atomic and
+123,000 GC_realloc entries. Default N-body's median process time
+increased with a split of 18 to 18. Both energy lines still matched.
+
+Fannkuch started at 430,231,615 and 473,349,676 instructions. Removing
+checks cut about 19% in each case. Codon still won the loop in 22 of 24
+rounds for both policies. Inspect the [prior](fann-copies-map) and
+[current](fann-checked-map) instruction maps. Use the source map
+procedure in [PROFILING.md](../PROFILING.md) with `--line-tables`,
+`--function main --physical-pcs`, input 9, and no function symbol
+manifest because of inlining. Verify the executable text against the
+ordinary build. Totals for these separate traces include startup noise.
+In the new default build the comparison at line 16 runs 13,063,680
+times. The taken update executes 6,531,840 times. This suggests a
+branch cost, even when the access is already proved safe.

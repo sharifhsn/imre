@@ -1,0 +1,47 @@
+__do_global_dtors_aux 13
+__main__.__main__:28:9 [im_fn_0];Index 725760
+__main__.__main__:30:11 [im_fn_0];Term 2274385
+__main__.__main__:30:11 [im_fn_0];Truth 2274385
+__main__.__main__:33:15 [im_fn_0];Compare 6448108
+__main__.__main__:33:15 [im_fn_0];Term 6448108
+__main__.__main__:34:13 [im_fn_0];SetIndex 4536603
+__main__.__main__:34:19 [im_fn_0];SetIndex 4536603
+__main__.__main__:34:26 [im_fn_0];Index 9073206
+__main__.__main__:34:32 [im_fn_0];Index 4536603
+__main__.__main__:41:17 [im_fn_0];Native 725760
+__main__.__main__:45:7 [im_fn_0];Binary 1
+__main__.perm:11:9 [im_fn_1];SetIndex 6531840
+__main__.perm:16:16 [im_fn_1];Compare 26127360
+__main__.perm:16:24 [im_fn_1];Index 8709120
+__main__.perm:17:17 [im_fn_1];SetIndex 13063680
+__main__.perm:7:9 [im_fn_1];Sequence 22498564
+_start 11
+deregister_tm_clones 5
+frame_dummy 2
+main 199247096
+main;__main__.__main__:21:9 [im_fn_0];argument;Index 10
+main;__main__.__main__:21:9 [im_fn_0];argument;checked_index;Index 2
+main;__main__.__main__:24:6 [im_fn_0];clock_seconds;Native 9
+main;__main__.__main__:26:9 [im_fn_0];__main__.perm:17:17 [im_fn_1];add64;Binary 6531840
+main;__main__.__main__:28:9 [im_fn_0];checked_index;Index 725760
+main;__main__.__main__:34:19 [im_fn_0];checked_index;SetIndex 9073206
+main;__main__.__main__:34:26 [im_fn_0];checked_index;Index 9073206
+main;__main__.__main__:34:32 [im_fn_0];checked_index;Index 9073206
+main;__main__.__main__:35:13 [im_fn_0];add64;Binary 4536603
+main;__main__.__main__:36:13 [im_fn_0];sub64;Binary 4536603
+main;__main__.__main__:38:13 [im_fn_0];checked_index;Index 3823010
+main;__main__.__main__:39:9 [im_fn_0];add64;Binary 1911505
+main;__main__.__main__:43:1 [im_fn_0];print_text;Native 11
+main;__main__.__main__:43:1 [im_fn_0];putchar;Native 10
+main;__main__.__main__:43:21 [im_fn_0];word_text;Format 13
+main;__main__.__main__:43:21 [im_fn_0];word_text;atomic_heap;Format 7
+main;__main__.__main__:43:21 [im_fn_0];word_text;atomic_heap;nonnull;Format 2
+main;__main__.__main__:43:28 [im_fn_0];word_text;atomic_heap;Format 3
+main;__main__.__main__:43:28 [im_fn_0];word_text;atomic_heap;nonnull;Format 2
+main;__main__.__main__:43:7 [im_fn_0];join_text;JoinSpan 26
+main;__main__.__main__:43:7 [im_fn_0];join_text;atomic_heap;JoinSpan 3
+main;__main__.__main__:43:7 [im_fn_0];join_text;atomic_heap;nonnull;JoinSpan 2
+main;__main__.__main__:45:1 [im_fn_0];print_float;float_digits;atoi;Native 8
+main;__main__.__main__:45:1 [im_fn_0];putchar;Native 4
+main;im_fn_0;word_text 2
+register_tm_clones 10

@@ -24,6 +24,186 @@ def lines(*rows):
 
 
 SAME = {
+    "relation-ranges": """
+        def exercise(n):
+            a=[0]*n
+            for i in range(n):
+                a[i]=i
+            for i in range(len(a)-1,-1,-1):
+                for j in range(i-1,-1,-2):
+                    if a[i]>=a[j]:
+                        a[i]+=1
+            for i in range(1,len(a),2):
+                a[i-1]+=a[i]
+            return a
+        for n in range(-3,12):
+            a=exercise(n)
+            print(n,len(a),sum(a))
+    """,
+    "relation-reflected": """
+        def table(n):
+            a=n*[3,1]
+            for i in range(n):
+                a[i]+=i
+            for j in range(len(a)):
+                a[j]+=1
+            return sum(a)
+        print(table(-2),table(0),table(11))
+    """,
+    "relation-resize": """
+        def shrink(a):
+            a.pop()
+        def f(n):
+            a=[1]*n
+            alias=a
+            for i in range(len(a)):
+                if i==1:
+                    shrink(alias)
+                try:
+                    print(a[i])
+                except IndexError:
+                    print("absent",i)
+        f(4)
+    """,
+    "relation-distinct": """
+        def check(x,y):
+            a=[3]*x
+            for i in range(y):
+                try:
+                    print(a[i])
+                except IndexError:
+                    print("index",i)
+        check(1,4)
+        check(4,1)
+    """,
+    "relation-alias-choice": """
+        def check(n,flag):
+            a=[1]*n
+            b=[2]*1
+            x=a if flag else b
+            for i in range(len(a)):
+                try:
+                    print(x[i])
+                except IndexError:
+                    print("index",i)
+        check(3,True)
+        check(4,False)
+    """,
+    "relation-mutable-count": """
+        class Size:
+            def __init__(self,n):
+                self.n=n
+        def check(s):
+            a=[1]*s.n
+            s.n+=1
+            for i in range(s.n):
+                try:
+                    print(a[i])
+                except IndexError:
+                    print("index",i)
+        check(Size(3))
+    """,
+    "relation-empty-repeat": """
+        def check(n,flag):
+            base=[4] if flag else []
+            a=base*n
+            for i in range(n):
+                try:
+                    a[i]=i
+                except IndexError:
+                    return -1
+            return sum(a)
+        print(check(5,True),check(3,False))
+    """,
+    "relation-success": """
+        from math import factorial,log,sqrt
+        def check(n):
+            p=[1]*n
+            k=factorial(n)
+            for i in range(n-1,-1,-1):
+                p[i]=i
+            print(k,sum(p),n>=0)
+        def positive(n):
+            log(n)
+            return n>0
+        def nonnegative(n):
+            sqrt(n)
+            return n>=0
+        for i in range(1,10):
+            check(i)
+            print(positive(i),nonnegative(i))
+    """,
+    "relation-handler": """
+        from math import factorial
+        def check(n):
+            try:
+                factorial(n)
+                print(n>=0)
+            except ValueError:
+                print(n,n<0)
+            print(n,n>=0)
+        check(-3)
+        check(4)
+    """,
+    "relation-bypass": """
+        from math import factorial
+        def test(x,skip):
+            if not skip:
+                factorial(x)
+            print(x,x<0)
+        test(-2,True)
+        test(2,False)
+    """,
+    "relation-shift": """
+        def check(n):
+            try:
+                x=42>>n
+                print(x,n>=0)
+            except ValueError:
+                print(n,n<0)
+            print(n<0)
+        check(-1)
+        check(2)
+    """,
+    "relation-indices": """
+        def get(i):
+            a=[1,2,3]
+            try:
+                x=a[i]
+                print(i,x,a[i])
+            except IndexError:
+                print(i,i>2)
+            print(i,i<-3)
+        for i in range(-6,6):
+            get(i)
+    """,
+    "relation-same-site": """
+        def table(n):
+            return [n]*n
+        a=table(1)
+        b=table(3)
+        for i in range(len(b)):
+            try:
+                print(a[i])
+            except IndexError:
+                print("missing",i)
+    """,
+    "relation-endpoints": """
+        def check(n):
+            a=[1]*n
+            for i in range(1,n+1):
+                try:
+                    print(i,a[i],a[i-1])
+                except IndexError:
+                    print("bad",i)
+            for j in range(-2,n):
+                try:
+                    print(j,a[j])
+                except IndexError:
+                    print("bad",j)
+        for n in range(5):
+            check(n)
+    """,
     "tuple-format": """
         a=("λ",b"bytes",1,(False,None), ("'",), (), 0.5)
         print((),a,(5,))
@@ -3396,6 +3576,22 @@ def signed_order():
 
 
 CASES = {
+    "relation-wrap-min": (
+        """
+        from sys import argv
+        def check(n):
+            a=[1]*n
+            for i in range(n-1,-1,-1):
+                try:
+                    return a[i]
+                except IndexError:
+                    return 123
+            return 456
+        print(check(int(argv[1])))
+        """,
+        (str(MIN),),
+        lines((123,)),
+    ),
     "class-conditional-other": (SAME["class-conditional"], ("other",), None),
     "class-condition-method-other": (SAME["class-condition-method"], ("other",), None),
     "class-local-fallback-other": (SAME["class-local-fallback"], ("other",), None),

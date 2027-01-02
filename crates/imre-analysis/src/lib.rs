@@ -9,6 +9,7 @@ mod classes;
 mod reflection;
 pub use reflection::{ClassShape, ClassTest, Implicit, Metadata};
 mod constraint;
+mod relations;
 pub use classes::{Hierarchy, Resolution};
 mod domain;
 pub use calls::*;

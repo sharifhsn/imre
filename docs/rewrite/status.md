@@ -815,3 +815,15 @@ all 435 program and 25 module comparisons passed with undefined behavior
 checks. [Measurements](../../benchmarks/rewrite/README.md#ssa-copies-on-black-and-the-application-suite)
 cover the edit profile, the controlled comparison and executable identity.
 Black still stops at analysis.
+
+## Relational list bounds
+
+Successful operations publish domain restrictions through the existing
+narrowing infrastructure. Repeated lists, lengths and range steps can now
+share an SSA-dependent bound. Dynamic size changes, different receivers,
+bypass paths and possible wraparound preserve checks.
+
+159 Rust tests, strict Clippy, all 450 single-file and 25 package
+comparisons with UBSan passed. The 15 new comparisons also passed with
+ASan and UBSan together. The [application results](../../benchmarks/rewrite/README.md#relational-bounds)
+include an instruction reduction without a comparable timing gain.

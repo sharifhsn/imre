@@ -939,3 +939,24 @@ eliminate additional rows. This leaves 587,457 values. Bounded sweeps
 left 574,862 but missed some mutually recursive copies and changed Go
 machine code. The component rule has no iteration cutoff and supports
 the same identity query on verified revisions.
+
+## Relational checks and successful operations
+
+[LLVM 251344](https://github.com/llvm/llvm-project/pull/251344)
+illustrates a remaining-length test that a plain interval loses across
+a latch. The review and downstream reports around
+[LLVM 155253](https://github.com/llvm/llvm-project/pull/155253) highlight
+how sensitive a deduction from successful access is to the actual size
+of an object. [Rust 86383](https://github.com/rust-lang/rust/pull/86383)
+made slice length visible in MIR and dropped an unrelated heuristic for
+borrow elimination. Keep length and iterator semantics available during
+analysis. Avoid deductions from generated pointer arithmetic.
+
+[Numba 4432](https://github.com/numba/numba/pull/4432) discusses the
+need for exception context and parallel reporting when adding bounds
+checks. Python list operations in Imre always start checked. A normal
+continuation can refine a successful key, including a negative one.
+A handler or a path bypassing the access cannot use that witness. A
+symbolic proof that would cross an explicit wrapping operation needs an
+independent no-overflow proof. This excludes some safe programs and lets
+the ordinary checked implementation handle them.

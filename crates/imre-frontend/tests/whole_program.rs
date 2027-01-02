@@ -1619,3 +1619,93 @@ fn method_choices_bind_each_function_to_the_instance() {
     );
     imre_layout::lower(&p, &a).unwrap();
 }
+
+fn list_modes(text: &str, mode: Integers) -> Vec<imre_layout::Bounds> {
+    use imre_layout::Action;
+    let p = program(text);
+    let a = solve(&p, mode);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    plan.bodies[1]
+        .as_ref()
+        .unwrap()
+        .values
+        .iter()
+        .flatten()
+        .filter_map(|i| match i.action {
+            Action::Index(b) | Action::SetIndex(b) => Some(b),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn relative_bounds_follow_repeats_and_nested_ranges() {
+    use imre_layout::Bounds;
+    let text = "def f(n):\n a=n*[1]\n for i in range(0,n,2):\n  a[i]=i\n for i in range(n-1,-1,-1):\n  for j in range(i-1,-1,-1):\n   if a[i]>a[j]: a[i]+=1\n for i in range(1,len(a)):\n  a[i-1]=a[i]\n return a\nf(2)\nf(10)";
+    for mode in [Integers::Python, Integers::Wrap64] {
+        assert_eq!(list_modes(text, mode), [Bounds::Forward; 7]);
+    }
+}
+
+#[test]
+fn related_lengths_must_refer_to_the_same_value() {
+    use imre_layout::Bounds;
+    for (init, limit, mutation) in [
+        ("[1]*n", "m", ""),
+        ("[1]*m", "n", ""),
+        ("[1]*n", "n+1", ""),
+        ("[1]*n", "n", "a.pop()"),
+        ("([1] if n==2 else [])*n", "n", ""),
+        ("[1]*n", "n", "n+=1"),
+    ] {
+        let text = format!(
+            "def f(n,m):\n a={init}\n {mutation}\n for i in range({limit}):\n  a[i]=4\n return a\nf(2,9)\nf(9,2)"
+        );
+        for mode in [Integers::Python, Integers::Wrap64] {
+            assert_eq!(list_modes(&text, mode), [Bounds::Checked], "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_postcondition_only_reaches_normal_dominated_copies() {
+    use imre_layout::Bounds;
+    for (check, expected) in [
+        ("", Bounds::Checked),
+        ("factorial(n)", Bounds::Forward),
+        ("4>>n", Bounds::Forward),
+        ("if flag: factorial(n)", Bounds::Checked),
+        (
+            "try: factorial(n)\n except ValueError: pass",
+            Bounds::Checked,
+        ),
+        (
+            "try: factorial(n)\n except ValueError: return 0",
+            Bounds::Forward,
+        ),
+    ] {
+        let text = format!(
+            "from math import factorial\nfrom sys import argv\ndef f(n,flag):\n {check}\n a=[2]*n\n for i in range(n-1,-1,-1):\n  return a[i]\n return 0\nprint(f(int(argv[1]),len(argv)>2))"
+        );
+        assert_eq!(list_modes(&text, Integers::Wrap64), [expected], "{check}");
+    }
+}
+
+#[test]
+fn a_dominating_length_can_narrow_an_unbounded_index_before_layout() {
+    use imre_layout::Bounds;
+    let text = "from sys import argv\ndef f(n):\n a=[2]*n\n for i in range(n):\n  a[i]=7\n return a\nf(int(argv[1]))";
+    assert_eq!(list_modes(text, Integers::Python), [Bounds::Forward]);
+}
+
+#[test]
+fn successful_indices_refine_later_aliases_only() {
+    use imre_layout::Bounds;
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let text =
+            "from sys import argv\ndef f(i):\n a=[1,2,3]\n v=a[i]\n return a[i]+v\nf(int(argv[1]))";
+        assert_eq!(list_modes(text, mode), [Bounds::Checked, Bounds::Either]);
+        let text = "from sys import argv\ndef f(i):\n a=[1,2,3]\n try: v=a[i]\n except IndexError: return a[i]\n return v\nf(int(argv[1]))";
+        assert_eq!(list_modes(text, mode), [Bounds::Checked, Bounds::Checked]);
+    }
+}

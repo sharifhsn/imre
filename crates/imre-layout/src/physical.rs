@@ -392,7 +392,11 @@ impl Selector<'_> {
         let op = body.op(site.value);
         let args = body.args(site.value);
         let fact = frame.fact(site.value);
-        let ty = self.choose(fact)?;
+        let ty = if op == Op::Param && self.p.function(site.function).unused_pack(site.value) {
+            Ty::ERASED
+        } else {
+            self.choose(fact)?
+        };
         let evidence = if self.a.policy.wrap() && ty == Ty::WORD {
             Evidence::AssumedWord
         } else if ty == Ty::INTEGER {

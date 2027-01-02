@@ -141,8 +141,6 @@ pub(super) fn compile(
                 name: unit.name,
                 params: vec![],
                 defaults: vec![],
-                positional_only: 0,
-                keyword_only: 0,
                 body: body
                     .finish()
                     .map_err(|s| Problem::new(id, Span::default(), s))?

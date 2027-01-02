@@ -75,15 +75,50 @@ impl Source {
     }
 }
 
+/// Declaration order, also the monotone order required by a legal signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParamMode {
+    PositionalOnly,
+    PositionalOrKeyword,
+    Varargs,
+    KeywordOnly,
+    Kwargs,
+}
+impl ParamMode {
+    pub fn positional(self) -> bool {
+        matches!(self, Self::PositionalOnly | Self::PositionalOrKeyword)
+    }
+    pub fn keyword(self) -> bool {
+        matches!(self, Self::PositionalOrKeyword | Self::KeywordOnly)
+    }
+    pub fn packed(self) -> bool {
+        matches!(self, Self::Varargs | Self::Kwargs)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: Symbol,
+    pub mode: ParamMode,
+}
+
 #[derive(Debug, Clone)]
 pub struct Function {
     pub file: File,
     pub name: Symbol,
-    pub params: Vec<Symbol>,
+    pub params: Vec<Param>,
     pub defaults: Vec<Symbol>,
-    pub positional_only: usize,
-    pub keyword_only: usize,
     pub body: std::sync::Arc<Body>,
+}
+
+impl Function {
+    pub fn unused_pack(&self, v: Value) -> bool {
+        self.params
+            .iter()
+            .zip(self.body.params(Body::ENTRY))
+            .any(|(p, &formal)| formal == v && p.mode.packed())
+            && !self.body.reads(v)
+    }
 }
 
 #[derive(Debug, Clone)]

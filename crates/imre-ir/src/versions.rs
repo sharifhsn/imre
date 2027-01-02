@@ -48,8 +48,6 @@ impl Versions {
                 || v.file != d.file
                 || v.params != d.params
                 || v.defaults != d.defaults
-                || v.positional_only != d.positional_only
-                || v.keyword_only != d.keyword_only
             {
                 return Err("version and source signatures differ".into());
             }

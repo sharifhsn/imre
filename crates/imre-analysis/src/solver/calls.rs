@@ -15,43 +15,65 @@ pub fn bind(
     let Some(n) = operands.len().checked_sub(keywords.len()) else {
         return Err(format!("invalid keyword count for {name}"));
     };
-    let positional = n + usize::from(receiver.is_some());
-    if positional > f.params.len() - f.keyword_only {
+    use imre_ir::ParamMode;
+    let mut positional = receiver
+        .into_iter()
+        .chain(operands[..n].iter().copied().map(Input::Value));
+    let mut inputs = Vec::with_capacity(f.params.len());
+    let mut rest = crate::Rest::default();
+    let mut has_kwargs = false;
+    for param in &f.params {
+        inputs.push(match param.mode {
+            ParamMode::Varargs => {
+                rest.positional.extend(&mut positional);
+                Some(Input::Varargs)
+            }
+            ParamMode::Kwargs => {
+                has_kwargs = true;
+                Some(Input::Kwargs)
+            }
+            ParamMode::KeywordOnly => None,
+            _ => positional.next(),
+        });
+    }
+    if positional.next().is_some() {
         return Err(format!("too many positional arguments to {name}"));
     }
-    let mut inputs = vec![None; f.params.len()];
-    for (i, v) in receiver
-        .into_iter()
-        .chain(operands[..n].iter().copied().map(Input::Value))
-        .enumerate()
-    {
-        inputs[i] = Some(v);
-    }
     for (&k, &v) in keywords.iter().zip(&operands[n..]) {
-        let Some(i) = f
+        // The names of positional-only and variadic parameters are valid
+        // keys in **kwargs. They never bind those parameters by name.
+        if let Some(i) = f
             .params
             .iter()
-            .position(|&param| param == k)
-            .filter(|&i| i >= f.positional_only)
-        else {
+            .position(|param| param.mode.keyword() && param.name == k)
+        {
+            if inputs[i].replace(Input::Value(v)).is_some() {
+                return Err(format!("multiple values for {} in {name}", p.name(k)));
+            }
+        } else if has_kwargs {
+            rest.keywords.push((k, v));
+        } else {
             return Err(format!("unexpected keyword {} for {name}", p.name(k)));
-        };
-        if inputs[i].replace(Input::Value(v)).is_some() {
-            return Err(format!("multiple values for {} in {name}", p.name(k)));
         }
     }
     let inputs = inputs
         .into_iter()
         .zip(&f.params)
-        .map(|(arg, &param)| {
-            arg.or_else(|| f.defaults.contains(&param).then_some(Input::Default(param)))
-                .ok_or_else(|| format!("missing argument {} for {name}", p.name(param)))
+        .map(|(arg, param)| {
+            arg.or_else(|| {
+                f.defaults
+                    .contains(&param.name)
+                    .then_some(Input::Default(param.name))
+            })
+            .ok_or_else(|| format!("missing argument {} for {name}", p.name(param.name)))
         })
         .collect::<Result<_, _>>()?;
+    let rest = (!rest.positional.is_empty() || !rest.keywords.is_empty()).then(|| Box::new(rest));
     Ok(Call {
         target,
         callee,
         inputs,
+        rest,
     })
 }
 
@@ -155,18 +177,48 @@ impl Solver<'_> {
         });
         let body = &self.p.function(callee).body;
         for (&param, &input) in body.params(Body::ENTRY).iter().zip(&call.inputs) {
+            // Packed arguments are new objects for each activation. Use the
+            // implementation's formal as their allocation site. They then
+            // participate in the ordinary alias, storage and lifetime solve.
+            let root = Site {
+                function: callee,
+                value: param,
+            };
             let fact = match input {
+                Input::Varargs => {
+                    let items = call.positional();
+                    for (i, &item) in items.iter().enumerate() {
+                        let fact = match item {
+                            Input::Value(v) => self.operand(v),
+                            Input::Receiver | Input::Instance => receiver.clone(),
+                            _ => unreachable!("only positional arguments can be packed"),
+                        };
+                        self.write(Place::Component(root, i as u32), &fact);
+                        self.write(Place::Element(root), &fact);
+                    }
+                    self.effect(Obs::Allocate(root));
+                    Fact::object(Kind::Tuple(items.len() as u32), root)
+                }
+                Input::Kwargs => {
+                    for &(key, v) in call.keywords() {
+                        let item = self.operand(v);
+                        self.write(
+                            Place::Key(root),
+                            &Fact {
+                                text: Some(key),
+                                ..Fact::of(Kind::Str)
+                            },
+                        );
+                        self.write(Place::Element(root), &item);
+                    }
+                    self.effect(Obs::Allocate(root));
+                    Fact::object(Kind::Dict, root)
+                }
                 Input::Receiver | Input::Instance => receiver.clone(),
                 Input::Value(v) => self.operand(v),
                 Input::Default(n) => self.read(Place::Default(definition, n)),
             };
-            self.publish(
-                Key::Value(Site {
-                    function: callee,
-                    value: param,
-                }),
-                &fact,
-            );
+            self.publish(Key::Value(root), &fact);
         }
         let calls = self.out.frames[site.function.index()]
             .calls

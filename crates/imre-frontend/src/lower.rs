@@ -122,17 +122,21 @@ impl<'ast> Unit<'ast, '_> {
         let mut ssa = Ssa::new();
         let mut params = vec![];
         let mut defaults = vec![];
-        let mut positional_only = 0;
-        let mut keyword_only = 0;
         if let Some(parameters) = code.parameters() {
             for p in parameters.items() {
                 let key = self.ir.names.intern(p.name().as_str());
-                params.push(key);
+                use ast::ParameterKind;
+                let mode = match p.kind() {
+                    ParameterKind::PositionalOnly => ParamMode::PositionalOnly,
+                    ParameterKind::PositionalOrKeyword => ParamMode::PositionalOrKeyword,
+                    ParameterKind::Vararg => ParamMode::Varargs,
+                    ParameterKind::KeywordOnly => ParamMode::KeywordOnly,
+                    ParameterKind::Kwarg => ParamMode::Kwargs,
+                };
+                params.push(Param { name: key, mode });
                 if p.default().is_some() {
                     defaults.push(key);
                 }
-                positional_only += usize::from(p.is_positional_only());
-                keyword_only += usize::from(p.is_keyword_only());
                 let v = ssa.builder.param(Body::ENTRY, span(p));
                 ssa.put(key, v);
             }
@@ -147,7 +151,7 @@ impl<'ast> Unit<'ast, '_> {
                 continue;
             }
             locals.insert(key);
-            if !params.contains(&key) {
+            if !params.iter().any(|p| p.name == key) {
                 let empty = ssa.emit(Op::Unbound(key), &[], loc);
                 ssa.put(key, empty);
             }
@@ -172,12 +176,8 @@ impl<'ast> Unit<'ast, '_> {
             namespace: None,
             loops: vec![],
         };
-        if matches!(code,Code::Function(f) if f.is_async())
-            || code
-                .parameters()
-                .is_some_and(|args| args.items().iter().any(|p| p.is_vararg() || p.is_kwarg()))
-        {
-            lower.unsupported(loc, "async or variadic function entry");
+        if matches!(code, Code::Function(f) if f.is_async()) {
+            lower.unsupported(loc, "async function entry");
         }
         match code {
             Code::Module(suite) => lower.suite(suite),
@@ -200,8 +200,6 @@ impl<'ast> Unit<'ast, '_> {
             name,
             params,
             defaults,
-            positional_only,
-            keyword_only,
             body: body.into(),
         });
         Ok(())

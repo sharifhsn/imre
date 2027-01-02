@@ -210,11 +210,52 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             if params.len() != call.inputs.len() {
                                 return Err(err("unbound call parameters".into()));
                             }
+                            let source_ty = |input| match input {
+                                Input::Value(value) => Ok(plan.ty(value)),
+                                Input::Instance => Ok(inst.ty),
+                                Input::Receiver => Ok(p.types.payload(input_type())),
+                                _ => Err(err("invalid positional argument".into())),
+                            };
                             for (&input, &param) in call.inputs.iter().zip(params) {
+                                let dst = target.ty(param);
                                 let src = match input {
-                                    Input::Value(value) => plan.ty(value),
-                                    Input::Instance => inst.ty,
-                                    Input::Receiver => p.types.payload(input_type()),
+                                    Input::Varargs | Input::Kwargs if dst == Ty::ERASED => {
+                                        if !p.program.function(call.callee).unused_pack(param) {
+                                            return Err(err("erased a live argument pack".into()));
+                                        }
+                                        continue;
+                                    }
+                                    Input::Varargs => {
+                                        let Layout::Tuple(parts) = p.types.get(dst) else {
+                                            return Err(
+                                                err("positional pack needs a tuple".into()),
+                                            );
+                                        };
+                                        if parts.len() != call.positional().len() {
+                                            return Err(err(
+                                                "positional pack length mismatch".into()
+                                            ));
+                                        }
+                                        for (&item, &ty) in call.positional().iter().zip(parts) {
+                                            conversion(p, source_ty(item)?, ty).map_err(err)?;
+                                        }
+                                        continue;
+                                    }
+                                    Input::Kwargs => {
+                                        let Layout::Dict(key, value) = p.types.get(dst) else {
+                                            return Err(err(
+                                                "keyword pack needs a dictionary".into()
+                                            ));
+                                        };
+                                        for &(_, v) in call.keywords() {
+                                            conversion(p, Ty::TEXT, *key).map_err(err)?;
+                                            conversion(p, plan.ty(v), *value).map_err(err)?;
+                                        }
+                                        continue;
+                                    }
+                                    Input::Value(_) | Input::Instance | Input::Receiver => {
+                                        source_ty(input)?
+                                    }
                                     Input::Default(name) => p
                                         .slots
                                         .get(&Place::Default(

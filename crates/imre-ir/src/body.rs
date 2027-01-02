@@ -106,6 +106,13 @@ pub struct Body {
 
 impl Body {
     pub const ENTRY: BlockId = BlockId::new(0);
+    /// Test uses in all three operand spaces. Dead rows can only prevent
+    /// elimination. The caller still evaluates every argument.
+    pub fn reads(&self, v: Value) -> bool {
+        self.values().any(|i| self.args(i).contains(&v))
+            || self.edges().any(|e| self.inputs(e).contains(&v))
+            || self.blocks().any(|b| self.term(b).operand() == Some(v))
+    }
     pub fn values(&self) -> impl ExactSizeIterator<Item = Value> {
         (0..self.insts.len()).map(Value::at)
     }

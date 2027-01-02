@@ -64,6 +64,7 @@ impl Solver<'_> {
                             target: Kind::Module(n),
                             callee: module.init,
                             inputs: vec![],
+                            rest: None,
                         },
                         &none(),
                     );

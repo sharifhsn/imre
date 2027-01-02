@@ -470,3 +470,25 @@ identically. SHA-256 hashes of `.text` were
 and `d16a419ad7037f5ba77c5d97de14b38e3095091440d5cbf9020d11f0e01324a1`.
 The Black source graph at protocol integration had 1,256 unresolved sites
 and 1,134 distinct diagnostic lines. Eleven fewer blocks were live.
+
+## Callable definitions and argument packing
+
+Named functions and lambdas now share ty scope lookup, definition-time
+defaults and the same five parameter modes. Each call edge records the
+binding after evaluation. Collected positional and keyword arguments have
+their own abstract allocation roots per implementation. Tuple components,
+dictionary key and value layouts, escapes and effects use the existing
+aggregate solve. Shape selection can split calls with different pack
+lengths. The ABI may omit storage for an unread pack after scanning
+instruction operands, edges and terminators. All argument effects remain.
+Text keys use the complete UTF-8 slice for lookup, with scanned storage for
+borrowed keys. Ordered traversal, unpacking arbitrary `*xs` or `**d` at a
+call site, and dynamic environments remain separate work.
+
+74 Rust checks and Clippy passed. 62 scripts and 18 package cases matched
+the CPython or explicit wrapping oracle with UBSan. Both Go policies
+returned 3162. With the same source graph for unmodified Black, lambdas
+alone produced 1,217 unresolved sites and 1,123 distinct diagnostics.
+Argument packing brought this to 1,190 and 1,094 respectively, while live
+functions went from 298 to 319. This counts reached analysis failures.
+Missing paths mean the counts are not a measure of percent compatibility.

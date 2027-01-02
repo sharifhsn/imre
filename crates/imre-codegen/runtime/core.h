@@ -215,6 +215,13 @@ static inline double float_divmod(double a,double b,bool quotient) {
     double n=floor(d);
     return d-n>0.5 ? n+1 : n;
 }
+// Internal table placement only. Python's observable hash is separate.
+// Equality uses the same byte slice, including any embedded NULs.
+static inline bits text_hash(text s) {
+    bits h=UINT64_C(14695981039346656037);
+    for (word i=0;i<s.n;i++) h=(h^(unsigned char)s.p[i])*UINT64_C(1099511628211);
+    return h;
+}
 static inline int text_cmp(text a,text b) {
     word n=a.n<b.n ? a.n : b.n;
     int cmp=n ? memcmp(a.p,b.p,(size_t)n) : 0;

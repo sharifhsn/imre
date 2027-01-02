@@ -168,11 +168,26 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
     };
     let span_ok = |s: Span| file.text.get(s.range()).is_some();
     let body = &fun.body;
+    let mut defaults = fun.defaults.iter().peekable();
+    let mut optional = false;
+    let mut previous = None;
+    for (i, param) in fun.params.iter().enumerate() {
+        let mode = param.mode;
+        let default = defaults.next_if_eq(&&param.name).is_some();
+        if !names.contains(param.name)
+            || fun.params[..i].iter().any(|p| p.name == param.name)
+            || previous.is_some_and(|prev| mode < prev || mode.packed() && mode == prev)
+            || (mode.packed() && default)
+            || (mode.positional() && optional && !default)
+        {
+            return Err("invalid parameter declaration".into());
+        }
+        previous = Some(mode);
+        optional |= default;
+    }
     if !names.contains(fun.name)
-        || fun.params.iter().any(|&n| !names.contains(n))
         || fun.params.len() != body.params(Body::ENTRY).len()
-        || fun.positional_only.saturating_add(fun.keyword_only) > fun.params.len()
-        || fun.defaults.iter().any(|n| !fun.params.contains(n))
+        || defaults.next().is_some()
     {
         return Err("invalid function signature".into());
     }

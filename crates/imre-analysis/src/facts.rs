@@ -42,6 +42,16 @@ pub enum Input {
     Receiver,
     Instance,
     Default(Symbol),
+    Varargs,
+    Kwargs,
+}
+
+/// Only calls to variadic signatures need an extra row. An implicit
+/// receiver can itself be the first collected positional argument.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Rest {
+    pub positional: Vec<Input>,
+    pub keywords: Vec<(Symbol, Value)>,
 }
 
 /// Python call binding happens once, in semantic space. Later stages use
@@ -53,6 +63,15 @@ pub struct Call {
     pub target: Kind,
     pub callee: Func,
     pub inputs: Vec<Input>,
+    pub rest: Option<Box<Rest>>,
+}
+impl Call {
+    pub fn positional(&self) -> &[Input] {
+        self.rest.as_ref().map_or(&[], |r| r.positional.as_slice())
+    }
+    pub fn keywords(&self) -> &[(Symbol, Value)] {
+        self.rest.as_ref().map_or(&[], |r| r.keywords.as_slice())
+    }
 }
 
 /// Inactive functions keep a header only. Materialize their dense rows

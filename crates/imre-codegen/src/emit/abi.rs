@@ -215,14 +215,16 @@ static inline {item} pop_{id}({id} r,word i) {{
     .unwrap();
 }
 
-/// Open addressing for immutable integer keys. A distinct occupancy bit
+/// Open addressing for integer and UTF-8 text keys. A distinct occupancy bit
 /// keeps every bit pattern available, including zero and INT64_MIN.
 fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
-    if !key.integer() {
+    if !key.integer() && !matches!(key, Ty::TEXT | Ty::ERASED) {
         return Err("unsupported table key layout".into());
     }
     let k = t(key);
-    let (hash, eq) = if key == Ty::INTEGER {
+    let (hash, eq) = if key == Ty::TEXT {
+        ("text_hash(key)", "text_cmp(e->key,key)==0")
+    } else if key == Ty::INTEGER {
         ("int_hash(key)", "int_cmp(e->key,key)==0")
     } else {
         ("key", "e->key==key")
@@ -234,7 +236,7 @@ fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
     } else {
         ""
     };
-    let alloc = if key != Ty::INTEGER && item.is_none() {
+    let alloc = if key.small() && item.is_none() {
         "atomic_heap(bytes); memset(r->entries,0,bytes)"
     } else {
         "heap(bytes)"

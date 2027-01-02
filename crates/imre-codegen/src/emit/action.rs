@@ -382,12 +382,45 @@ impl Emit<'_> {
             .function(binding.callee)
             .body
             .params(Body::ENTRY);
+        let actual = |arg| match arg {
+            Input::Value(v) => self.view(v),
+            Input::Instance => instance.clone(),
+            Input::Receiver => View::new(self.p.types.payload(receiver.ty), &receiver.code),
+            _ => unreachable!("verified positional argument"),
+        };
         for (&formal, &input) in params.iter().zip(&binding.inputs) {
             let ty = self.p.body(binding.callee).ty(formal);
             let view = match input {
-                Input::Value(v) => self.view(v),
-                Input::Instance => instance.clone(),
-                Input::Receiver => View::new(self.p.types.payload(receiver.ty), &receiver.code),
+                Input::Value(_) | Input::Instance | Input::Receiver => actual(input),
+                Input::Varargs | Input::Kwargs if ty == Ty::ERASED => View::new(ty, "0"),
+                Input::Varargs | Input::Kwargs => {
+                    let pack = View::new(ty, format!("pack_{}_{}", instance.code, formal.index()));
+                    writeln!(out, " {} {};", t(ty), pack.code).unwrap();
+                    let (action, values) = if input == Input::Varargs {
+                        (
+                            Action::Tuple,
+                            binding
+                                .positional()
+                                .iter()
+                                .copied()
+                                .map(actual)
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        let mut v = Vec::with_capacity(2 * binding.keywords().len());
+                        for &(key, value) in binding.keywords() {
+                            let key = self.p.program.name(key);
+                            v.push(View::new(
+                                Ty::TEXT,
+                                format!("(text){{{},{}}}", quoted(key), key.len()),
+                            ));
+                            v.push(self.view(value));
+                        }
+                        (Action::Dict, v)
+                    };
+                    self.collection(&action, &values, &pack, out)?;
+                    pack
+                }
                 Input::Default(n) => {
                     let key = Place::Default(self.p.program.versions.definition(binding.callee), n);
                     let s = slot(key);

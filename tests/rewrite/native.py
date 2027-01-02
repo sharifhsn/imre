@@ -22,6 +22,60 @@ def lines(*rows):
 
 
 SAME = {
+    "packed-calls": """
+        def ordered(x, /, y=2, *args, z=3, **kw):
+            print(x, y, len(args), z, len(kw))
+            print(kw["x"], kw["args"], kw["kw"], "é" in kw)
+            kw["x"] += y
+            return kw["x"]
+        print(ordered(6,x=7,args=4,kw=1))
+        print(ordered(7,5,4,3,z=8,x=2,args=2,kw=4,é=6))
+    """,
+    "packed-receiver": """
+        class Count:
+            def __init__(*args):
+                args[0].val = args[1]
+            def add(*args):
+                return args[0].val + args[1]
+        c = Count(7)
+        print(c.add(3))
+    """,
+    "packed-extra": """
+        def collect(*items):
+            return items
+        def bind(**kv):
+            return kv
+        t = collect(7, "x")
+        s = collect(4)
+        print(t[0], t[1], s[0], len(collect()))
+        a = bind(x=3)
+        b = bind(x=4)
+        b["x"] += 1
+        print(a["x"], b["x"], len(bind()))
+    """,
+    "packed-discard": """
+        def side(x):
+            print(x)
+            return x
+        def decorator(*args, **kwargs):
+            return lambda f:f
+        @decorator(side(1), side(2), a=side(3), b=side(4))
+        def inc(x):
+            return x+1
+        print(inc(9), decorator(1)(inc)(4))
+    """,
+    "text-keys": """
+        d={"":1,"é":2,"😀":3,"x\\0y":4}
+        d["é"] = 5
+        d["Hello"] = 7
+        d["World"] = 8
+        d["World!"] = 9
+        d["😀😀"] = 10
+        print(len(d),d[""], d["é"], d["😀"],d["x\\0y"],d["World"])
+        print("x" in d, "😀" in d, "😀😀" in d)
+        s={"😀","abc","😀","xy"}
+        print("ab" in s,"😀" in s,"xy" in s,len(s))
+    """,
     "lambda-default": """
         x = 7
         def side(n):

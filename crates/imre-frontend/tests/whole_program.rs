@@ -573,3 +573,74 @@ fn repeated_definitions_cannot_alias_a_single_default_cell() {
     let error = imre_layout::lower(&p, &a).unwrap_err();
     assert!(error.message.contains("per-instance defaults"), "{error:?}");
 }
+
+#[test]
+fn packed_arguments_share_one_binding_and_preserve_keyword_order() {
+    let p = program(
+        "def f(x, /, y=4, *args, z, **kw):return args[0]+kw['x']\nf(1,2,3,z=7,b=8,x=9,args=10)",
+    );
+    let a = solve(&p, Integers::Python);
+    let call = &a.frames[0].calls.values().next().unwrap()[0];
+    assert!(matches!(
+        call.inputs[..],
+        [
+            Input::Value(_),
+            Input::Value(_),
+            Input::Varargs,
+            Input::Value(_),
+            Input::Kwargs
+        ]
+    ));
+    assert_eq!(call.positional().len(), 1);
+    assert_eq!(
+        call.keywords()
+            .iter()
+            .map(|&(k, _)| p.name(k))
+            .collect::<Vec<_>>(),
+        ["b", "x", "args"]
+    );
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let args = p.function(call.callee).body.params(Body::ENTRY);
+    assert!(
+        matches!(plan.types.get(plan.body(call.callee).ty(args[2])),imre_layout::Layout::Tuple(parts) if parts.len()==1)
+    );
+    assert!(matches!(
+        plan.types.get(plan.body(call.callee).ty(args[4])),
+        imre_layout::Layout::Dict(imre_layout::Ty::TEXT, imre_layout::Ty::WORD)
+    ));
+}
+
+#[test]
+fn unused_argument_packs_erase_storage_but_keep_actual_effects() {
+    let p = program("def f(*args,**kw):return 7\nf(print(1),k=print(2))\nf()");
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let f = Func::new(1);
+    assert!(a.frames[0].effects.contains(&Observation::External));
+    for &param in p.function(f).body.params(Body::ENTRY) {
+        assert_eq!(plan.body(f).ty(param), imre_layout::Ty::ERASED);
+    }
+    assert!(!plan.types.rows().any(|(_, layout)| matches!(
+        layout,
+        imre_layout::Layout::Dict(..) | imre_layout::Layout::Tuple(_)
+    )));
+}
+
+#[test]
+fn packs_do_not_hide_binding_errors() {
+    for (source, message) in [
+        ("def f(a, /, **kw): pass\nf(a=4)", "missing argument a"),
+        (
+            "def f(a, *v, **kw): pass\nf(4,a=1)",
+            "multiple values for a",
+        ),
+        ("def f(*v, k): pass\nf(1,2)", "missing argument k"),
+    ] {
+        let a = analyze(&program(source), Policy::default()).unwrap();
+        assert!(
+            a.issues.iter().any(|e| e.message.contains(message)),
+            "{:?}",
+            a.issues
+        );
+    }
+}

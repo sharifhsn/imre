@@ -49,6 +49,7 @@ enum Shape {
     Kind(Kind),
     Word,
     Flag(bool),
+    Keyword(imre_ir::Symbol),
     Items(Kind, Kind),
 }
 fn shape(a: &Analysis, value: &Fact) -> Option<Shape> {
@@ -70,25 +71,47 @@ fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> 
     let frame = a.frame(site.function);
     let body = &p.function(site.function).body;
     let callee = body.args(site.value)[0];
-    let args = call
-        .inputs
+    let shape_of = |input| match input {
+        Input::Value(v) => shape(a, frame.fact(v)),
+        Input::Default(n) => shape(
+            a,
+            &a.slot(Place::Default(p.versions.definition(call.callee), n)),
+        ),
+        Input::Receiver => match frame.fact(callee).kind()? {
+            Kind::Method(_, c) => Some(Shape::Kind(Kind::Record(c))),
+            _ => None,
+        },
+        Input::Instance => match frame.fact(callee).kind()? {
+            Kind::Class(c) => Some(Shape::Kind(Kind::Record(c))),
+            _ => None,
+        },
+        Input::Varargs | Input::Kwargs => None,
+    };
+    let target = p.function(call.callee);
+    let mut args = Vec::with_capacity(call.inputs.len());
+    for (&param, &input) in target
+        .body
+        .params(imre_ir::Body::ENTRY)
         .iter()
-        .map(|&input| match input {
-            Input::Value(v) => shape(a, frame.fact(v)),
-            Input::Default(n) => shape(
-                a,
-                &a.slot(Place::Default(p.versions.definition(call.callee), n)),
-            ),
-            Input::Receiver => match frame.fact(callee).kind()? {
-                Kind::Method(_, c) => Some(Shape::Kind(Kind::Record(c))),
-                _ => None,
-            },
-            Input::Instance => match frame.fact(callee).kind()? {
-                Kind::Class(c) => Some(Shape::Kind(Kind::Record(c))),
-                _ => None,
-            },
-        })
-        .collect::<Option<Vec<_>>>()?;
+        .zip(&call.inputs)
+    {
+        match input {
+            Input::Varargs | Input::Kwargs if target.unused_pack(param) => (),
+            Input::Varargs => {
+                args.push(Shape::Kind(Kind::Tuple(call.positional().len() as u32)));
+                for &x in call.positional() {
+                    args.push(shape_of(x)?);
+                }
+            }
+            Input::Kwargs => {
+                for &(k, v) in call.keywords() {
+                    args.push(Shape::Keyword(k));
+                    args.push(shape(a, frame.fact(v))?);
+                }
+            }
+            _ => args.push(shape_of(input)?),
+        }
+    }
     Some((call.callee, args))
 }
 

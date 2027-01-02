@@ -23,6 +23,101 @@ def lines(*rows):
 
 
 SAME = {
+    "global-rebinding": """
+        def query():
+            return len([0,1])
+        print(query())
+        def len(x):
+            return 'own'
+        print(query())
+        del len
+        print(query())
+    """,
+    "global-annotation": """
+        abs: int
+        def f(x):
+            return abs(x)
+        print(f(-5))
+    """,
+    "builtin-value-join": """
+        for yes in [True,False]:
+            if yes:
+                len=6
+            print(len is None)
+            if yes:
+                del len
+    """,
+    "module-builtin": """
+        f=sum
+        def sum(xs):
+            return 77
+        print(f([1,2]),sum([1]))
+        del sum
+        print(sum([1,2]))
+    """,
+    "conditional-builtin": """
+        def alt(x):
+            return 20
+        for t in [True,False]:
+            if t:
+                len=alt
+            print(len([1,2]))
+            if t:
+                del len
+    """,
+    "builtin-namespace": """
+        import builtins
+        from builtins import all as every
+        print(builtins.sum([1,2,3]),every([1,2]),builtins.len([1,2]))
+    """,
+    "sum-borrow": """
+        def total(xs):
+            return sum([k*k for k in xs])
+        def f(xs,n):
+            x=101
+            for i in range(n):
+                x+=total(xs)
+            y=x
+            for j in range(n):
+                y-=total(xs)
+            return x,y
+        x,y=f([1,3,5],21)
+        print(x,y)
+        x,y=f([8,7],0)
+        print(x,y)
+    """,
+    "sum-int": """
+        print(sum(range(-12,57,3)),sum((1,2,3)),sum([1,2,3],-26))
+        print(sum([True,False,True]),sum([6,7],start=4))
+        print(sum([sum(range(i)) for i in range(14)]))
+        def nums(a):
+            a.append(6)
+            return a
+        def seed(a):
+            a.append(-1)
+            return 4
+        x=[3]
+        print(sum(nums(x),start=seed(x)))
+    """,
+    "empty-folds": """
+        print(all(()),any(()),sum(()))
+        print(all([]),any([]),sum([],43))
+        print(all(range(0)),any(range(0)),sum(range(0),start=9))
+    """,
+    "early-folds": """
+        it=iter([0,0,5,8,0,33,9])
+        print(any(it),next(it,-1),all(it),next(it,-1))
+        print(sum(it),next(it,-1))
+        print(all([1,2,-1]),any((0,-1,0)),all([1,2,0]),any([0,0]))
+        print(any(""),all("a"),any(["","ok"]),all(["ok",""]))
+    """,
+    "fold-callables": """
+        def run(values,op):
+            return op(values)
+        def yes(x):
+            return -9
+        print(run([1,0,2],all),run([1,2,3],sum),run([0,0,0],any),run([1],yes))
+    """,
     "repeat-borrow": """
         def total(xs):
             t=0
@@ -1207,6 +1302,14 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "sum-boundaries": (
+        """
+        x=9223372036854775807
+        print(sum([x,1]),sum([x,x,x]),sum([x,-x,1],start=2**68))
+        """,
+        (),
+        lines((MIN, X - 2, 1)),
+    ),
     "enumerate-cross-word": (
         """
         for i,j in enumerate([3,4,5],9223372036854775807): print(i,j)
@@ -1409,6 +1512,46 @@ CASES = {
     ),
 }
 ERRORS = {
+    "scalar-not-callable": (
+        """
+        x=1
+        x(2)
+    """,
+        "TypeError",
+    ),
+    "conditional-not-callable": (
+        """
+        for yes in [False, True]:
+            if yes:
+                len=0
+            len([1,2])
+    """,
+        "TypeError",
+    ),
+    "builtin-del-unbound": (
+        """
+        del sum
+    """,
+        "NameError",
+    ),
+    "builtin-del-repeated": (
+        """
+        len=42
+        del len
+        del len
+    """,
+        "NameError",
+    ),
+    "builtin-local-before-init": (
+        """
+        def f():
+            print(len)
+            len=7
+            return len
+        print(f())
+    """,
+        "UnboundLocalError",
+    ),
     "repeat-raises": (
         """
         def term(x):

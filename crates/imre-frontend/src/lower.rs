@@ -289,6 +289,12 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
         if self.locals.contains(&key) {
             let binding = self.ssa.read(key, at);
+            if self.scope.is_global()
+                && let Some(builtin) = Builtin::named(name)
+            {
+                let other = self.ssa.emit(Op::Builtin(builtin), &[], at);
+                return self.ssa.emit(Op::Fallback, &[binding, other], at);
+            }
             return self.ssa.emit(Op::ReadLocal(key), &[binding], at);
         }
         let index = self.unit.index;
@@ -307,11 +313,12 @@ impl<'ast> Lower<'_, 'ast, '_> {
             {
                 return self.ssa.emit(op, &[], at);
             }
-            if let Some(builtin) = builtin(name) {
+            if let Some(builtin) = Builtin::named(name) {
                 return self.ssa.emit(Op::Builtin(builtin), &[], at);
             }
         }
-        self.ssa.emit(Op::LoadGlobal(key), &[], at)
+        let outer = Builtin::named(name).map(|b| self.ssa.emit(Op::Builtin(b), &[], at));
+        self.ssa.emit(Op::LoadGlobal(key), outer.as_slice(), at)
     }
 
     fn callable(&mut self, f: ast::StmtFunctionDef<'ast>, qualified: Symbol) -> (Func, Value) {
@@ -359,47 +366,6 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn truth(&mut self, v: Value, at: Span) -> Value {
         self.ssa.emit(Op::Truth, &[v], at)
     }
-}
-
-fn builtin(name: &str) -> Option<Builtin> {
-    use Builtin::*;
-    Some(match name {
-        "print" => Print,
-        "object" => Object,
-        "range" => Range,
-        "len" => Len,
-        "int" => Int,
-        "bool" => Bool,
-        "float" => Float,
-        "str" => Str,
-        "repr" => Repr,
-        "ascii" => Ascii,
-        "abs" => Abs,
-        "min" => Min,
-        "max" => Max,
-        "pow" => Pow,
-        "divmod" => Divmod,
-        "hash" => Hash,
-        "list" => List,
-        "tuple" => Tuple,
-        "set" => Set,
-        "dict" => Dict,
-        "enumerate" => Enumerate,
-        "zip" => Zip,
-        "sum" => Sum,
-        "all" => All,
-        "any" => Any,
-        "iter" => Iter,
-        "next" => Next,
-        "getattr" => GetAttr,
-        "setattr" => SetAttr,
-        "hasattr" => HasAttr,
-        "delattr" => DelAttr,
-        "id" => Id,
-        "type" => Type,
-        "isinstance" => IsInstance,
-        _ => return None,
-    })
 }
 
 fn binary(op: ast::Operator) -> Binary {

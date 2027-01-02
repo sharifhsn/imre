@@ -89,6 +89,9 @@ pub struct Frame {
     pub result: Fact,
     pub effects: crate::Effects,
     pub calls: BTreeMap<Value, Vec<Call>>,
+    /// Native call results before joining with other target alternatives.
+    /// Only polymorphic calls need a row.
+    pub native_results: BTreeMap<(Value, imre_ir::Builtin), Fact>,
 }
 
 impl Frame {

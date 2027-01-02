@@ -8,6 +8,23 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "builtin-shadow": {
+        "dep.py": """
+            from builtins import len as length
+            def measure():
+                return len([0])
+            before=measure()
+            def len(x):
+                return length(x)+5
+            during=measure()
+            del len
+        """,
+        "app.py": "import dep\nprint(dep.before,dep.during,dep.measure())",
+    },
+    "deleted-shadow": {
+        "dep.py": "len=99\ndel len\nprint(len([0]))",
+        "app.py": "from dep import len",
+    },
     "runtime-library": {
         "library/tomllib/__init__.py": "from .vendor.helper import total",
         "library/tomllib/vendor/__init__.py": "",
@@ -305,6 +322,7 @@ def main():
             )
             if name not in (
                 "missing-from",
+                "deleted-shadow",
                 "deleted",
                 "deleted-alias",
                 "deleted-key",

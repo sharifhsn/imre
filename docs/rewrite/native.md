@@ -126,3 +126,26 @@ effect origins before choosing representations. The same replay query
 can be used by other transformations that preserve the first execution.
 It is insufficient to justify speculative evaluation or sharing a fresh
 object with observable identity.
+
+### Builtin names and iterable consumers
+
+Private module names resolve against a builtin only when their SSA
+binding is unbound. Shared global reads take an optional outer operand
+and select it on absence. Neither operation inserts a dictionary entry.
+A deletion checks the actual binding. Imports and field reads keep
+their own missing-name rules. Builtins are resolved from the same
+catalog for direct references and `from builtins import ...`. Function
+locals never consult this fallback. A polymorphic call keeps separate
+result facts for native targets, with explicit TypeError arms for
+provably non-callable alternatives. Mutable replacement of the builtins
+namespace and general Python descriptor dispatch remain unsupported.
+
+A resolved iterable consumer expands after evaluating its inputs and
+before physical planning in both native modes. The continuation
+parameter reuses the call's SSA identity. Processing a block in reverse
+order preserves nested expressions without renumbering other calls.
+Integer `sum` uses ordinary addition and the same policy as an explicit
+loop. `any` and `all` stop at the first decisive item, leaving aliases of
+the cursor at the correct position. Expansion requires one stable target
+and no local exception handler. Each rewritten revision is verified and
+solved again before use.

@@ -47,7 +47,7 @@ impl Solver<'_> {
             Op::ReadCell => {
                 let value = self.each(&args[0], Place::Cell);
                 if value.bottom() && self.out.value(site).bottom() {
-                    self.unresolved.insert(site, super::Pending::Cell);
+                    self.unresolved.insert(site, super::Pending::Failure);
                 }
                 value
             }
@@ -77,11 +77,24 @@ impl Solver<'_> {
                 Fact::of(Kind::Class(c))
             }
             Op::Unbound(_) => Fact::of(Kind::Unbound),
+            Op::Fallback => {
+                let mut val = args[0].without(Kind::Unbound);
+                if args[0].has(Kind::Unbound) {
+                    val.join(&args[1], false, policy.wrap());
+                }
+                val
+            }
             Op::ReadLocal(_) => {
                 let val = args[0].without(Kind::Unbound);
                 if val.bottom() { none() } else { val }
             }
-            Op::LoadGlobal(n) => self.read(global(n)),
+            Op::LoadGlobal(n) => {
+                let mut value = self.read(global(n));
+                if let Some(outer) = args.first() {
+                    value.join(outer, false, policy.wrap());
+                }
+                value
+            }
             Op::StoreGlobal(n) => {
                 self.observe_roots(&args[0], Obs::Escape);
                 self.write(global(n), &args[0]);
@@ -341,7 +354,10 @@ impl Solver<'_> {
     }
 
     fn intrinsic_module(&self, name: Symbol) -> bool {
-        matches!(self.p.name(name), "time" | "sys" | "math" | "random")
+        matches!(
+            self.p.name(name),
+            "time" | "sys" | "math" | "random" | "builtins"
+        )
     }
 
     pub(super) fn items(&mut self, source: &Fact) -> Fact {

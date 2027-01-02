@@ -6,6 +6,7 @@ use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
 mod copies;
+mod folds;
 mod guards;
 mod specialize;
 pub use specialize::{Budget, specialize};
@@ -14,6 +15,7 @@ mod repeat;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
+    pub expanded_folds: usize,
     pub shortened_reductions: usize,
     pub repeated_regions: usize,
     pub forwarded_copies: usize,

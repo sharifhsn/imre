@@ -135,8 +135,11 @@ impl Solver<'_> {
                         Err(e) => return self.unknown(site, e),
                     }
                 }
-                Kind::None => {
+                _ if kind.noncallable().is_some() => {
                     self.effect(Obs::Raise);
+                    if kinds.iter().all(|k| k.noncallable().is_some()) {
+                        self.unresolved.insert(site, super::Pending::Failure);
+                    }
                     continue;
                 }
                 Kind::Function(f) | Kind::Method(f, _) => {
@@ -168,7 +171,17 @@ impl Solver<'_> {
                 {
                     return self.unknown(site, "unsupported enumerate keyword");
                 }
-                Kind::Native(b) => self.builtin(site, b, &args[1..]),
+                Kind::Native(b) => {
+                    let value = self.builtin(site, b, &args[1..]);
+                    if kinds.len() > 1 {
+                        self.out.frames[site.function.index()]
+                            .native_results
+                            .entry((site.value, b))
+                            .or_default()
+                            .join(&value, false, self.out.policy.wrap());
+                    }
+                    value
+                }
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
             };

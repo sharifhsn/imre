@@ -144,6 +144,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Exact builtin values whose call protocol always raises TypeError.
+    /// A record may define __call__ on its class and needs resolution.
+    pub fn noncallable(self) -> Option<&'static str> {
+        Some(match self {
+            Self::None => "NoneType",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Str => "str",
+            Self::Range => "range",
+            Self::List | Self::Argv => "list",
+            Self::Tuple(_) => "tuple",
+            Self::Set => "set",
+            Self::Dict | Self::ModuleRegistry => "dict",
+            Self::Module(_) => "module",
+            _ => return None,
+        })
+    }
+
     /// Unique within this program, with equality determined by identity.
     /// Class storage additionally requires a single-visit proof in layout.
     /// Repeatable function definitions do not qualify.

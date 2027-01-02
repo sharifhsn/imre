@@ -30,6 +30,11 @@ pub enum Op {
     From(Symbol),
     Unbound(Symbol),
     ReadLocal(Symbol),
+    /// Resolve a private module binding against its builtin default
+    /// without publishing a name to the module namespace.
+    Fallback,
+    /// Optional operand supplies the outer namespace binding in case
+    /// this module does not currently define the name.
     LoadGlobal(Symbol),
     StoreGlobal(Symbol),
     DeleteGlobal(Symbol),
@@ -167,11 +172,53 @@ pub enum Compare {
 }
 
 impl Builtin {
+    pub fn named(name: &str) -> Option<Builtin> {
+        use Builtin::*;
+        Some(match name {
+            "print" => Print,
+            "object" => Object,
+            "range" => Range,
+            "len" => Len,
+            "int" => Int,
+            "bool" => Bool,
+            "float" => Float,
+            "str" => Str,
+            "repr" => Repr,
+            "ascii" => Ascii,
+            "abs" => Abs,
+            "min" => Min,
+            "max" => Max,
+            "pow" => Pow,
+            "divmod" => Divmod,
+            "hash" => Hash,
+            "list" => List,
+            "tuple" => Tuple,
+            "set" => Set,
+            "dict" => Dict,
+            "enumerate" => Enumerate,
+            "zip" => Zip,
+            "sum" => Sum,
+            "all" => All,
+            "any" => Any,
+            "iter" => Iter,
+            "next" => Next,
+            "getattr" => GetAttr,
+            "setattr" => SetAttr,
+            "hasattr" => HasAttr,
+            "delattr" => DelAttr,
+            "id" => Id,
+            "type" => Type,
+            "isinstance" => IsInstance,
+            _ => return None,
+        })
+    }
+
     /// Called only for module objects without a Python implementation
     /// in the source graph. Explicit project modules retain precedence.
     pub fn exported(module: &str, name: &str) -> Option<Self> {
         use Builtin::*;
         Some(match (module, name) {
+            ("builtins", name) => return Self::named(name),
             ("time", "time") => Time,
             ("time", "perf_counter") => PerfCounter,
             ("time", "monotonic") => Monotonic,
@@ -207,6 +254,7 @@ impl Op {
                 | StoreCell
                 | Builtin(_)
                 | Unbound(_)
+                | Fallback
                 | FitsIndex(_)
                 | Ready
                 | Item
@@ -220,14 +268,14 @@ impl Op {
         use Op::*;
         match self {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
-            | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
-            | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
+            | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception | Unsupported(_)
+            | Cell(_) | Capture(_) => arity == 0,
             FitsIndex(_) | Format(_) | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_)
             | From(_) | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready
             | Item | Project(_) | ReadCell | DeleteCell => arity == 1,
-            Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex | StoreCell => {
-                arity == 2
-            }
+            Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex
+            | StoreCell => arity == 2,
+            LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),

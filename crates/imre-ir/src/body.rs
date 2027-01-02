@@ -231,6 +231,27 @@ impl Builder {
         next
     }
 
+    /// Expand a call into explicit control flow after all arguments have
+    /// been evaluated. Existing uses now refer to the continuation parameter.
+    /// Work backwards for multiple calls in one original block.
+    pub fn open_call(&mut self, block: BlockId, value: Value) -> Result<BlockId, String> {
+        let inst = self.body.inst(value);
+        if !matches!(inst.op, Op::Call | Op::CallNamed(_))
+            || matches!(inst.unwind, Unwind::Handler(_))
+        {
+            return Err("expected a call without a local handler".into());
+        }
+        let continuation = self.split_after(block, value);
+        self.blocks[block.index()].ops.pop();
+        self.blocks[continuation.index()].params.push(value);
+        self.body.insts[value.index()] = Instruction {
+            op: Op::Param,
+            args: Slice { start: 0, end: 0 },
+            unwind: Unwind::Infallible,
+        };
+        Ok(continuation)
+    }
+
     /// Interpose a fresh, unterminated block. The returned continuation
     /// carries the original argument tuple to the original destination.
     /// This is only for ordinary edges, never handler or resume entries.

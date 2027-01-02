@@ -62,6 +62,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     && *p.types.get(inst.ty) == Layout::Record(*c)
                             }
                             Action::Direct(call) => call.target == kind,
+                            Action::Native(b) => kind == Kind::Native(*b),
                             Action::Load(Place::Field(c, _))
                             | Action::Store(Place::Field(c, _))
                             | Action::Delete(Place::Field(c, _)) => kind == Kind::Record(*c),
@@ -70,7 +71,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             Action::Lookup { .. } => {
                                 matches!(kind, Kind::Record(_) | Kind::Class(_))
                             }
-                            Action::MissingAttribute(_) | Action::NotCallable => kind == Kind::None,
+                            Action::MissingAttribute(_) => kind == Kind::None,
+                            Action::NotCallable(name) => kind.noncallable() == Some(name),
                             _ => false,
                         };
                         if !valid {
@@ -267,6 +269,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             };
                             if matches!(inst.action, Action::Load(_)) {
                                 conversion(p, storage, inst.ty).map_err(err)?;
+                                if matches!(body.op(v), Op::LoadGlobal(_))
+                                    && let [outer] = args
+                                {
+                                    conversion(p, plan.ty(*outer), inst.ty).map_err(err)?;
+                                }
                             } else {
                                 conversion(p, plan.ty(*args.last().unwrap()), storage)
                                     .map_err(err)?;
@@ -353,6 +360,26 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             if matches!(inst.action, Action::Direct(_)) {
                                 conversion(p, target.result, inst.ty).map_err(err)?;
+                            }
+                        }
+                        Action::Fallback => {
+                            if body.op(v) != Op::Fallback {
+                                return Err(err("unexpected fallback".into()));
+                            }
+                            let initial = plan.ty(args[0]);
+                            let check = |ty| {
+                                if ty == Ty::UNBOUND {
+                                    conversion(p, plan.ty(args[1]), inst.ty)
+                                } else {
+                                    conversion(p, ty, inst.ty)
+                                }
+                            };
+                            if let Layout::Variant(tags) = p.types.get(initial) {
+                                for &(_, ty) in tags.iter() {
+                                    check(ty).map_err(err)?;
+                                }
+                            } else {
+                                check(initial).map_err(err)?;
                             }
                         }
                         Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {

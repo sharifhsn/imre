@@ -25,7 +25,7 @@ struct Task {
 
 enum Pending {
     Import(Symbol),
-    Cell,
+    Failure,
 }
 
 struct Solver<'a> {
@@ -130,9 +130,9 @@ fn propagate(
                         s.local_effects[site.function.index()].insert(Obs::Opaque);
                         s.publish(Key::Value(site), &Fact::unknown());
                     }
-                    // A read with no possible store fails before producing a
-                    // value. Keep a unit result on its unreachable normal edge.
-                    Pending::Cell => s.publish(Key::Value(site), &Fact::of(Kind::None)),
+                    // A provably failing operation has no normal result.
+                    // Publish a unit only after all alternatives have settled.
+                    Pending::Failure => s.publish(Key::Value(site), &Fact::of(Kind::None)),
                 }
             }
         }

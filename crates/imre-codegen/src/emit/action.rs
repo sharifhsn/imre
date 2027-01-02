@@ -62,8 +62,9 @@ impl Emit<'_> {
         }
         let rhs = match &inst.action {
             Dispatch(_) => return Err("nested dispatch in physical plan".into()),
-            NotCallable => {
-                out.push_str(" fail(\"TypeError\",\"'NoneType' object is not callable\");\n");
+            NotCallable(name) => {
+                let message = quoted(&format!("'{name}' object is not callable"));
+                writeln!(out, " fail(\"TypeError\",{message});").unwrap();
                 return Ok(());
             }
             MissingAttribute(n) => {
@@ -206,6 +207,9 @@ impl Emit<'_> {
                 format!("repeat_text({s},{})", self.as_int(n, Ty::WORD)?)
             }
             Text(s) => format!("(text){{{},{}}}", quoted(text(*s)), text(*s).len()),
+            Fallback => self.each(&args[0], |arm| {
+                self.convert(if arm.ty == Ty::UNBOUND { &args[1] } else { arm }, dst)
+            })?,
             Local(n) => {
                 let x = &args[0];
                 let guard = match self.layout(x.ty) {
@@ -304,7 +308,14 @@ impl Emit<'_> {
                     }
                     "0".into()
                 } else {
-                    if self.p.needs_flag(*key) {
+                    let outer = if self.p.needs_flag(*key)
+                        && matches!(self.code().op(v), Op::LoadGlobal(_))
+                    {
+                        args.first()
+                    } else {
+                        None
+                    };
+                    if self.p.needs_flag(*key) && outer.is_none() {
                         writeln!(
                             out,
                             " if (!{prefix}has_{field}) fail(\"{kind}\",{});",
@@ -321,7 +332,13 @@ impl Emit<'_> {
                         .unwrap();
                         "0".into()
                     } else {
-                        self.convert(&View::new(storage, format!("{prefix}{field}")), dst)?
+                        let value =
+                            self.convert(&View::new(storage, format!("{prefix}{field}")), dst)?;
+                        if let Some(outer) = outer {
+                            format!("(has_{field}?({value}):({}))", self.convert(outer, dst)?)
+                        } else {
+                            value
+                        }
                     }
                 }
             }

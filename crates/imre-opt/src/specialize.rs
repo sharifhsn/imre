@@ -313,5 +313,12 @@ pub fn specialize(
         stats.specialization_rounds += 1;
         a = analyze(p, policy)?;
     }
+    if a.issues.is_empty() {
+        stats.expanded_folds = crate::folds::expand(p, &a)?;
+        if stats.expanded_folds != 0 {
+            drop(a);
+            a = analyze(p, policy)?;
+        }
+    }
     Ok((a, stats))
 }

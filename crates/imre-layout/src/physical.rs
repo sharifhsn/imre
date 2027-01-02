@@ -64,7 +64,7 @@ pub enum Action {
     /// The branch result is joined into the outer instruction's type.
     Dispatch(Box<[Inst]>),
     MissingAttribute(Symbol),
-    NotCallable,
+    NotCallable(&'static str),
     Parameter,
     Token,
     Flag(bool),
@@ -76,6 +76,7 @@ pub enum Action {
     RepeatText,
     Argv,
     Local(Symbol),
+    Fallback,
     Loaded(Symbol),
     DefineClass(Class),
     Lookup {
@@ -422,6 +423,9 @@ impl Selector<'_> {
 
     fn call_action(&self, site: Site, kind: Kind) -> Result<Action, String> {
         let body = &self.p.function(site.function).body;
+        if let Some(name) = kind.noncallable() {
+            return Ok(Action::NotCallable(name));
+        }
         Ok(match kind {
             Kind::Record(c) => {
                 let imre_analysis::Resolution::Fixed(slot) = self.a.special(self.p, c, "__call__")
@@ -479,7 +483,22 @@ impl Selector<'_> {
             let mut ty = result;
             let mut allocation = crate::Allocation::None;
             let action = match (op, kind) {
-                (Op::Call | Op::CallNamed(_), Kind::None) => Action::NotCallable,
+                (Op::Call | Op::CallNamed(_), k) if k.noncallable().is_some() => {
+                    self.call_action(site, k)?
+                }
+                (Op::Call | Op::CallNamed(_), Kind::Native(b)) => {
+                    let result = self
+                        .a
+                        .frame(site.function)
+                        .native_results
+                        .get(&(site.value, b))
+                        .ok_or("missing native alternative")?;
+                    if !result.sites.as_slice().is_some_and(<[_]>::is_empty) {
+                        return Err("native alternative requires an allocation plan".into());
+                    }
+                    ty = self.choose(result)?;
+                    Action::Native(b)
+                }
                 (
                     Op::Call | Op::CallNamed(_),
                     Kind::Record(_) | Kind::Function(_) | Kind::Method(..),
@@ -575,7 +594,15 @@ impl Selector<'_> {
             }
             Op::None | Op::Builtin(_) | Op::Import(_) | Op::Unbound(_) => Action::Token,
             Op::ReadLocal(n) => Action::Local(n),
-            Op::LoadGlobal(n) => Action::Load(Place::Global(owner, n)),
+            Op::Fallback => Action::Fallback,
+            Op::LoadGlobal(n) => {
+                let slot = Place::Global(owner, n);
+                if !args.is_empty() && !self.a.memory.contains_key(&slot) {
+                    Action::Receiver
+                } else {
+                    Action::Load(slot)
+                }
+            }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
             Op::Get(n) | Op::From(n) if matches!(frame.fact(args[0]).kind(),Some(Kind::Module(m)) if self.p.modules.contains_key(&m)) => {

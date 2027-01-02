@@ -65,7 +65,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
                     self.ssa.emit(Op::DeleteCell, &[cell], at);
                 } else if self.locals.contains(&key) {
                     // Deleting an already unbound local must still fail.
-                    self.load(n, at);
+                    let bound = self.ssa.read(key, at);
+                    self.ssa.emit(Op::ReadLocal(key), &[bound], at);
                     let absent = self.ssa.emit(Op::Unbound(key), &[], at);
                     self.ssa.put(key, absent);
                 } else {

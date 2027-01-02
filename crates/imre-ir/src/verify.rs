@@ -315,6 +315,10 @@ impl VerifiedProgram {
         self.0
     }
 
+    /// Append-only interning never invalidates existing rows.
+    pub fn intern(&mut self, text: &str) -> crate::Symbol {
+        self.0.names.intern(text)
+    }
     /// Shares an already verified body and signature. No declaration or
     /// route previously referred to this fresh ID.
     pub fn fork_function(&mut self, f: crate::Func) -> crate::Func {

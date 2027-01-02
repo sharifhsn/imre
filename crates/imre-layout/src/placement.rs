@@ -12,6 +12,7 @@ pub enum Allocation {
     None,
     Frame,
     Managed,
+    Buffer,
 }
 
 /// Bound additional stack consumption, especially in recursive functions.
@@ -57,5 +58,98 @@ impl Budget {
         }
         self.0 += bytes;
         Allocation::Frame
+    }
+}
+
+/// A bounded inline list with a checked spill for larger lengths.
+/// A local buffer's owner equals the producing site. A caller-provided
+/// buffer belongs to the unique call proven by lifetime analysis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Buffer {
+    pub owner: Site,
+    pub capacity: u32,
+}
+
+impl crate::Plan<'_> {
+    pub fn result_buffer(&self, f: imre_ir::Func) -> Option<Buffer> {
+        let root = self.analysis.frame(f).result.sites.only()?;
+        let buf = *self.buffers.get(&root)?;
+        (root.function == f && root != buf.owner).then_some(buf)
+    }
+
+    pub(super) fn buffer_candidate(&self, root: Site) -> Option<(Buffer, usize)> {
+        let x = self.analysis.exposure.get(&root)?;
+        if x.resized {
+            return None;
+        }
+        let owner = if x.frame_local() {
+            root
+        } else {
+            x.destination?
+        };
+        let inst = self.body(root.function).inst(root.value);
+        let Layout::List(item) = self.types.get(inst.ty) else {
+            return None;
+        };
+        if root != owner {
+            let call = self.body(owner.function).inst(owner.value);
+            if inst.ty != call.ty
+                || self.body(root.function).result != inst.ty
+                || !matches!(&call.action,Action::Direct(c) if c.callee==root.function)
+            {
+                return None;
+            }
+        }
+        let width = match self.types.get(*item) {
+            Layout::None | Layout::Bool | Layout::Erased => 1usize,
+            Layout::Record(_)
+            | Layout::Nullable(_)
+            | Layout::Word
+            | Layout::Float
+            | Layout::List(_)
+            | Layout::Set(_)
+            | Layout::Dict(..) => 8,
+            Layout::Integer | Layout::Text => 16,
+            _ => return None,
+        };
+        let capacity = match inst.action {
+            Action::List => self
+                .program
+                .function(root.function)
+                .body
+                .args(root.value)
+                .len()
+                .max(1),
+            Action::Sequence(op) if !op.in_place() => 512 / width,
+            _ => return None,
+        };
+        let bytes = capacity.checked_mul(width)?;
+        if bytes > 512 {
+            return None;
+        }
+        Some((
+            Buffer {
+                owner,
+                capacity: capacity as u32,
+            },
+            32 + bytes,
+        ))
+    }
+
+    pub(super) fn place_buffers(&mut self, budgets: &mut [Budget]) {
+        for &root in self.analysis.exposure.keys() {
+            if let Some((buf, cost)) = self.buffer_candidate(root) {
+                let b = &mut budgets[buf.owner.function.index()];
+                if b.0 + cost > 4096 {
+                    continue;
+                }
+                b.0 += cost;
+                self.buffers.insert(root, buf);
+                self.bodies[root.function.index()].as_mut().unwrap().values[root.value.index()]
+                    .as_mut()
+                    .unwrap()
+                    .allocation = Allocation::Buffer;
+            }
+        }
     }
 }

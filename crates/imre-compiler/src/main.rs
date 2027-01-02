@@ -239,6 +239,12 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
         for (id, ty) in p.types.rows() {
             println!("{id:?} {ty:?}");
         }
+        for (root, exposure) in &p.analysis.exposure {
+            println!(
+                "lifetime {root:?} {exposure:?} buffer={:?}",
+                p.buffers.get(root)
+            );
+        }
         for (slot, ty) in &p.slots {
             let presence = if p.needs_flag(*slot) {
                 "tracked"

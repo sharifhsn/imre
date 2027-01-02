@@ -49,6 +49,18 @@ impl Emit<'_> {
             )
             .unwrap(),
             Allocation::Managed => writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap(),
+            Allocation::Buffer => {
+                let root = imre_analysis::Site {
+                    function: self.f,
+                    value: v,
+                };
+                let owner = self.p.buffers[&root].owner;
+                if root == owner {
+                    writeln!(out, " {dest}=&room_{dest};").unwrap()
+                } else {
+                    writeln!(out, " {dest}=result_space;").unwrap()
+                }
+            }
             Allocation::None => (),
         }
         let rhs = match &inst.action {
@@ -443,7 +455,13 @@ impl Emit<'_> {
                 self.native(*b, &args[1..], named, result, out)?
             }
             Sequence(plan) => {
-                self.sequence(*plan, args, result, out)?;
+                self.sequence(
+                    *plan,
+                    args,
+                    result,
+                    inst.allocation == Allocation::Buffer,
+                    out,
+                )?;
                 return Ok(());
             }
             Member(m) => self.member(*m, args, result, out)?,
@@ -453,7 +471,13 @@ impl Emit<'_> {
             Truth => self.truth(&args[0])?,
             Tuple | List | ListBuilder(_) | Set | Dict | Index | SetIndex | Unpack(_)
             | Project(_) | Iterator | Advance | Ready | Item => {
-                return self.collection(&inst.action, args, result, out);
+                return self.collection(
+                    &inst.action,
+                    args,
+                    result,
+                    inst.allocation == Allocation::Buffer,
+                    out,
+                );
             }
         };
         writeln!(out, " {dest} = {rhs};").unwrap();
@@ -468,6 +492,12 @@ impl Emit<'_> {
         out: &mut String,
     ) -> ResultC<String> {
         let mut args = vec![];
+        if let Some(space) = self.p.result_buffer(binding.callee) {
+            if space.owner.function != self.f {
+                return Err("invalid buffer borrower".into());
+            }
+            args.push(format!("&room_{}", local(space.owner.value)));
+        }
         let context = self.p.context(binding, receiver.ty)?;
         let env = context.map(|source| match source {
             Context::Function => receiver.code.clone(),
@@ -523,7 +553,7 @@ impl Emit<'_> {
                         }
                         (Action::Dict, v)
                     };
-                    self.collection(&action, &values, &pack, out)?;
+                    self.collection(&action, &values, &pack, false, out)?;
                     pack
                 }
                 Input::Default(n) => {

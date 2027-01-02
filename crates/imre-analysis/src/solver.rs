@@ -157,7 +157,7 @@ fn propagate(
     s.out.calls = crate::CallGraph::new(&s.out.frames);
     s.out.calls.propagate(s.local_effects, &mut s.out.frames);
     s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
-    s.out.exposure = crate::lifetime::summarize(p, &s.out);
+    s.out.exposure = crate::lifetime::summarize(p, &s.out)?;
     s.out.initialized = crate::presence::summarize(p, &s.out);
     s.out.immutable_cells = crate::bindings::prove(p, &s.out)?;
     Ok(s.out)

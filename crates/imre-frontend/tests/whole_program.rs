@@ -796,3 +796,45 @@ fn quotient_and_bitwise_boolean_have_distinct_lowerings() {
             .is_err()
     );
 }
+
+#[test]
+fn a_fresh_result_can_use_its_unique_callers_frame() {
+    let p = program(
+        "def make(x):return [x]*4\nfor i in range(100):\n values=make(i)\n while values[0]: values[0]-=1\n print(values[1])",
+    );
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let a = solve(&p, mode);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let maker = Func::new(1);
+        let buf = plan.result_buffer(maker).unwrap();
+        assert_eq!(buf.owner.function, Program::ENTRY);
+        assert!(buf.capacity >= 4);
+        let producer = a.frame(maker).result.sites.only().unwrap();
+        assert_eq!(a.exposure[&producer].destination, Some(buf.owner));
+        plan.buffers.get_mut(&producer).unwrap().capacity = u32::MAX;
+        assert!(
+            imre_layout::check(&plan)
+                .unwrap_err()
+                .message
+                .contains("buffer")
+        );
+    }
+}
+
+#[test]
+fn caller_storage_does_not_survive_resize_escape_or_live_aliases() {
+    for rest in [
+        "x=make(2)\ny=make(3)\nprint(x[0],y[0])",
+        "prev=[10]\nfor i in range(10):\n x=make(i)\n print(prev[0])\n prev=x",
+        "x=make(3)\nx.append(6)\nprint(x[1])",
+        "x=make(3)\nx+=x\nprint(x[1])",
+        "x=make(3)\nprint(x is x)",
+        "saved=[]\nfor i in range(3):saved.append(make(i))\nprint(saved[0][0])",
+        "def expose(x):return x\nx=make(4)\nprint(expose(x)[0])",
+    ] {
+        let p = program(&format!("def make(x):return [x]\n{rest}"));
+        let a = solve(&p, Integers::Python);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert!(plan.result_buffer(Func::new(1)).is_none(), "{rest}");
+    }
+}

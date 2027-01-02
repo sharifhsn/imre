@@ -7,7 +7,7 @@ mod numeric;
 mod physical;
 mod placement;
 mod protocol;
-pub use placement::Allocation;
+pub use placement::{Allocation, Buffer};
 mod selection;
 mod storage;
 mod verify;

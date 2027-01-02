@@ -349,3 +349,26 @@ as the hidden argument. Otherwise the named environment breaks recursive
 layout dependencies and preserves identity. Both choices use the same
 declaration and slot facts across every specialized body. The verifier
 checks the storage group and proof before emission.
+
+### Lending storage to a fresh result
+
+Lifetime facts distinguish replacing an element from changing length.
+A single, nonrecursive callee returning one fresh allocation in its
+entry may use its direct caller's storage. There must be exactly one
+incoming call with that precise result. No other return, external store,
+identity observation, unknown retention or suspending operation may
+expose the address. Every alias in the caller must be dominated by the
+call, including block parameters. A previous iteration's live reference
+would have to cross a parameter outside the dominance region or survive
+in abstract memory. A parameter is defined at its own block entry.
+Its peers are simultaneous and unavailable before that point.
+
+Layout separately decides whether the element ABI and stack budget
+justify a list buffer. Known fixed literals and fresh concatenation and
+repetition results may use one. A possible resize disqualifies it. A
+borrower receives a typed slot separate from its source-level arguments.
+It returns managed storage when the runtime length exceeds capacity.
+Each buffer charges the owning frame up to 512 payload bytes plus
+header and alignment against the 4 KiB budget. The verifier checks
+both ends of the plan before emission. `plan --dump` shows reasons for
+retention, the owning call and the selected capacity.

@@ -16,6 +16,10 @@ pub struct Exposure {
     pub identity: bool,
     pub unknown: bool,
     pub borrowed: bool,
+    /// Replacing an element does not require moving or resizing storage.
+    pub resized: bool,
+    /// The call whose activation can own this fresh result.
+    pub destination: Option<Site>,
 }
 
 impl Exposure {
@@ -24,7 +28,7 @@ impl Exposure {
     }
 }
 
-pub(super) fn summarize(p: &Program, a: &Analysis) -> BTreeMap<Site, Exposure> {
+pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Exposure>, String> {
     let mut result = BTreeMap::<Site, Exposure>::new();
     let mut opaque = !a.issues.is_empty();
     // The same site set flows through SSA, calls and abstract memory. Any
@@ -72,6 +76,9 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> BTreeMap<Site, Exposure> {
     for f in &a.frames {
         for &effect in &f.effects {
             match effect {
+                Observation::Write(Place::Length(s)) | Observation::Delete(Place::Length(s)) => {
+                    result.entry(s).or_default().resized = true
+                }
                 Observation::Identity(s) => result.entry(s).or_default().identity = true,
                 Observation::Escape(s) => result.entry(s).or_default().stored = true,
                 Observation::DynamicRead(s) | Observation::DynamicWrite(s) => {
@@ -97,5 +104,83 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> BTreeMap<Site, Exposure> {
                 )
             );
     }
-    result
+    if !opaque {
+        destinations(p, a, &mut result)?;
+    }
+    Ok(result)
+}
+
+/// Prove a caller may lend storage to an allocation returned by a helper.
+/// A site ID alone does not distinguish loop iterations. The current call
+/// must dominate *every* reference in the caller, including block arguments.
+/// An alias surviving a back edge would require a parameter outside that
+/// dominance region or an external store. Both invalidate the proof.
+fn destinations(
+    p: &Program,
+    a: &Analysis,
+    exposure: &mut BTreeMap<Site, Exposure>,
+) -> Result<(), String> {
+    let mut incoming = vec![Vec::new(); p.functions.len()];
+    let mut returned = BTreeMap::<Site, Vec<Func>>::new();
+    for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
+        let function = Func::at(i);
+        let Some(roots) = frame.result.sites.as_slice() else {
+            return Ok(());
+        };
+        for &s in roots {
+            returned.entry(s).or_default().push(function);
+        }
+        for (&value, calls) in &frame.calls {
+            for c in calls {
+                incoming[c.callee.index()].push((
+                    Site { function, value },
+                    calls.len() == 1 && matches!(c.target, Kind::Function(_) | Kind::Method(..)),
+                ));
+            }
+        }
+    }
+    let mut graphs = BTreeMap::new();
+    for (&root, x) in exposure.iter_mut() {
+        if !x.returned || x.stored || x.unknown || x.identity {
+            continue;
+        }
+        let producer = root.function;
+        let Some(group) = a.calls.component(producer) else {
+            continue;
+        };
+        if a.calls.order[group.index()].recursive
+            || returned.get(&root).map(Vec::as_slice) != Some(&[producer][..])
+            || a.frame(producer).result.sites.only() != Some(root)
+        {
+            continue;
+        }
+        let [(call, true)] = incoming[producer.index()].as_slice() else {
+            continue;
+        };
+        if a.value(*call).sites.only() != Some(root)
+            || a.value(*call).kind() != a.value(root).kind()
+        {
+            continue;
+        }
+        let code = &p.function(producer).body;
+        if !code.ops(Body::ENTRY).contains(&root.value)
+            || code.edges().any(|e| code.target(e) == Body::ENTRY)
+        {
+            continue;
+        }
+        let owner = &p.function(call.function).body;
+        let frame = a.frame(call.function);
+        let graph = match graphs.entry(call.function) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(imre_ir::verify_body(owner)?),
+        };
+        if owner.values().all(|v| {
+            v == call.value
+                || !frame.fact(v).sites.contains(root)
+                || graph.available_before(call.value, v)
+        }) {
+            x.destination = Some(*call)
+        }
+    }
+    Ok(())
 }

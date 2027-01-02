@@ -141,6 +141,9 @@ impl<'a> Emit<'a> {
     fn signature(&self) -> String {
         let params = self.code().params(Body::ENTRY);
         let mut args = Vec::new();
+        if self.p.result_buffer(self.f).is_some() {
+            args.push(format!("{} result_space", t(self.plan().result)));
+        }
         if let Some(env) = self.p.environment(self.f) {
             args.push(format!("{} env", t(env)));
         }
@@ -160,6 +163,27 @@ impl<'a> Emit<'a> {
         let body = self.code();
         let frame = self.p.analysis.frame(self.f);
         writeln!(out, "\n{} {{", self.signature()).unwrap();
+        for space in self
+            .p
+            .buffers
+            .values()
+            .filter(|b| b.owner.function == self.f)
+        {
+            let v = space.owner.value;
+            let ty = self.plan().ty(v);
+            let Layout::List(item) = self.layout(ty) else {
+                return Err(self.p.program.at(self.f, v, "invalid list buffer owner"));
+            };
+            let id = t(ty);
+            let name = local(v);
+            let n = space.capacity;
+            writeln!(
+                out,
+                " {} buf_{name}[{n}]; struct obj_{id} room_{name}={{0,{n},buf_{name}}};",
+                t(*item)
+            )
+            .unwrap();
+        }
         for b in body.blocks().filter(|&b| frame.live(b)) {
             let params = if b == Body::ENTRY {
                 &[][..]

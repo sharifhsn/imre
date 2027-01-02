@@ -81,6 +81,7 @@ impl Emit<'_> {
         action: &Action,
         args: &[View],
         dst: &View,
+        buffered: bool,
         out: &mut String,
     ) -> ResultC<()> {
         let v = &dst.code;
@@ -115,7 +116,9 @@ impl Emit<'_> {
             List | Set | Dict => {
                 match self.layout(dst.ty) {
                     Layout::List(item) => {
-                        writeln!(out, " {v}=new_{id}({});", args.len()).unwrap();
+                        if !buffered {
+                            writeln!(out, " {v}=new_{id}({});", args.len()).unwrap();
+                        }
                         for (i, x) in args.iter().enumerate() {
                             writeln!(out, " {v}->data[{i}]={};", self.convert(x, *item)?).unwrap();
                         }

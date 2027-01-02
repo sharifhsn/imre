@@ -43,6 +43,7 @@ impl Emit<'_> {
         op: ListOp,
         args: &[View],
         dst: &View,
+        buffered: bool,
         out: &mut String,
     ) -> ResultC<()> {
         let source = &args[op.source()];
@@ -58,6 +59,8 @@ impl Emit<'_> {
         }
         if op.in_place() {
             writeln!(out, " {r}={s}; reserve_{id}({r},total);").unwrap();
+        } else if buffered {
+            writeln!(out, " if(total>{r}->capacity) {r}=new_{id}(total);").unwrap();
         } else {
             writeln!(out, " {r}=new_{id}(total);").unwrap();
         }

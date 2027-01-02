@@ -81,7 +81,16 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         function: f,
                         value: v,
                     };
-                    let allocates = matches!(inst.action, Action::Iterator | Action::New(..))
+                    if (inst.allocation == crate::Allocation::Buffer)
+                        != p.buffers.contains_key(&site)
+                        || p.buffers
+                            .get(&site)
+                            .is_some_and(|buf| p.buffer_candidate(site).map(|v| v.0) != Some(*buf))
+                    {
+                        return Err(err("invalid list buffer proof".into()));
+                    }
+                    let allocates = inst.allocation == crate::Allocation::Buffer
+                        || matches!(inst.action, Action::Iterator | Action::New(..))
                         || matches!(inst.action,Action::Cell if matches!(p.types.get(inst.ty),Layout::Cell(_)))
                         || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target)&&!p.direct_environment(target));
                     if allocates == (inst.allocation == crate::Allocation::None) {

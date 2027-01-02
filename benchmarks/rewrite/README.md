@@ -560,3 +560,21 @@ and two buffers per permutation. The default representation also pays
 wide checks on element loads, arithmetic, indexes and swaps. See
 [reference](baseline-fann/fannkuch/samples.json) and
 [rewrite](sequence-fann/fannkuch/samples.json) sample orders and times.
+
+## Lists returned into caller storage
+
+Repeat `compare.py` with `--base "$SEQUENCE_FANN" --apps "$APPS"
+--case fannkuch --rounds 18`. SEQUENCE_FANN is the complete
+`integer_modes.py` output at `af207e623`. APPS holds the staged
+upstream files used there. CPU 4, input 9, same result 30 throughout.
+
+| Mode | Before ms | After ms | Codon ms | Won vs before | Won vs Codon | Instructions after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](list-destinations/fannkuch/python/summary.json) | 187.88 | 137.61 | 78.76 | 16/18 | 0/18 | 1,375,484,824 |
+| [wrap64](list-destinations/fannkuch/wrap64/summary.json) | 208.01 | 139.81 | 117.15 | 16/18 | 5/18 | 510,723,213 |
+
+In both cases `GC_malloc_kind` calls dropped from 1,451,522 to two.
+The 512-byte destination supplies 32 full Python integers or 64 words
+and the temporary literal occupies a separate local buffer. Every larger
+length still has a managed path. Cross-policy times here have high noise.
+The same Codon program took 49% longer during the second batch.

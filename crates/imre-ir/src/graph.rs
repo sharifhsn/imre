@@ -74,6 +74,9 @@ impl Graph {
                     part: pos.part,
                     order: 0,
                 };
+                // Parameters are defined simultaneously on block entry.
+                // Availability before a parameter excludes all its peers.
+                g.before[v.index()] = g.definition[v.index()];
             }
             for &v in body.ops(b) {
                 g.before[v.index()] = pos;

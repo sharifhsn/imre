@@ -23,6 +23,54 @@ def lines(*rows):
 
 
 SAME = {
+    "return-buffer": """
+        def data(n):
+            return [-3]*n
+        for n in [0,1,31,32,64,65,230,4]:
+            items=data(n)
+            if n:
+                items[n-1]=n
+                print(items[0],items[-1],len(items))
+            else: print(len(items))
+    """,
+    "previous-buffer": """
+        def make(n):
+            return [n]*3
+        old=make(-1)
+        for n in range(7):
+            new=make(n)
+            print(new[0],old[0])
+            old=new
+    """,
+    "single-buffer-carry": """
+        def make(n):
+            return [n]*5
+        old=[-1]
+        for n in range(6):
+            current=make(n)
+            old[0]+=8
+            print(current[0],old[0])
+            old=current
+    """,
+    "resize-buffer": """
+        def make(n):
+            return [n]
+        for i in range(8):
+            a=make(i)
+            for j in range(16):
+                a.append(j)
+            print(a[0],a[-1])
+    """,
+    "buffer-store": """
+        def make(n):
+            return [n]*2
+        saved=[]
+        for i in range(5):
+            values=make(i)
+            saved.append(values)
+            values[1]=9
+        for a in saved:print(a[0],a[1])
+    """,
     "repeat-alias": """
         class Item:
             def __init__(self,x): self.x=x

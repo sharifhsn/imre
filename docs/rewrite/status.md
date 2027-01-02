@@ -588,3 +588,16 @@ still need work. The primitive suite and scoped Rust and Clippy checks
 passed. Native cases matched CPython or the wrap oracle at O0 and O3
 with UBSan. Black analysis still rejects 1,146 sites, 1,103 distinct
 diagnostics, with 333 of 12,215 functions reached.
+
+## Fresh caller-owned list results
+
+After `af207e623`, [two list buffers](../../benchmarks/rewrite/README.md#lists-returned-into-caller-storage)
+eliminated four allocations per Fannkuch permutation. This is a
+representation decision based on the callee's return, aliases across
+loop iterations, resize effects, caller dominance and storage width.
+The block-parameter availability query now uses the actual defining
+block. A previous default pointed every parameter at the entry. Tests
+cover an older live result, resizing and storing aliases, a second
+caller, false capacity metadata and both sides of a runtime spill.
+83 Rust tests, scoped Clippy and 134 native cases passed including
+the package suite, CPython comparisons and UBSan.

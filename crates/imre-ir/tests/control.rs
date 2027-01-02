@@ -42,6 +42,9 @@ fn loop_argument_can_be_attached_after_the_back_edge() {
     let body = b.finish().unwrap();
     let graph = verify_body(&body).unwrap();
     assert_eq!(graph.incoming(head), [go, back]);
+    assert!(graph.available_before(seed, phi));
+    assert!(!graph.available_before(phi, phi));
+    assert!(!graph.available_before(next, phi));
     assert!(graph.available_on(next, back));
     assert!(!graph.available_on(next, no));
     assert!(graph.available_at_end(seed, exit));

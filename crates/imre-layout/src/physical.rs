@@ -159,6 +159,7 @@ pub struct Plan<'a> {
     pub types: Types,
     pub bodies: Vec<Option<BodyPlan>>,
     pub slots: BTreeMap<Place, Ty>,
+    pub buffers: BTreeMap<Site, crate::Buffer>,
 }
 
 /// The hidden environment argument is independent of Python call binding.
@@ -266,7 +267,9 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         }
     }
     let mut bodies = Vec::with_capacity(p.functions.len());
+    let mut budgets = Vec::with_capacity(p.functions.len());
     for (index, frame) in a.frames.iter().enumerate() {
+        budgets.push(crate::placement::Budget::default());
         if !frame.reachable() {
             bodies.push(None);
             continue;
@@ -278,7 +281,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         } else {
             select.choose(&frame.result).map_err(global)?
         };
-        let mut budget = crate::placement::Budget::default();
+        let budget = &mut budgets[index];
         let mut values = vec![None; body.values().len()];
         for b in body.blocks().filter(|&b| frame.live(b)) {
             for &v in body.params(b).iter().chain(body.ops(b)) {
@@ -300,13 +303,15 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         }
         bodies.push(Some(BodyPlan { values, result }));
     }
-    let plan = Plan {
+    let mut plan = Plan {
+        buffers: BTreeMap::new(),
         program: p,
         analysis: a,
         types: select.types,
         bodies,
         slots,
     };
+    plan.place_buffers(&mut budgets);
     verify::check(&plan)?;
     Ok(plan)
 }

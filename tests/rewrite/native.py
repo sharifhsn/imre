@@ -87,6 +87,58 @@ def widened_calls():
 
 
 SAME = {
+    "membership-tuple-prune": """
+        def test(s):
+            if s in ('no','other'):import unsupported
+            if s not in ('no','other'):print('live',s)
+        test('our')
+        test('yes')
+    """,
+    "membership-tuple": """
+        def hit(n):
+            t=('test',n,b'z',None)
+            print(1 in t,False in t,'test' in t,b'w' not in t,None in t)
+            print((n,'a') in ((1,'a'),(2,'b')), n not in ())
+            print(n in (4294967297,42,0.0))
+        for i in range(3):
+            hit(i)
+    """,
+    "membership-tuple-order": """
+        def mark(s):
+            print(s)
+            return s
+        print(mark(1) in (mark(1),mark(2),mark(3)))
+        print(mark(3) not in (mark(1),mark(2),mark(3)))
+    """,
+    "literal-pair-cross-product": """
+        def compare(i,j):
+            a='x' if i else 'π'
+            b='π' if j else 'λ'
+            print(a==b,a!=b,a<=b,a>b,a<'ω',a=='λ',a.startswith('x'))
+            k=b'a' if i else b'z'
+            m=b'g' if j else b'2'
+            print(k==m,k!=m,k<m,k>m,k<=b'z',(k,)<= (m,),k.endswith(b'z'))
+        for x in range(2):
+            for y in range(2):compare(x,y)
+    """,
+    "literal-pair-growing-loop": """
+        def f(n):
+            a='a'
+            for i in range(n):
+                print(a=='x',a<'b')
+                if i%2:a='x'
+                else:a='b'
+        f(5)
+    """,
+    "literal-pair-arguments": """
+        def test(name):
+            if name in ('a','b'):print('hit')
+            if name=='a':print('equal')
+            if name=='b':print('last')
+        test('a')
+        test('b')
+        test('q')
+    """,
     "attr-keys-join": """
         class A:
             x=12

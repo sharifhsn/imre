@@ -6,10 +6,7 @@ impl Solver<'_> {
     fn scalar(&self, value: Constant) -> Fact {
         match value {
             Constant::Integer(i) => Fact::int(Interval::point(i)),
-            Constant::Text(s) => Fact {
-                literal: Some(crate::Literal::Text(s)),
-                ..Fact::of(Kind::Str)
-            },
+            Constant::Text(s) => Fact::string(s),
             Constant::Object(id) => Fact::of(Kind::Namespace(id)),
         }
     }

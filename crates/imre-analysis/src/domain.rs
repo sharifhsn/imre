@@ -301,10 +301,43 @@ impl Kind {
     }
 }
 
+/// One or two distinct interned values, sorted by ID. The pool is
+/// selected by the str/bytes tag in Fact. Mixed pools always lose the
+/// refinement. Store the smaller ID plus one to leave a niche for top
+/// without growing every value in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Literal {
-    Text(Symbol),
-    Binary(imre_ir::Blob),
+pub struct Literal {
+    first: std::num::NonZeroU32,
+    last: u32,
+}
+
+impl Literal {
+    fn one(id: u32) -> Option<Self> {
+        Some(Self {
+            first: std::num::NonZeroU32::new(id.checked_add(1)?)?,
+            last: id,
+        })
+    }
+
+    fn first(self) -> u32 {
+        self.first.get() - 1
+    }
+
+    fn only(self) -> Option<u32> {
+        (self.first() == self.last).then_some(self.last)
+    }
+
+    fn union(self, rhs: Self) -> Option<Self> {
+        let pair = Self {
+            first: self.first.min(rhs.first),
+            last: self.last.max(rhs.last),
+        };
+        // Both middle endpoints must also belong to the result.
+        [self.first().max(rhs.first()), self.last.min(rhs.last)]
+            .iter()
+            .all(|&id| id == pair.first() || id == pair.last)
+            .then_some(pair)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -315,31 +348,72 @@ pub struct Fact {
     pub interval: Interval,
     /// Enclosure of the float alternatives, independent of integer tags.
     pub reals: crate::Real,
-    /// Content shared by all incoming str/bytes alternatives. Read only
-    /// after narrowing to a single kind.
+    /// Bounded set of contents for a single str or bytes pool. Other
+    /// alternatives (e.g. None) need not erase it.
     pub literal: Option<Literal>,
 }
 
 impl Fact {
+    pub fn string(id: Symbol) -> Self {
+        Self {
+            literal: Literal::one(id.raw()),
+            ..Self::of(Kind::Str)
+        }
+    }
+
+    pub fn bytes(id: imre_ir::Blob) -> Self {
+        Self {
+            literal: Literal::one(id.raw()),
+            ..Self::of(Kind::Bytes)
+        }
+    }
+
     pub fn text(&self) -> Option<Symbol> {
-        match (self.kind()?, self.literal?) {
-            (Kind::Str, Literal::Text(s)) => Some(s),
-            _ => None,
-        }
+        (self.kind()? == Kind::Str).then_some(Symbol::new(self.literal?.only()?))
     }
+
     pub fn contents<'p>(&self, p: &'p imre_ir::Program) -> Option<&'p [u8]> {
-        match (self.kind()?, self.literal?) {
-            (Kind::Str, Literal::Text(s)) => Some(p.name(s).as_bytes()),
-            (Kind::Bytes, Literal::Binary(b)) => Some(p.bytes.get(b)),
+        let id = self.literal?.only()?;
+        match self.kind()? {
+            Kind::Str => Some(p.name(Symbol::new(id)).as_bytes()),
+            Kind::Bytes => Some(p.bytes.get(imre_ir::Blob::new(id))),
             _ => None,
         }
     }
-    pub fn literal_cmp(&self, other: &Self, p: &imre_ir::Program) -> Option<std::cmp::Ordering> {
-        if self.kind()? != other.kind()? {
+
+    /// A comparison may be constant even when neither side is unique.
+    /// Only a unanimous answer over the Cartesian product is usable. For
+    /// tuple comparisons the ordering itself must be known before skipping
+    /// an element. For scalar equality the two unequal orders can agree.
+    pub(crate) fn compare_literals<T: Eq>(
+        &self,
+        other: &Self,
+        p: &imre_ir::Program,
+        project: impl Fn(std::cmp::Ordering) -> Option<T>,
+    ) -> Option<T> {
+        let kind = self.kind()?;
+        if kind != other.kind()? || !kind.span() {
             return None;
         }
+        let values = |id| match kind {
+            Kind::Str => p.name(Symbol::new(id)).as_bytes(),
+            Kind::Bytes => p.bytes.get(imre_ir::Blob::new(id)),
+            _ => unreachable!(),
+        };
         // UTF-8 byte order preserves Unicode scalar ordering.
-        Some(self.contents(p)?.cmp(other.contents(p)?))
+        let compare = |i, j| project(values(i).cmp(values(j)));
+        let (a, b) = (self.literal?, other.literal?);
+        let result = compare(a.first(), b.first())?;
+        if a.only().is_none() && compare(a.last, b.first())? != result {
+            return None;
+        }
+        if b.only().is_none()
+            && (compare(a.first(), b.last)? != result
+                || (a.only().is_none() && compare(a.last, b.last)? != result))
+        {
+            return None;
+        }
+        Some(result)
     }
     pub fn octet() -> Self {
         Self::int(Interval::new(0, 255))
@@ -472,8 +546,13 @@ impl Fact {
             self.reals = reals;
         }
         if other.may_span() {
-            let literal = if !self.may_span() || self.literal == other.literal {
+            let literal = if !self.may_span() {
                 other.literal
+            } else if self.has(Kind::Str) == other.has(Kind::Str)
+                && self.has(Kind::Bytes) == other.has(Kind::Bytes)
+                && let (Some(a), Some(b)) = (self.literal, other.literal)
+            {
+                a.union(b)
             } else {
                 None
             };

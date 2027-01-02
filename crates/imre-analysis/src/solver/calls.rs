@@ -289,13 +289,7 @@ impl Solver<'_> {
                     self.init_length(root, Some(Interval::point(call.keywords().len() as i64)));
                     for &(key, v) in call.keywords() {
                         let item = self.operand(v);
-                        self.write(
-                            Place::Key(root),
-                            &Fact {
-                                literal: Some(crate::Literal::Text(key)),
-                                ..Fact::of(Kind::Str)
-                            },
-                        );
+                        self.write(Place::Key(root), &Fact::string(key));
                         self.write(Place::Element(root), &item);
                     }
                     self.effect(Obs::Allocate(root));

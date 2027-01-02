@@ -164,6 +164,28 @@ impl Emit<'_> {
         self.each(l, |x| self.each(r, |y| self.cmp_pair(op, x, y)))
     }
 
+    /// Sequence membership and lexicographic comparison test identity
+    /// before equality. Two scalar floats do not carry the provenance
+    /// needed to distinguish a shared NaN, even inside a variant.
+    pub(super) fn item_equal(&self, l: &View, r: &View) -> ResultC<String> {
+        self.each(l, |x| {
+            self.each(r, |y| {
+                for view in [x, y] {
+                    if let Layout::Record(class) | Layout::Nullable(class) = self.layout(view.ty)
+                        && self.p.analysis.special(self.p.program, *class, "__eq__")
+                            != imre_analysis::Resolution::Absent
+                    {
+                        return Err("tuple comparison requires rich equality dispatch".into());
+                    }
+                }
+                if x.ty == Ty::FLOAT && y.ty == Ty::FLOAT {
+                    return Err("tuple comparison of floats needs NaN identity".into());
+                }
+                self.cmp_pair(Compare::Eq, x, y)
+            })
+        })
+    }
+
     /// All tuple elements have already been evaluated. Compare members
     /// left to right, evaluating an ordering only on the first mismatch.
     fn tuple_compare(
@@ -174,12 +196,9 @@ impl Emit<'_> {
     ) -> ResultC<String> {
         let mut expr = format!("({}{}{})", xs.len(), op_symbol(op)?, ys.len());
         for (i, (&t, &u)) in xs.iter().zip(ys).enumerate().rev() {
-            if t == Ty::FLOAT && u == Ty::FLOAT {
-                return Err("tuple comparison of floats needs NaN identity".into());
-            }
             let l = View::new(t, format!("({}).a{i}", x.code));
             let r = View::new(u, format!("({}).a{i}", y.code));
-            let eq = self.compare(Compare::Eq, &l, &r)?;
+            let eq = self.item_equal(&l, &r)?;
             let different = match op {
                 Compare::Eq => "false".to_owned(),
                 Compare::Ne => "true".to_owned(),

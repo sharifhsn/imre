@@ -8,6 +8,45 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "module-name-fallback-alternatives": {
+        "api.py": """
+            def unused(obj):
+                delattr(obj,"__name__")
+            if __name__=="__main__":
+                import unavailable_script_cli
+            print(__name__)
+        """,
+        "app.py": """
+            import api
+            print(api.__name__)
+        """,
+    },
+    "module-name-after-deletion": {
+        "api.py": """
+            import api
+            print(__name__)
+            delattr(api,'__name__')
+            if __name__ == 'builtins':
+                print(__name__)
+            if __name__ == '__main__':
+                import unreachable
+        """,
+        "app.py": """
+            import api
+        """,
+    },
+    "module-name-explicit-change": {
+        "api.py": """
+            import api
+            def use(other):
+                other.__name__='__main__'
+            use(api)
+            if __name__=='__main__': print('changed')
+        """,
+        "app.py": """
+            import api
+        """,
+    },
     "star-readonly-export-list": {
         "api.py": """
             __all__=['n','m']

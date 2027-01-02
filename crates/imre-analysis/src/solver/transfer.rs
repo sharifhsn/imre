@@ -43,14 +43,8 @@ impl Solver<'_> {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
             }
-            Op::Bytes(id) => Fact {
-                literal: Some(crate::Literal::Binary(id)),
-                ..Fact::of(Kind::Bytes)
-            },
-            Op::Str(s) => Fact {
-                literal: Some(crate::Literal::Text(s)),
-                ..Fact::of(Kind::Str)
-            },
+            Op::Bytes(id) => Fact::bytes(id),
+            Op::Str(s) => Fact::string(s),
             Op::Builtin(b) => Fact::of(Kind::builtin(b)),
             Op::Function(f) => {
                 let def = self.p.function(f);
@@ -246,6 +240,12 @@ impl Solver<'_> {
                     }
                 }
                 if matches!(c, Compare::In | Compare::NotIn) {
+                    if matches!(args[1].kind(), Some(Kind::Tuple(_))) {
+                        return Fact::boolean(
+                            self.tuple_contains(&args[0], &args[1])
+                                .map(|hit| hit == (c == Compare::In)),
+                        );
+                    }
                     self.each(&args[1], Place::Element);
                 }
                 let truth = if let (Some(left), Some(right)) = (args[0].kind(), args[1].kind())
@@ -268,8 +268,10 @@ impl Solver<'_> {
                         None
                     };
                     eq.map(|b| b == (c == Compare::Is))
-                } else if let Some(order) = args[0].literal_cmp(&args[1], self.p) {
-                    super::comparison::relation(order, c)
+                } else if let Some(truth) = args[0]
+                    .compare_literals(&args[1], self.p, |o| super::comparison::relation(o, c))
+                {
+                    Some(truth)
                 } else {
                     self.tuple_compare(c, &args[0], &args[1])
                 };
@@ -613,10 +615,7 @@ impl Solver<'_> {
                     let mut value = self.read(Place::FunctionField(f, name));
                     if label == "__doc__" {
                         let default = match self.p.docstring(f) {
-                            Some(doc) => Fact {
-                                literal: Some(crate::Literal::Text(doc)),
-                                ..Fact::of(Kind::Str)
-                            },
+                            Some(doc) => Fact::string(doc),
                             None => Fact::of(Kind::None),
                         };
                         value.join(&default, false, self.out.policy.wrap());

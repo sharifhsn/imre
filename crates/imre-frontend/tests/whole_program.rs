@@ -2359,3 +2359,30 @@ fn document_references_must_be_valid_source_definitions() {
     p.docstrings.insert(Func::new(u32::MAX), doc);
     assert!(verify(&p).unwrap_err().contains("invalid docstring"));
 }
+
+#[test]
+fn only_unanimous_literal_products_prove_a_comparison() {
+    for (body, expected) in [
+        ("('a' if i else 'z') == 'm'", Some(false)),
+        ("('a' if i else 'z') in ('b', 'm')", Some(false)),
+        ("('a' if i else 'z') not in ('b', 'm')", Some(true)),
+        ("('a' if i else 'z') in ('z', 'm')", None),
+        ("'z' in ('z', 'a' if i else 'b')", Some(true)),
+        ("b'b' in (b'z', b'a' if i else b'b')", None),
+        ("'x' not in ()", Some(true)),
+        ("('a' if i else 'z') < 'm'", None),
+        ("('a' if i else 'z') == 'a'", None),
+        ("('a' if i else 'z') != ('β' if j else 'λ')", Some(true)),
+        ("('a' if i else 'z') != ('β' if j else 'a')", None),
+        ("(b'a' if i else b'z') < (b'1' if j else b'2')", Some(false)),
+        ("(b'a' if i else b'z') <= b'z'", Some(true)),
+        ("('a' if i else ('b' if j else 'c')) == 'd'", None),
+        ("('a' if i else 'z') is ('a' if j else 'z')", None),
+    ] {
+        let p = program(&format!(
+            "def f(i,j): return {body}\nprint(f(1,0),f(0,1))\n"
+        ));
+        let a = solve(&p, Integers::Python);
+        assert_eq!(a.frames[1].result.truth(), expected, "{body}");
+    }
+}

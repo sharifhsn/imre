@@ -1735,3 +1735,48 @@ conservative dependencies. Reachability does not prove that CPython runs
 a particular path. Missing native modules such as `_ast` and `posix` and
 unproven export declarations still block native execution. There is no
 formatting time to report yet.
+
+### Bounded literal choices in module guards
+
+[Same inventory](black-literal-choices.json) on `4f9092211` and the
+compiler adding this report. The `--inventory --values` mode records
+normalized diagnostics and counts of reached SSA values. Definition
+numbers change in this comparison, so compare aggregate counts rather
+than treating the value hashes as stable identities.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions | 681 | 401 |
+| Calls | 3,054 | 2,033 |
+| Reached blocks | 4,867 | 2,628 |
+| Slots | 20,151 | 14,660 |
+| SSA rows in reached blocks | 73,103 | 49,356 |
+| Values at bottom | 3,930 | 2,802 |
+| Unbounded kinds | 5,518 | 3,238 |
+| Issues | 1,673 | 1,016 |
+| Distinct diagnostic lines | 1,532 | 966 |
+
+566 distinct diagnostics disappeared, five changed multiplicity and
+none appeared. The preceding revision conservatively preserved the
+builtin fallback for globals subject to possible reflective deletion.
+For an imported module both its normal name and the fallback
+`builtins` differ from `__main__`. Losing both literals at that join had
+made the CLI of the imported library reachable. Some new paths from
+wildcard import support remain reachable. This reduction in analysis
+scope does not establish Black execution or runtime performance.
+
+An independent reproducer with the full CPython 3.14.5 standard library
+and no site packages reduced reachable functions from 203 to two and
+diagnostics from 562 to six before implementing the native module.
+Save the following as `probe.py` and use `imre analyze probe.py --stdlib
+"$stdlib" --dump` with each revision.
+
+```python
+import ast
+print(ast.AST.__name__)
+print(ast.Assign.__module__)
+print(ast.Module._fields)
+print(ast.AST._attributes)
+print(ast.PyCF_ONLY_AST)
+print(issubclass(ast.Assign,ast.stmt))
+```

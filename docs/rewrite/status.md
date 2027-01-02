@@ -1141,3 +1141,21 @@ two policies were byte-identical to the pre-change builds.
 The [Black inventory](../../benchmarks/rewrite/README.md#wildcard-bindings-on-the-black-import-graph)
 now reaches 681 functions and reports 1,673 issues. The formatter cannot
 yet be built.
+
+## Literal joins and tuple membership
+
+Two distinct interned strings or bytes can now survive a join. Their
+pool follows the kind, with cross-pool joins and a third distinct value
+widening to unknown. Singleton projections still require an exact ID.
+Only a unanimous comparison can prune control flow. This retains the
+88-byte ceiling on a 64-bit fact. Membership in a fixed tuple compares
+each typed component in order and short circuits. Folding stops at an
+unknown comparison. Cases requiring custom rich comparison or provenance
+for two possible NaNs remain unsupported.
+
+The [measured Black graph](../../benchmarks/rewrite/README.md#bounded-literal-choices-in-module-guards)
+shows the effect on imported entry points. The fourteen application
+executables stayed byte-identical. All 229 rewrite Rust tests and strict
+Clippy passed on the rewrite targets. New sanitizer differentials against
+CPython 3.14.5 cover module metadata after deletion and reassignment,
+overlapping and widened choices, tuple evaluation order and membership.

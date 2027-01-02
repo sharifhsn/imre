@@ -254,3 +254,36 @@ fn single_site_and_kind_fit_in_two_words_each() {
     assert!(size_of::<Choices<Kind>>() <= 16);
     assert!(size_of::<Fact>() <= 88);
 }
+
+#[test]
+fn literal_choices_are_idempotent_bounded_and_pool_safe() {
+    let mut p = Program::default();
+    let a = Fact::string(p.names.intern("a"));
+    let b = Fact::string(p.names.intern("b"));
+    let c = Fact::string(p.names.intern("c"));
+    let bytes = Fact::bytes(p.bytes.intern(b"a"));
+    let mut left = a.clone();
+    assert!(left.join(&b, false, false));
+    let mut right = b.clone();
+    assert!(right.join(&a, true, true));
+    assert_eq!(left, right);
+    assert!(!left.join(&a, true, true));
+    assert!(!left.join(&right, false, false));
+    assert!(left.literal.is_some());
+    assert_eq!(left.text(), None);
+    assert_eq!(left.contents(&p), None);
+    assert!(left.join(&c, false, false));
+    assert_eq!(left.literal, None);
+    assert!(!left.join(&a, false, false));
+
+    // Both pools start at ID zero. Even equal contents do not permit
+    // cross-pool projection after a tag test.
+    let mut mixed = a.clone();
+    assert!(mixed.join(&bytes, false, false));
+    assert_eq!(mixed.without(Kind::Str).contents(&p), None);
+    assert_eq!(mixed.without(Kind::Bytes).text(), None);
+    let mut optional = a.clone();
+    assert!(optional.join(&Fact::of(Kind::None), false, false));
+    assert_eq!(optional.without(Kind::None).text(), a.text());
+    assert_eq!(Fact::string(Symbol::new(u32::MAX)).literal, None);
+}

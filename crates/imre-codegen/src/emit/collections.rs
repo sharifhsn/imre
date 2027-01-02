@@ -404,6 +404,21 @@ impl Emit<'_> {
 
     pub(super) fn contains(&self, key: &View, container: &View) -> ResultC<String> {
         match self.layout(container.ty) {
+            Layout::Tuple(parts) => {
+                // Both operands are already evaluated. Preserve left-to-right
+                // short circuiting and use each field's own physical type.
+                let mut tests = Vec::with_capacity(parts.len());
+                for (i, &ty) in parts.iter().enumerate() {
+                    let item = View::new(ty, format!("({}).a{i}", container.code));
+                    let eq = self.item_equal(&item, key)?;
+                    tests.push(format!("({eq})"));
+                }
+                Ok(if tests.is_empty() {
+                    "false".into()
+                } else {
+                    format!("({})", tests.join("||"))
+                })
+            }
             Layout::Text | Layout::Bytes if key.ty == container.ty => {
                 Ok(format!("span_contains({},{})", container.code, key.code))
             }

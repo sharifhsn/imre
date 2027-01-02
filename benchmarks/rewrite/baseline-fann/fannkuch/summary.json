@@ -1,0 +1,240 @@
+{
+  "args": [
+    "9"
+  ],
+  "expected": "Pfannkuchen(9) = 30",
+  "cpython": {
+    "wall_s": 6.2,
+    "user_s": 5.8,
+    "sys_s": 0.05,
+    "peak_kib": 7040
+  },
+  "python_source": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+  "codon_source": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+  "native": {
+    "default": {
+      "bytes": 5240616,
+      "sha256": "5dd97f7c6a79d83015a76a6525657d3cb2bd1638df76e24316a655cdf1c322d6",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 8,
+        "int_mul": 0,
+        "int_sub": 11,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.06,
+        "sys_s": 0.0,
+        "peak_kib": 3180
+      }
+    },
+    "wrap64": {
+      "bytes": 5199240,
+      "sha256": "edcd85ff1a27d65b352def00e216b9c824b7f44ed50968a512f7ba7e019a5552",
+      "ir_calls": {
+        "low_word": 34,
+        "wrap_word": 14,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 1,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.06,
+        "sys_s": 0.0,
+        "peak_kib": 3096
+      }
+    },
+    "codon": {
+      "bytes": 112800,
+      "sha256": "a697347c980d129b3b7a729e50d291a78bc5e8d4971bb1e1e1bd679a40307ce7",
+      "process": {
+        "wall_s": 0.11,
+        "user_s": 0.11,
+        "sys_s": 0.0,
+        "peak_kib": 7100
+      }
+    },
+    "portable": {
+      "bytes": 96376,
+      "sha256": "40133794cd334ff250f50f2405d505d091d6440f6669428d4cf5b9113f1d0a62",
+      "process": {
+        "wall_s": 0.13,
+        "user_s": 0.12,
+        "sys_s": 0.0,
+        "peak_kib": 7116
+      }
+    }
+  },
+  "profiles": {
+    "default": {
+      "instructions": 440075890,
+      "observed_calls": {
+        "_rjem_malloc": 39,
+        "_rjem_realloc": 1,
+        "_rjem_sdallocx": 35
+      },
+      "top_self": [
+        [
+          "int_reduce_0",
+          433018396
+        ],
+        [
+          "0x0000000000163280",
+          6532038
+        ],
+        [
+          "0x000000000000e870",
+          110465
+        ],
+        [
+          "0x000000000000a220",
+          89845
+        ],
+        [
+          "0x000000000000ae90",
+          48435
+        ],
+        [
+          "0x0000000000013780",
+          36146
+        ],
+        [
+          "0x0000000000024740",
+          31275
+        ],
+        [
+          "0x000000000000a0a0",
+          15953
+        ],
+        [
+          "0x0000000000013e00",
+          11436
+        ],
+        [
+          "_rjem_je_sc_data_init",
+          9188
+        ]
+      ]
+    },
+    "wrap64": {
+      "instructions": 440080375,
+      "observed_calls": {
+        "_rjem_malloc": 39,
+        "_rjem_realloc": 2,
+        "_rjem_sdallocx": 35
+      },
+      "top_self": [
+        [
+          "int_reduce_0",
+          433018396
+        ],
+        [
+          "0x0000000000163280",
+          6532049
+        ],
+        [
+          "0x000000000000e870",
+          110179
+        ],
+        [
+          "0x000000000000a220",
+          89845
+        ],
+        [
+          "0x000000000000ae90",
+          48435
+        ],
+        [
+          "0x0000000000013780",
+          36146
+        ],
+        [
+          "0x0000000000024740",
+          31275
+        ],
+        [
+          "0x000000000000a0a0",
+          15953
+        ],
+        [
+          "0x0000000000013e00",
+          11436
+        ],
+        [
+          "_rjem_je_sc_data_init",
+          9188
+        ]
+      ]
+    },
+    "portable": {
+      "instructions": 282636424,
+      "observed_calls": {
+        "GC_malloc": 3,
+        "GC_malloc_atomic": 9,
+        "GC_malloc_kind": 13,
+        "seq_alloc": 3,
+        "seq_alloc_atomic": 9
+      },
+      "top_self": [
+        [
+          "main",
+          262627486
+        ],
+        [
+          "0x0000000000163280",
+          7376558
+        ],
+        [
+          "0x000000000000a220",
+          4122036
+        ],
+        [
+          "0x000000000000ae90",
+          3247894
+        ],
+        [
+          "0x000000000000e870",
+          1909915
+        ],
+        [
+          "0x000000000000a0a0",
+          658139
+        ],
+        [
+          "0x0000000000164e30",
+          571051
+        ],
+        [
+          "GC_mark_from",
+          556329
+        ],
+        [
+          "__kmp_env_initialize(char const*)",
+          217634
+        ],
+        [
+          "0x0000000000024740",
+          171244
+        ]
+      ]
+    }
+  },
+  "wrap_wins": 5,
+  "paired_wall_ratio": 1.0410490538633894
+}

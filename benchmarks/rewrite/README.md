@@ -518,3 +518,23 @@ The Python binary grew from 39,464 bytes. List storage still recorded
 527,000 `GC_realloc` calls per process. The two batches were run under
 different host load. Neither policy demonstrates a clear runtime win
 against Codon.
+
+## Range and comprehension allocation
+
+At `af10c449d` exact range materialization and capped list-builder
+estimates replaced a series of resizes. Repeat the previous comparison,
+with fresh output and the same first-native baseline. CPython, both
+candidates, both baselines and Codon returned 3162.
+
+| Go policy | Imre ms | Codon ms | Process / timed wins | Guest instructions | Bytes | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](range-builder/go/python/summary.json) | 1,089.23 | 1,050.28 | 3/12, 3/12 | 4,692,414,720 | 43,600 | 2,560 |
+| [wrap64](range-builder/go/wrap64/summary.json) | 1,017.83 | 1,051.55 | 10/12, 9/12 | 3,848,377,792 | 30,096 | 2,304 |
+
+Both policies recorded 123,000 calls to `GC_realloc`, down from 527,000.
+Initial reservations leave the direct allocation count unchanged. A single
+small margin in relaxed mode needs confirmation. Default Imre still
+lost the comparison. Other compiler jobs shared the machine during
+measurement. Raw [Python samples](range-builder/go/python/samples.json)
+and [wrap64 samples](range-builder/go/wrap64/samples.json) include all
+orders and the baseline in each trial.

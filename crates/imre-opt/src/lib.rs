@@ -13,6 +13,7 @@ mod expand;
 mod folds;
 mod guards;
 mod inline;
+mod interpolate;
 mod predicates;
 mod protocols;
 mod specialize;
@@ -26,6 +27,7 @@ pub struct Statistics {
     pub expanded_attributes: usize,
     pub integrated_calls: usize,
     pub expanded_adapters: usize,
+    pub expanded_formats: usize,
     pub expanded_folds: usize,
     pub expanded_protocols: usize,
     pub shortened_reductions: usize,

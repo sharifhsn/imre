@@ -177,6 +177,38 @@ pub struct Module {
     pub parent: Option<(File, Symbol)>,
 }
 
+/// Evidence for specializing a format operation. Only a tuple supplies
+/// multiple positional arguments. Recheck the source and shape after the
+/// inserted implicit calls have expanded and effects have stabilized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interpolation {
+    pub literal: Symbol,
+    pub input: FormatInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatInput {
+    Tuple(u32),
+    Single,
+    Dict,
+    Sequence,
+    NonMapping,
+}
+
+/// Parsed fields live in a side table. Keep large widths out of the
+/// instruction stream and user-provided strings out of native printf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderSpec {
+    pub code: char,
+    pub alternate: bool,
+    pub zero: bool,
+    pub left: bool,
+    pub plus: bool,
+    pub blank: bool,
+    pub width: u32,
+    pub precision: Option<u32>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub names: Names,
@@ -199,6 +231,8 @@ pub struct Program {
     pub classes: Vec<ClassDef>,
     /// Keyword names in source order, following all positional arguments.
     pub keywords: Vec<Vec<Symbol>>,
+    pub patterns: Vec<Interpolation>,
+    pub formats: Vec<RenderSpec>,
 }
 
 impl Program {

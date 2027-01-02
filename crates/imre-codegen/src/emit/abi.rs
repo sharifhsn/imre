@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Modules {
     pub(super) handlers: bool,
     capture_stop: bool,
+    render: bool,
     retain_frames: bool,
     caught_literals: bool,
     parse_float: bool,
@@ -96,6 +97,7 @@ impl Modules {
         let mut slices = false;
         let mut strided_text = false;
         let mut list_mutation = false;
+        let mut render = false;
         for f in functions(p) {
             let body = &p.program.function(f).body;
             let plan = p.body(f);
@@ -134,6 +136,10 @@ impl Modules {
                         }
                     }
                     match i.action {
+                        Action::Render(_) => {
+                            render = true;
+                            heap = true;
+                        }
                         Action::Native(Builtin::Int | Builtin::Float) => {
                             let literal = inputs(Ty::TEXT) || inputs(Ty::BYTES);
                             caught_literals |= handlers && literal;
@@ -255,6 +261,7 @@ impl Modules {
         let capture_stop = p.stop_value.is_some();
         Self {
             capture_stop,
+            render,
             retain_frames:p.generators.values().any(|g|g.owned_cursor.is_some()),
             handlers,
             caught_literals,
@@ -352,6 +359,9 @@ impl Modules {
         }
         if self.strings {
             out.push_str(include_str!("../../runtime/text.h"));
+        }
+        if self.render {
+            out.push_str(include_str!("../../runtime/render.h"));
         }
         if self.writer {
             out.push_str(include_str!("../../runtime/text_writer.h"));

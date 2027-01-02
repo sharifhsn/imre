@@ -400,6 +400,33 @@ impl Fact {
         }
     }
 
+    /// The percent formatter treats a tuple as positional arguments.
+    /// Mapping support matters for named fields and *unused* operands,
+    /// including lists and bytes, which have a CPython mapping slot.
+    pub fn format_input(&self, mapping: bool) -> Option<imre_ir::FormatInput> {
+        use imre_ir::FormatInput;
+        let classify = |k| match k {
+            Kind::Tuple(n) => Some(FormatInput::Tuple(n)),
+            _ if !mapping => Some(FormatInput::Single),
+            Kind::Dict => Some(FormatInput::Dict),
+            Kind::Range | Kind::List | Kind::Bytes | Kind::Argv => Some(FormatInput::Sequence),
+            Kind::Str
+            | Kind::None
+            | Kind::Float
+            | Kind::Int
+            | Kind::Bool
+            | Kind::Complex
+            | Kind::Set
+            | Kind::Iterator => Some(FormatInput::NonMapping),
+            _ => None,
+        };
+        let (first, rest) = self.kinds.as_slice()?.split_first()?;
+        let expected = classify(*first)?;
+        rest.iter()
+            .all(|&k| classify(k) == Some(expected))
+            .then_some(expected)
+    }
+
     pub fn text(&self) -> Option<Symbol> {
         (self.kind()? == Kind::Str).then_some(Symbol::new(self.literal?.only()?))
     }

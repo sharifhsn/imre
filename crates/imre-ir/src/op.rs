@@ -14,6 +14,10 @@ pub enum Op {
     Bytes(crate::Blob),
     /// Convert one expression before evaluating the next one.
     Format(Presentation),
+    /// The observed template and positional arity must survive later edits.
+    CheckPattern(crate::PatternId),
+    /// One numeric conversion or a width/precision adjustment of text.
+    Render(crate::RenderId),
     /// Implicit method binding starts at the type and never consults
     /// the instance namespace. The invocation remains an ordinary Call.
     Special(Protocol),
@@ -503,6 +507,7 @@ impl Op {
                 | ActiveError
                 | Traceback
                 | EndHandler
+                | CheckPattern(_)
                 | CheckDispatch(_)
                 | OperandError(_)
                 | Sent
@@ -521,13 +526,15 @@ impl Op {
                 arity == 2 && crate::Operator::from_op(op.operation()).is_some()
             }
             EndHandler | Traceback | IsUnbound | IsFunction(_) | IsRecord(_) | IsBuiltin(_)
-            | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_) | Deleter(_)
-            | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_)
-            | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter
-            | Advance | Ready | Item | Completion | CloseDelegate | Project(_) | ReadCell
-            | DeleteCell => arity == 1,
-            Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
-            | Magnitude(_) | Index | DeleteIndex | StoreCell => arity == 2,
+            | FitsIndex(_) | Format(_) | Render(_) | Special(_) | Getter(_) | Setter(_)
+            | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_)
+            | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth
+            | Unpack(_) | Iter | Advance | Ready | Item | Completion | CloseDelegate
+            | Project(_) | ReadCell | DeleteCell => arity == 1,
+            CheckPattern(_) | Delegate(_) | Handles | Fallback | Set(_) | Binary(_)
+            | Augment(_) | Compare(_) | Magnitude(_) | Index | DeleteIndex | StoreCell => {
+                arity == 2
+            }
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Map(_) => arity >= 3,

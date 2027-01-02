@@ -1683,3 +1683,31 @@ after resolution. 56 Rust checks and 21 O3 ASan/UBSan native cases in
 both policies passed. Chaos reached 21 functions instead of 16. Its
 unbounded values fell from 183 to two. The Black and pytest probes
 had unchanged reach at this checkpoint.
+
+## Reusing the format parser
+
+Ruff's [format parsing](https://github.com/astral-sh/ruff/pull/1803)
+and [tuple ambiguity](https://github.com/astral-sh/ruff/pull/11019)
+separate a parsed conversion from the question of how many values the
+right operand supplies. Use the solver for the latter. Preserve escaping
+for existing users, including [repr](https://github.com/astral-sh/ruff/pull/31603).
+The [fork feature split](https://github.com/sharifhsn/ruff/commit/02f4e34b49f52bd28913040760d2f91897b47044)
+keeps the literal crate's default features and lets the optimizer depend
+only on the parser, bitflags and itertools. The AST bridge opts into escape.
+
+With the same local checkout, edit profile and two build workers, enabling
+the original dependency selected a fresh AST/ICU feature graph. The
+optimizer build took 42.11 s and the subsequent compiler build took
+301.28 s including ty. The restricted feature set took 13.01 s and
+12.88 s respectively, reusing the existing ty artifacts. These are
+observations of dependency invalidation on a warm worktree. They do
+not estimate a clean build speedup. A later change through the IR
+and code generator took 22.02 s. Use `tools/ruff_dev.py` with
+`build --profile edit --timings -p imre-opt` followed by the same command
+with `-p imre-compiler`. Check the compiled crate lists as well as elapsed time.
+
+Eleven native interpolation probes passed at O3 with ASan and UBSan
+under both policies. The extra cases caught nonfinite zero padding
+and a disconnected normal continuation on argument count errors.
+57 focused Rust checks passed. Ruff's literal suite passed 29 tests
+with the defaults and 23 without them.

@@ -63,6 +63,14 @@ impl Versions {
         }
         Ok(())
     }
+    pub(super) fn remap_caller(&mut self, caller: Func, ids: &[Option<Value>]) {
+        if let Some(routes) = self.routes.get_mut(&caller) {
+            *routes = std::mem::take(routes)
+                .into_iter()
+                .filter_map(|((v, f), target)| ids[v.index()].map(|new| ((new, f), target)))
+                .collect();
+        }
+    }
     pub(super) fn check_caller(
         &self,
         p: &Program,

@@ -19,7 +19,7 @@ macro_rules! index {
 }
 
 index!(
-    File, Symbol, Func, Class, BlockId, Value, EdgeId, DataId, Blob
+    File, Symbol, Func, Class, BlockId, Value, EdgeId, DataId, Blob, PatternId, RenderId
 );
 
 /// None is the common positional-only call. Reserve zero in the stored

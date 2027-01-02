@@ -509,3 +509,49 @@ fn integration_excludes_environment_state_and_nonlinear_control_flow() {
         verify(&p).unwrap();
     }
 }
+
+#[test]
+fn failing_conversion_cuts_only_the_continuation_and_preserves_versions() {
+    let mut p = program(
+        "def identity(x):return x\ntry:\n print('%s' % ())\n identity(False)\nexcept TypeError:\n print(identity(7))",
+    );
+    let entry = Program::ENTRY;
+    let definition = Func::new(1);
+    let version = p.fork_function(definition);
+    let body = &p.function(entry).body;
+    let calls: Vec<_> = body
+        .values()
+        .filter(|&v| {
+            body.op(v) == Op::Call
+                && body
+                    .args(v)
+                    .get(1)
+                    .is_some_and(|&x| matches!(body.op(x), Op::Bool(_) | Op::Int(_)))
+        })
+        .collect();
+    assert_eq!(calls.len(), 2);
+    for site in calls {
+        p.redirect(entry, site, version).unwrap();
+    }
+    // Isolate renumbering of an existing route. The normal specializer
+    // can legitimately choose a new version for the integer call.
+    let pinned = Budget {
+        versions_per_source: 2,
+        extra_rows: 0,
+        rounds: 0,
+    };
+    let (a, s) = specialize(&mut p, Policy::default(), Some(pinned)).unwrap();
+    verify(&p).unwrap();
+    assert_eq!(s.expanded_formats, 1);
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert!(a.frame(version).reachable());
+    assert!(!a.frame(definition).reachable());
+    let body = &p.function(entry).body;
+    assert!(!body.values().any(|v| body.op(v) == Op::Bool(false)));
+    let calls: Vec<_> = body
+        .values()
+        .filter(|&v| p.versions.resolve(entry, v, definition) == version)
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(body.op(body.args(calls[0])[1]), Op::Int(_)));
+}

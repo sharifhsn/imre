@@ -1,4 +1,5 @@
 use crate::{BlockId, EdgeId, Op, Span, Value};
+mod compact;
 mod parameters;
 pub use parameters::CopyFlow;
 
@@ -476,6 +477,21 @@ impl Builder {
         self.end(b, Term::Raise { value, handler }, span);
     }
 
+    /// Fail an expanded operation, keeping the enclosing exception edge
+    /// and the current handler context, just like an explicit raise.
+    pub fn raise_message(
+        &mut self,
+        b: BlockId,
+        kind: crate::ErrorClass,
+        message: crate::Symbol,
+        span: Span,
+    ) {
+        let class = self.emit(b, Op::Builtin(crate::Builtin::Error(kind)), &[], span);
+        let message = self.emit(b, Op::Str(message), &[], span);
+        let err = self.emit(b, Op::Call, &[class, message], span);
+        self.propagate(b, err, span);
+    }
+
     fn emit_scoped(
         &mut self,
         b: BlockId,
@@ -716,20 +732,7 @@ impl Body {
             .collect();
         let edge = |e: EdgeId| edges[e.index()];
         for b in self.blocks() {
-            let term = match self.term(b) {
-                Term::Jump(e) => Term::Jump(edge(e)),
-                Term::Branch { condition, yes, no } => Term::Branch {
-                    condition: val(condition),
-                    yes: edge(yes),
-                    no: edge(no),
-                },
-                Term::Return(v) => Term::Return(val(v)),
-                Term::Raise { value, handler } => Term::Raise {
-                    value: val(value),
-                    handler: handler.map(edge),
-                },
-                Term::Yield { .. } => unreachable!(),
-            };
+            let term = self.term(b).remap(val, edge);
             edit.end(blocks[b.index()], term, self.end_span(b));
         }
         let condition = edit.emit(entry, Op::FitsIndex(max), &[input], loc);

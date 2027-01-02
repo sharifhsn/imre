@@ -328,6 +328,22 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
                 return Err("invalid callee".into());
             }
             Op::Function(f) => references |= !program.function(f).captures.is_empty(),
+            Op::CheckPattern(id)
+                if program
+                    .patterns
+                    .get(id.index())
+                    .is_none_or(|spec| !program.names.contains(spec.literal)) =>
+            {
+                return Err("invalid interpolation pattern".into());
+            }
+            Op::Render(id)
+                if program
+                    .formats
+                    .get(id.index())
+                    .is_none_or(|field| !"sdiuoxXceEfFgG".contains(field.code)) =>
+            {
+                return Err("invalid format field".into());
+            }
             Op::IsFunction(f)
                 if program.functions.get(f.index()).is_none()
                     || program.versions.definition(f) != f =>
@@ -429,6 +445,17 @@ impl VerifiedProgram {
         self.0
     }
 
+    pub fn add_pattern(&mut self, source: crate::Interpolation) -> crate::PatternId {
+        let id = crate::PatternId::at(self.0.patterns.len());
+        self.0.patterns.push(source);
+        id
+    }
+    pub fn add_field(&mut self, field: crate::RenderSpec) -> crate::RenderId {
+        let id = crate::RenderId::at(self.0.formats.len());
+        self.0.formats.push(field);
+        id
+    }
+
     /// Append-only interning never invalidates existing rows.
     pub fn intern(&mut self, text: &str) -> crate::Symbol {
         self.0.names.intern(text)
@@ -463,6 +490,28 @@ impl VerifiedProgram {
             target,
         )?;
         self.0.versions.select(caller, site, target);
+        Ok(())
+    }
+    /// An unconditional failure may disconnect entire continuations.
+    /// Remove them before checking dominance. Remap every surviving
+    /// dispatch decision and drop only decisions at removed sites.
+    pub fn replace_cut_body(&mut self, f: crate::Func, body: Body) -> Result<(), String> {
+        let (body, ids) = body.compact()?;
+        let mut fun = self
+            .functions
+            .get(f.index())
+            .ok_or("missing function to compact")?
+            .clone();
+        if fun.body.is_generator() != body.is_generator() {
+            return Err("a body rewrite cannot change its execution kind".into());
+        }
+        fun.body = body.into();
+        verify_function(self, &fun)?;
+        let mut versions = self.versions.clone();
+        versions.remap_caller(f, &ids);
+        versions.check_caller(self, f, &fun.body)?;
+        self.0.functions[f.index()] = fun;
+        self.0.versions = versions;
         Ok(())
     }
     /// A body rewrite may not invalidate an existing dispatch decision.

@@ -26,7 +26,7 @@ impl Solver<'_> {
             Op::Getter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Get),
             Op::Setter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Set),
             Op::Deleter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Delete),
-            Op::CheckDispatch(_) => Fact::of(Kind::None),
+            Op::CheckDispatch(_) | Op::CheckPattern(_) => Fact::of(Kind::None),
             Op::OperandError(_) => Fact::of(Kind::Exception),
             Op::Special(protocol) => self.special_method(site, protocol, &args[0]),
             Op::Require(imre_ir::Contract::Delimiter { .. }) => Fact::of(Kind::Str),
@@ -42,7 +42,7 @@ impl Solver<'_> {
                 self.effect(Obs::External);
                 none()
             }
-            Op::JoinText | Op::Format(_) => {
+            Op::JoinText | Op::Format(_) | Op::Render(_) => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
             }

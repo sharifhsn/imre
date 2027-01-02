@@ -401,8 +401,12 @@ pub fn specialize(
             break;
         }
         stats.specialization_rounds += usize::from(changed);
-        for (f, body) in edits {
-            p.replace_body(f, body)?;
+        for edit in edits {
+            if edit.cut {
+                p.replace_cut_body(edit.function, edit.body)?;
+            } else {
+                p.replace_body(edit.function, edit.body)?;
+            }
         }
         drop(a);
         a = analyze(p, policy)?;

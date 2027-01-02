@@ -87,6 +87,106 @@ def widened_calls():
 
 
 SAME = {
+    "percent_nonfinite": """
+        for x in [float("inf"), -float("inf"), float("nan"), 9.8]:
+            print("%+010g:%010f:% 010E" % (x,x,x))
+            try:
+                print("%u" % x)
+            except (OverflowError, ValueError) as e:
+                print(e)
+    """,
+    "percent_zero": """
+        print("%%" % [])
+        print("%%" % {})
+        print("%%" % b"abcdef")
+        print("" % ())
+    """,
+    "percent_arity": """
+        class Show:
+            def __str__(self):
+                print("convert")
+                return "x"
+        for _ in range(1):
+            try: print("%s %s" % (Show(),))
+            except TypeError as e: print(e)
+            try: print("%s" % (Show(),Show()))
+            except TypeError as e: print(e)
+    """,
+    "percent_handlers": """
+        def generator():
+            try:
+                raise ValueError("outer")
+            except ValueError as previous:
+                yield "before"
+                try:
+                    print("%s" % ())
+                except TypeError as e:
+                    yield str(e)
+                yield str(previous)
+        for item in generator():
+            print(item)
+        try:
+            print("%(key)s" % 1)
+        except TypeError as missing:
+            print(missing)
+    """,
+    "percent_int": """
+        def f(n):
+            print("%#x:%#o:%#X:%04d:%.3u:%i:%+07.3d" % (n,n,n,n,n,n,n))
+        for n in [0,1,-7,31,255,-2147483648,-9223372036854775808]:
+            f(n)
+        print("%d" % True)
+        print("%d %i %u" % (3.8,-4.9,-0.7))
+    """,
+    "percent_char": """
+        print(repr("A%c%c%c%c" % (65,255,9999,0)))
+        print("%%:%4c:%-4c:%c:%c" % ("😀", "é", 0x1f600, 0x10ffff))
+        print("%%" % ())
+    """,
+    "percent_text": """
+        class K:
+            def __str__(self):
+                print("str")
+                return "héllo"
+            def __repr__(self):
+                print("repr")
+                return "ñ"
+            def __rmod__(self,x):
+                print("wrong")
+                return "wrong"
+        x=K()
+        print("%s::%r::%a" % (x,x,x))
+        print("%s" % x)
+        print("%6.3s%-4.2s" % ("😀éçbc", "σφάγμα"))
+    """,
+    "percent_float": """
+        for x in [2.25,-3.141592,1000000.2,1e-8,-0.0,float("inf"),float("nan")]:
+            print("%+#10.1f %.3e %g %#G %F" % (x,x,x,x,x))
+    """,
+    "percent_mapping": """
+        def display(key):
+            return "%s" % key
+        data={"x":7,"y":3}
+        print("%(x)02d%(y)x%(x)i" % data)
+        print(display(("hello",)))
+        pattern="x=%s"
+        print(pattern % "test")
+    """,
+    "percent_errors": """
+        for x in [-1,1114112]:
+            try:
+                print("%c" % x)
+            except OverflowError as exc:
+                print(exc)
+        try:
+            print("%x" % 2.5)
+        except TypeError as exc:
+            print(exc)
+        try:
+            print("%c" % "abc")
+        except TypeError as exc:
+            print(exc)
+    """,
     "operator_vector": """
         class V:
             def __init__(self,n):
@@ -8792,6 +8892,14 @@ def signed_order():
 
 
 CASES = {
+    "percent_wide": (
+        """
+        for n in [2**90, -(2**90)+7]:
+            print("%#034X %#o %d %.2g" % (n,n,n,n))
+        """,
+        (),
+        lines(*[("%#034X %#o %d %.2g" % (n, n, n, n),) for n in (0, 7)]),
+    ),
     "math-wide": (
         """
         import math

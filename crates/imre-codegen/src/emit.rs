@@ -22,6 +22,7 @@ mod order;
 mod properties;
 mod reflection;
 mod regions;
+mod render;
 mod reuse;
 mod schema;
 mod sequence;

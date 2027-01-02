@@ -102,6 +102,21 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     return Err(err("delegation channel mismatch".into()));
                 }
                 match (body.op(v), &root.action) {
+                    (Op::CheckPattern(id), Action::CheckPattern) if root.ty == Ty::NONE => {
+                        let source = p.program.patterns[id.index()];
+                        let right = frame.fact(args[1]);
+                        let mapping = !matches!(source.input, imre_ir::FormatInput::Single);
+                        let shape = right.format_input(mapping) == Some(source.input);
+                        if !shape || frame.fact(args[0]).text() != Some(source.literal) {
+                            return Err(err("format operands changed after specialization".into()));
+                        }
+                    }
+                    (Op::Render(id), Action::Render(field))
+                        if id == *field && root.ty == Ty::TEXT => {}
+                    (Op::CheckPattern(_) | Op::Render(_), _)
+                    | (_, Action::CheckPattern | Action::Render(_)) => {
+                        return Err(err("invalid format operation".into()));
+                    }
                     (Op::CheckDispatch(order), Action::CheckDispatch)
                         if root.ty == Ty::NONE
                             && a.valid_operator_order(

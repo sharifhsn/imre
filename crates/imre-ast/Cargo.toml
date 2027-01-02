@@ -24,7 +24,7 @@ memchr = "=2.8.3"
 num-bigint.workspace = true
 num-traits.workspace = true
 compact_str.workspace = true
-ruff_python_literal.workspace = true
+ruff_python_literal = { workspace = true, features = ["escape"] }
 ryu = "=1.0.23"
 ruff_python_codegen = { workspace = true, optional = true }
 ruff_python_stdlib = { workspace = true, optional = true }

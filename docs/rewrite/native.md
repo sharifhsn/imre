@@ -1186,3 +1186,23 @@ This covers fixed function slots. Dynamic descriptor changes, sequence
 fallback through a custom index or iterator, comparison inside containers
 and native subclasses need additional support. Operand errors carry the
 operator spelling and type names, including sequence-specific messages.
+
+## Percent interpolation
+
+A verified string literal and the operand shape determine the conversions.
+Imre parses the template with Ruff at compile time. A tuple supplies
+positional values. A dictionary supplies named fields in evaluation order.
+Conversion hooks and lookups run on the ordinary exception edges. Layout
+rechecks the literal and the shape after those calls have been analyzed.
+Only the format fields used by a program select the rendering helpers.
+Integer magnitudes use unsigned arithmetic or the full integer layout.
+Widths on strings count Unicode code points. Floating fields use a
+compiler-generated numeric format and Python's separate nonfinite padding
+rules. Widths and precisions supplied by `*`, mixed mapping and positional
+state, runtime templates, and user-defined numeric coercion need more work.
+
+A proven failure cuts the continuation only after preceding conversions.
+A single reachability pass over that body keeps exception and generator
+edges, renumbers surviving calls with their version routes and rechecks
+dominance. Regular rewrites retain stable IDs. A focused test redirects
+two calls before the cut, then verifies that only the handler call survives.

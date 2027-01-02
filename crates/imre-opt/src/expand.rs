@@ -6,10 +6,17 @@ use crate::{Budget, Statistics, adapters, attributes, folds, inline, protocols};
 use imre_analysis::{Analysis, Kind};
 use imre_ir::{Alternative, Body, Builder, Func, Op, VerifiedProgram};
 
+pub(super) struct Edit {
+    pub function: Func,
+    pub body: Body,
+    pub cut: bool,
+}
+
 enum Expansion {
     Attribute(attributes::Attribute),
     Inline(inline::Inline),
     Protocol(protocols::ProtocolUse, protocols::Literals),
+    Format(crate::interpolate::Format),
     Map(adapters::Map),
     Fold(folds::Fold, folds::Literals),
 }
@@ -22,7 +29,7 @@ pub(super) fn prepare(
     a: &Analysis,
     stats: &mut Statistics,
     budget: &mut Budget,
-) -> Result<Vec<(Func, Body)>, String> {
+) -> Result<Vec<Edit>, String> {
     let literals = protocols::Literals::new(p);
     let operations = batch(p, a, stats, budget, literals, None)?;
     if !operations.is_empty() || !a.issues.is_empty() {
@@ -39,7 +46,7 @@ fn batch(
     budget: &mut Budget,
     literals: protocols::Literals,
     fold: Option<folds::Literals>,
-) -> Result<Vec<(Func, Body)>, String> {
+) -> Result<Vec<Edit>, String> {
     let mut edits = vec![];
     // Only replace calls before any version routes have been installed.
     let integrate = budget.rounds != 0 && p.versions.iter().next().is_none();
@@ -49,6 +56,7 @@ fn batch(
         let file = fun.file;
         let body = fun.body.clone();
         let mut edit = None;
+        let mut cut = false;
         let mut copies = None;
         for b in body.blocks().filter(|&b| fr.live(b)) {
             for &v in body.ops(b).iter().rev() {
@@ -73,6 +81,10 @@ fn batch(
                 } else if let Some(op) = adapters::resolve(p, file, fr, &body, v)? {
                     stats.expanded_adapters += 1;
                     Expansion::Map(op)
+                } else if let Some(op) = crate::interpolate::resolve(p, fr, &body, v) {
+                    cut |= op.error.is_some();
+                    stats.expanded_formats += 1;
+                    Expansion::Format(op)
                 } else if let Some(op) = protocols::resolve(p, a, fr, &body, v) {
                     stats.expanded_protocols += 1;
                     Expansion::Protocol(op, literals)
@@ -94,6 +106,7 @@ fn batch(
                         (b, e.open_operation(b, v)?)
                     };
                     match request {
+                        Expansion::Format(op) => op.apply(e, b, exit, loc),
                         Expansion::Attribute(op) => op.apply(e, b, exit, loc),
                         Expansion::Inline(op) => op.apply(e, b, exit, loc),
                         Expansion::Protocol(op, k) => op.apply(e, b, exit, k, loc),
@@ -105,7 +118,11 @@ fn batch(
             }
         }
         if let Some(e) = edit {
-            edits.push((f, e.finish()?));
+            edits.push(Edit {
+                function: f,
+                body: e.finish()?,
+                cut,
+            });
         }
     }
     Ok(edits)

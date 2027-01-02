@@ -41,15 +41,22 @@ static void seed64(word x) {
     uint32_t words[2]={(uint32_t)n,(uint32_t)(n>>32)};
     seed_words(words,words[1] ? 2 : 1);
 }
+// The second run reads words produced by the first run. The final
+// element also reads the newly written mt[0]. Keep both dependencies
+// explicit so the interior of each run uses contiguous array accesses.
+static inline uint32_t twist(uint32_t a,uint32_t b,uint32_t source) {
+    uint32_t y=(a&0x80000000u)|(b&0x7fffffffu);
+    return source^(y>>1)^((0u-(y&1u))&0x9908b0dfu);
+}
+static void refill(void) {
+    if (mt_next>624) seed_entropy();
+    for (unsigned i=0;i<227;i++) mt[i]=twist(mt[i],mt[i+1],mt[i+397]);
+    for (unsigned i=227;i<623;i++) mt[i]=twist(mt[i],mt[i+1],mt[i-227]);
+    mt[623]=twist(mt[623],mt[0],mt[396]);
+    mt_next=0;
+}
 static inline uint32_t draw32(void) {
-    if (mt_next>=624) {
-        if (mt_next>624) seed_entropy();
-        for (unsigned i=0;i<624;i++) {
-            uint32_t combined=(mt[i]&0x80000000u)|(mt[i==623?0:i+1]&0x7fffffffu);
-            mt[i]=mt[i<227?i+397:i-227]^(combined>>1)^((0u-(combined&1u))&0x9908b0dfu);
-        }
-        mt_next=0;
-    }
+    if (mt_next>=624) refill();
     uint32_t x=mt[mt_next++];
     x^=x>>11;
     x^=(x<<7)&0x9d2c5680u;

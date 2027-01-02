@@ -704,8 +704,10 @@ SAME = {
         import random
         for seed in [0, 1, -4, 2**40, 2**63-1, -2**63]:
             random.seed(seed)
-            for i in range(8):
-                print(random.randrange(9223372036854775807), random.random())
+            # Cross several refills, visiting both recurrence boundaries.
+            for i in range(640):
+                print(random.randrange(9223372036854775807), random.random(),
+                      random.randrange(-139, 35, 3))
     """,
     "callbacks": """
         def apply(f, value): return f(value)

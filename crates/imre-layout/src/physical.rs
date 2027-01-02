@@ -143,8 +143,18 @@ pub enum Context {
 
 impl Plan<'_> {
     pub fn environment(&self, f: Func) -> Option<Ty> {
+        let f = self.program.versions.definition(f);
         self.types
-            .lookup(&Layout::Environment(self.program.versions.definition(f)))
+            .direct_env
+            .get(&f)
+            .copied()
+            .or_else(|| self.types.lookup(&Layout::Environment(f)))
+    }
+
+    pub fn direct_environment(&self, f: Func) -> bool {
+        self.types
+            .direct_env
+            .contains_key(&self.program.versions.definition(f))
     }
 
     pub fn context(&self, call: &Call, receiver: Ty) -> Result<Option<Context>, String> {
@@ -247,8 +257,14 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
                 let site = Site { function, value: v };
                 let mut inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
                 inst.allocation = match inst.action {
-                    Action::Function(f) if a.needs_environment(p, f) => crate::Allocation::Managed,
-                    Action::Cell => crate::Allocation::Managed,
+                    Action::Function(f)
+                        if select.types.lookup(&Layout::Environment(f)).is_some() =>
+                    {
+                        crate::Allocation::Managed
+                    }
+                    Action::Cell if matches!(select.types.get(inst.ty), Layout::Cell(_)) => {
+                        crate::Allocation::Managed
+                    }
                     _ => budget.select(&inst.action, site, a, &select.types, &slots),
                 };
                 values[v.index()] = Some(inst);
@@ -291,7 +307,7 @@ impl Selector<'_> {
                 return Err("class member requires descriptor dispatch".into());
             }
             let bound = match (instance, binding.kind()) {
-                (true, Some(Kind::Function(f))) => Some(self.method(f, c)),
+                (true, Some(Kind::Function(f))) => Some(self.method(f, c)?),
                 _ => None,
             };
             if instance

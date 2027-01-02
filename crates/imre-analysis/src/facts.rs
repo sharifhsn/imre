@@ -146,6 +146,8 @@ pub struct Analysis {
     pub unique_functions: BTreeSet<Func>,
     /// A reachable operation may distinguish two evaluations of this definition.
     pub observed_functions: BTreeSet<Func>,
+    /// Each store in this map initializes its lexical binding once per invocation.
+    pub immutable_cells: BTreeMap<Site, Value>,
     pub issues: Vec<Problem>,
     pub stats: Statistics,
 }
@@ -164,6 +166,7 @@ impl Analysis {
             initialized: BTreeSet::new(),
             unique_functions: BTreeSet::new(),
             observed_functions: BTreeSet::new(),
+            immutable_cells: BTreeMap::new(),
             issues: vec![],
             stats: Statistics::default(),
         }

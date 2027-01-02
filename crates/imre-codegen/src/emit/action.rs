@@ -308,7 +308,20 @@ impl Emit<'_> {
             }
             Receiver => self.convert(&args[0], dst)?,
             Cell => return Ok(()),
+            Capture(_) if self.p.direct_environment(self.f) => "env".into(),
             Capture(key) => format!("env->{}", slot(*key)),
+            ReadCell | StoreCell if matches!(self.layout(args[0].ty), Layout::Frozen(_)) => {
+                let Layout::Frozen(value) = self.layout(args[0].ty) else {
+                    unreachable!()
+                };
+                let s = &args[0].code;
+                if matches!(inst.action, StoreCell) {
+                    writeln!(out, " {s}={};", self.convert(&args[1], *value)?).unwrap();
+                    "0".into()
+                } else {
+                    self.convert(&View::new(*value, s), dst)?
+                }
+            }
             ReadCell | DeleteCell | StoreCell => {
                 let cell = &args[0];
                 let s = &cell.code;
@@ -347,6 +360,9 @@ impl Emit<'_> {
                         self.convert(&View::new(*value, format!("{s}->value")), dst)?
                     }
                 }
+            }
+            Function(f) if self.p.direct_environment(*f) => {
+                self.convert(&args[0], self.p.types.payload(dst))?
             }
             Function(f) => {
                 let environment = self.p.environment(*f).is_some();

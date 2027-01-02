@@ -704,3 +704,36 @@ fn eager_scopes_only_require_cells_if_a_callable_crosses_the_boundary() {
         imre_layout::Layout::Environment(_) | imre_layout::Layout::Cell(_)
     )));
 }
+
+#[test]
+fn an_immutable_capture_can_be_the_entire_native_environment() {
+    use imre_layout::{Allocation, Layout, Ty};
+    let p = program("def add(x):return lambda y:x+y\nf=add(2)\ng=add(3)\nprint(f(4),g(7))");
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let f = Func::new(2);
+    assert!(plan.direct_environment(f));
+    assert_eq!(
+        plan.types.get(plan.environment(f).unwrap()),
+        &Layout::Frozen(Ty::WORD)
+    );
+    assert_eq!(a.immutable_cells.len(), 1);
+    for op in plan.body(Func::new(1)).values.iter().flatten() {
+        assert_eq!(op.allocation, Allocation::None);
+    }
+}
+
+#[test]
+fn a_late_store_or_a_deletion_disallows_copying_a_capture() {
+    for body in [
+        " x=5\n f=lambda:x\n x=7\n return f",
+        " f=lambda:x\n x=5\n return f",
+        " x=5\n f=lambda:x\n del x\n return f",
+        " for x in range(5):\n  f=lambda:x\n return f",
+        " x=5\n def inc():\n  nonlocal x\n  x+=1\n  return x\n return inc",
+    ] {
+        let p = program(&format!("def make():\n{body}\nf=make()\nprint(f())"));
+        let a = solve(&p, Integers::Python);
+        assert!(a.immutable_cells.is_empty(), "{body}");
+    }
+}

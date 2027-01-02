@@ -464,3 +464,37 @@ The detailed effect comparison should use `callgrind_annotate --auto=no
 --inclusive=yes --threshold=100` and select the function for the
 condensation graph's `propagate` method. The identically named solver
 function includes nearly the entire solve.
+
+## Closure storage
+
+The [factory probe](kernels/captures.py) compares `ca9a165b8` with the
+single-store and direct-environment changes. Use CPython 3.14.5, Clang
+18.1.8 and Valgrind 3.24.0. Point BEFORE and AFTER at the two Imre builds.
+Set TIMER to GNU time. The driver checks each result against CPython,
+times alternating process pairs and collects a separate Callgrind run.
+
+```sh
+for k in read write
+do
+  taskset -c 4 "$PY314" -B benchmarks/rewrite/paired_native.py \
+    --timer "$TIMER" --before "$BEFORE" --after "$AFTER" \
+    --source benchmarks/rewrite/kernels/captures.py --clang "$CLANG" \
+    --output "$OUT/$k" --rounds 24 -- 600000 "$k"
+done
+```
+
+| Operation and policy | Median process ms | Median timed ms | Whole process guest instructions | Faster pairs by process |
+| --- | ---: | ---: | ---: | ---: |
+| [Read, Python](closure-storage/read/python/summary.json) | 22.48 → 4.02 | 20.01 → 1.84 | 198,548,851 → 26,570,396 | 24/24 |
+| [Read, wrap64](closure-storage/read/wrap64/summary.json) | 19.47 → 2.40 | 17.35 → 0.37 | 169,613,037 → 4,751,756 | 24/24 |
+| [Write, Python](closure-storage/write/python/summary.json) | 30.21 → 13.34 | 28.01 → 11.08 | 278,898,959 → 125,886,804 | 24/24 |
+| [Write, wrap64](closure-storage/write/wrap64/summary.json) | 27.04 → 11.71 | 24.98 → 9.65 | 239,614,925 → 94,902,548 | 23/24 |
+
+Each row uses 600,000 factories. In both policies the read case went
+from 1,199,999 attributed `GC_malloc` calls to zero. The counter pair
+went from 1,799,999 to 599,999, consistent with one shared mutable cell
+per pair. Direct call counts can miss a first call via the dynamic
+resolver. Do not add nested `GC_malloc_kind` calls. The short timings
+are sensitive to process startup, host load and timer resolution. These
+measure a compiler transformation on two focused kernels. Neither is
+part of the Codon results.

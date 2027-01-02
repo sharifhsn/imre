@@ -1,6 +1,7 @@
 //! Whole-program, representation-independent dataflow.
 #![forbid(unsafe_code)]
 
+mod bindings;
 mod calls;
 mod effects;
 pub use effects::{EffectIter, Effects};

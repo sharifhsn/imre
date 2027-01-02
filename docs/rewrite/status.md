@@ -536,3 +536,13 @@ lines. These counts include newly revealed limitations and remain a failure.
 
 77 Rust tests, scoped Clippy, 84 script cases and 20 package cases passed.
 The native checks use UBSan and separate Python and wrapping oracles.
+
+### Lexical storage elimination
+
+The pre-emission verifier now guards single-store capture copying. The
+[factory measurements](../../benchmarks/rewrite/README.md#closure-storage)
+show allocation removal for immutable offsets and one remaining cell for
+two functions sharing a counter. There is no change to either generated
+Go C file. Both still return 3162. Black analysis still reports 1,188
+unresolved sites. 79 Rust tests, scoped Clippy, 84 script cases and 20
+package cases passed, including the native UBSan runs.

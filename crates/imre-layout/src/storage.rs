@@ -41,6 +41,8 @@ pub enum Layout {
     /// tagged union of distinct targets supplies any needed selector.
     Target(Kind, Ty),
     Cell(Ty),
+    /// Stored once before any read or escape. Copy the payload by value.
+    Frozen(Ty),
     /// An opaque pointer breaks cycles between recursive closures and
     /// their own bindings. Fields use the solved per-declaration slots.
     Environment(Func),
@@ -76,6 +78,7 @@ pub enum Layout {
 pub struct Types {
     rows: Vec<Layout>,
     intern: HashMap<Layout, Ty>,
+    pub(crate) direct_env: HashMap<Func, Ty>,
 }
 
 impl Default for Types {
@@ -83,6 +86,7 @@ impl Default for Types {
         let mut types = Self {
             rows: vec![],
             intern: HashMap::new(),
+            direct_env: HashMap::new(),
         };
         for layout in [
             Layout::Erased,

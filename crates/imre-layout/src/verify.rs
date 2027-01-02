@@ -81,10 +81,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         function: f,
                         value: v,
                     };
-                    let allocates = matches!(
-                        inst.action,
-                        Action::Iterator | Action::New(..) | Action::Cell
-                    ) || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target));
+                    let allocates = matches!(inst.action, Action::Iterator | Action::New(..))
+                        || matches!(inst.action,Action::Cell if matches!(p.types.get(inst.ty),Layout::Cell(_)))
+                        || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target)&&!p.direct_environment(target));
                     if allocates == (inst.allocation == crate::Allocation::None) {
                         return Err(err("inconsistent allocation operation".into()));
                     }
@@ -123,7 +122,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                         }
                         Action::Cell => {
-                            if !matches!(p.types.get(inst.ty), Layout::Cell(_))
+                            if matches!(p.types.get(inst.ty), Layout::Frozen(_))
+                                && !a.immutable_cells.contains_key(&site)
+                            {
+                                return Err(err("binding lacks an initialization proof".into()));
+                            }
+                            if !matches!(p.types.get(inst.ty), Layout::Cell(_) | Layout::Frozen(_))
                                 || !matches!(body.op(v), Op::Cell(_))
                             {
                                 return Err(err("expected allocation of a lexical cell".into()));
@@ -133,13 +137,27 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             if !matches!((*slot,body.op(v)),(Place::Capture(d,n),Op::Capture(key)) if d==p.program.versions.definition(f) && n==key)
                                 || p.environment(f).is_none()
                                 || p.slots.get(slot) != Some(&inst.ty)
-                                || !matches!(p.types.get(inst.ty), Layout::Cell(_))
+                                || !matches!(
+                                    p.types.get(inst.ty),
+                                    Layout::Cell(_) | Layout::Frozen(_)
+                                )
                             {
                                 return Err(err("invalid environment field".into()));
                             }
                         }
                         Action::ReadCell | Action::StoreCell | Action::DeleteCell => {
-                            let Layout::Cell(value) = p.types.get(plan.ty(args[0])) else {
+                            let storage = p.types.get(plan.ty(args[0]));
+                            if matches!(storage, Layout::Frozen(_))
+                                && (matches!(inst.action, Action::DeleteCell)
+                                    || matches!(inst.action, Action::StoreCell)
+                                        && a.immutable_cells.get(&imre_analysis::Site {
+                                            function: f,
+                                            value: args[0],
+                                        }) != Some(&v))
+                            {
+                                return Err(err("invalid mutation of a frozen binding".into()));
+                            }
+                            let (Layout::Cell(value) | Layout::Frozen(value)) = storage else {
                                 return Err(err("expected cell handle".into()));
                             };
                             match inst.action {
@@ -160,6 +178,15 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("invalid function environment".into()));
                             }
                             let def = p.program.function(*target);
+                            if p.direct_environment(*target)
+                                && (a.observed_functions.contains(target)
+                                    || !def.defaults.is_empty()
+                                    || def.captures.len() != 1
+                                    || p.slots.get(&Place::Capture(*target, def.captures[0]))
+                                        != Some(&ty))
+                            {
+                                return Err(err("invalid direct environment".into()));
+                            }
                             let fields = def
                                 .defaults
                                 .iter()

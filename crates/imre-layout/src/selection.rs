@@ -112,23 +112,57 @@ impl<'a> Selector<'a> {
         }
     }
 
-    fn environment(&mut self, f: imre_ir::Func) -> Ty {
-        if self.a.needs_environment(self.p, f) {
-            self.types.insert(Layout::Environment(f))
-        } else {
-            Ty::ERASED
+    /// A single capture can be the environment argument itself. Do not
+    /// recurse through arbitrary callable or aggregate layouts. A cycle
+    /// needs a named pointer and must never depend on traversal order.
+    fn single_capture(&self, f: imre_ir::Func) -> Option<Fact> {
+        let def = self.p.function(f);
+        let [name] = def.captures.as_slice() else {
+            return None;
+        };
+        if !def.defaults.is_empty() || self.a.observed_functions.contains(&f) {
+            return None;
         }
+        let capture = self.a.slot(Place::Capture(f, *name));
+        let first = *capture.sites.as_slice()?.first()?;
+        for &site in self.groups.members(self.groups.root(first)) {
+            if !matches!(
+                self.a.slot(Place::Cell(site)).kind(),
+                Some(
+                    Kind::Int | Kind::Float | Kind::Str | Kind::Bool | Kind::None | Kind::Record(_)
+                )
+            ) {
+                return None;
+            }
+        }
+        Some(capture)
     }
-    pub(super) fn method(&mut self, f: imre_ir::Func, c: imre_ir::Class) -> Ty {
+
+    fn environment(&mut self, f: imre_ir::Func) -> Result<Ty, String> {
+        if !self.a.needs_environment(self.p, f) {
+            return Ok(Ty::ERASED);
+        }
+        if let Some(&ty) = self.types.direct_env.get(&f) {
+            return Ok(ty);
+        }
+        if let Some(capture) = self.single_capture(f) {
+            let ty = self.choose(&capture)?;
+            self.types.direct_env.insert(f, ty);
+            return Ok(ty);
+        }
+        Ok(self.types.insert(Layout::Environment(f)))
+    }
+    pub(super) fn method(&mut self, f: imre_ir::Func, c: imre_ir::Class) -> Result<Ty, String> {
         let receiver = self.types.insert(Layout::Record(c));
-        let env = self.environment(f);
+        let env = self.environment(f)?;
         let payload = if env.empty() {
             receiver
         } else {
             self.types.insert(Layout::Bound { receiver, env })
         };
-        self.types
-            .insert(Layout::Target(Kind::Method(f, c), payload))
+        Ok(self
+            .types
+            .insert(Layout::Target(Kind::Method(f, c), payload)))
     }
 
     fn single(&mut self, fact: &Fact, k: Kind) -> Result<Ty, String> {
@@ -147,9 +181,9 @@ impl<'a> Selector<'a> {
             Kind::Str => Ty::TEXT,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
-            Kind::Method(f, c) => self.method(f, c),
+            Kind::Method(f, c) => self.method(f, c)?,
             Kind::Function(f) => {
-                let env = self.environment(f);
+                let env = self.environment(f)?;
                 self.types.insert(Layout::Target(k, env))
             }
             Kind::Module(_) | Kind::ModuleRegistry => Ty::ERASED,
@@ -219,7 +253,19 @@ impl<'a> Selector<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Layout::Tuple(parts)
             }
-            Some(Kind::Cell) => Layout::Cell(self.slot_type(root, Place::Cell)?),
+            Some(Kind::Cell) => {
+                let ty = self.slot_type(root, Place::Cell)?;
+                if self
+                    .groups
+                    .members(root)
+                    .iter()
+                    .all(|s| self.a.immutable_cells.contains_key(s))
+                {
+                    Layout::Frozen(ty)
+                } else {
+                    Layout::Cell(ty)
+                }
+            }
             Some(Kind::List) => Layout::List(self.slot_type(root, Place::Element)?),
             Some(Kind::Set) => Layout::Set(self.slot_type(root, Place::Element)?),
             Some(Kind::Dict) => Layout::Dict(

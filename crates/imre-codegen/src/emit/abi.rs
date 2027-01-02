@@ -24,9 +24,13 @@ impl Modules {
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
                 Tuple(ts) => ts.contains(&Ty::INTEGER),
-                Cell(t) | List(t) | Set(t) | Range(t) | Step(t) | Iterator { item: t, .. } => {
-                    *t == Ty::INTEGER
-                }
+                Frozen(t)
+                | Cell(t)
+                | List(t)
+                | Set(t)
+                | Range(t)
+                | Step(t)
+                | Iterator { item: t, .. } => *t == Ty::INTEGER,
                 Dict(k, v) => *k == Ty::INTEGER || *v == Ty::INTEGER,
                 _ => false,
             };
@@ -77,7 +81,7 @@ impl Modules {
             let id = t(ty);
             let def = match layout {
                 None | Erased | Unbound | Argv => "uint8_t".into(),
-                Target(_, payload) => t(*payload),
+                Frozen(payload) | Target(_, payload) => t(*payload),
                 Word => "word".into(),
                 Integer if !self.wide => continue,
                 Integer => "integer".into(),
@@ -197,7 +201,7 @@ fn pointer_free(types: &Types, ty: Ty) -> bool {
         None | Erased | Bool | Word | Float | Unbound | Argv => true,
         Tuple(ts) => ts.iter().all(|&t| pointer_free(types, t)),
         Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
-        Target(_, t) | Range(t) | Step(t) => pointer_free(types, *t),
+        Frozen(t) | Target(_, t) | Range(t) | Step(t) => pointer_free(types, *t),
         _ => false,
     }
 }

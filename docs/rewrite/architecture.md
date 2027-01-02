@@ -330,3 +330,22 @@ the environment of its verified class slot. A bound method preserves the
 environment it obtained at attribute lookup, even if a later statement
 replaces the method. An attempted read or deletion of an empty cell raises
 `UnboundLocalError` in its owner and `NameError` in the nested scope.
+
+### Passing lexical bindings by value
+
+A shared cell is necessary if separate users may observe different
+bindings. Mutation of the object in a binding is a distinct question.
+For each reachable store the analysis records every possible target.
+A single owner store in an entry with no incoming edge must precede all
+uses of that cell, including capturing its handle. A later store,
+deletion, store from a sibling or unknown store target invalidates
+the proof. The physical plan copies the payload only if the proof holds
+for every member of the storage group. Records keep their identity
+through a copied reference.
+
+When a function carries one simple capture, has no defaults and has no
+observed function identity, that value or cell pointer can itself serve
+as the hidden argument. Otherwise the named environment breaks recursive
+layout dependencies and preserves identity. Both choices use the same
+declaration and slot facts across every specialized body. The verifier
+checks the storage group and proof before emission.

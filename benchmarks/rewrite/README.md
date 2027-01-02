@@ -673,3 +673,24 @@ where ordinary integer operations already use words.
 The default executable fell from 21,928 to 20,904 bytes and no longer
 links GMP. Allocations remained unchanged. Both modes have substantial
 distance left to cover relative to the portable instruction count.
+
+## Signedness and division
+
+Repeat the typed cursor comparison with `--rounds 18`. The physical
+plan can select unsigned floor division for proven nonnegative words
+and omit a float division zero check for a proven nonzero denominator.
+Disassembling the positive integer quotient by two shows a logical
+shift with no signed correction. Each candidate retained the reference
+output. Process medians in milliseconds follow.
+
+| CPU | Policy | Cursor baseline | Current | Codon | Wins vs Codon | Guest instructions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | [Python](division-proof/spectral_norm/python/summary.json) | 1471.19 | 415.31 | 546.67 | 17/18 | 3,609,101,367 |
+| 4 | [wrap64](division-proof/spectral_norm/wrap64/summary.json) | 642.70 | 369.53 | 479.50 | 18/18 | 3,609,097,106 |
+| 3 | [Python](division-crosscpu/spectral_norm/python/summary.json) | 6336.09 | 1308.77 | 1767.50 | 16/18 | — |
+| 3 | [wrap64](division-crosscpu/spectral_norm/wrap64/summary.json) | 2983.18 | 1402.37 | 2099.36 | 17/18 | — |
+
+CPU 3 used `--skip-instructions`. The four candidate executables have
+identical `.text` sections (SHA-256 prefix `73a409f860e98` from
+`objcopy -O binary -j .text`). The differences between policy rows
+illustrate host variation. Compare paired measurements within each row.

@@ -80,13 +80,25 @@ impl Emit<'_> {
             };
             return self.convert(&View::new(Ty::FLOAT, e), dst);
         }
-        if path == P::Float {
+        if path == P::UnsignedDivision {
+            let a = self.as_int(x, Ty::WORD)?;
+            let b = self.as_int(y, Ty::WORD)?;
+            let operator = if op == FloorDiv { "/" } else { "%" };
+            // Keep the explicit zero check even if an invalid physical plan
+            // reaches code generation. Constant denominators fold it away.
+            let expr = format!(
+                "(({b})==0 ? (fail(\"ZeroDivisionError\",\"division by zero\"),INT64_C(0)) : signed_bits((bits)({a}){operator}(bits)({b})))"
+            );
+            return self.convert(&View::new(Ty::WORD, expr), dst);
+        }
+        if matches!(path, P::Float | P::NonzeroFloatDivision) {
             let a = self.as_float(x)?;
             let b = self.as_float(y)?;
             let e = match op {
                 Add => format!("(({a})+({b}))"),
                 Sub => format!("(({a})-({b}))"),
                 Mul => format!("(({a})*({b}))"),
+                TrueDiv if path == P::NonzeroFloatDivision => format!("(({a})/({b}))"),
                 TrueDiv => format!("true_div({a},{b})"),
                 FloorDiv | Rem => format!("float_divmod({a},{b},{})", op == FloorDiv),
                 Pow => format!("power_double({a},{b})"),

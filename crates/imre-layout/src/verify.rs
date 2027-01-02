@@ -425,13 +425,14 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || p.types
                                     .binary_path(*bin, plan.ty(args[0]), plan.ty(args[1]), inst.ty)
                                     .map_err(err)?
+                                    .refined(*bin, frame.fact(args[0]), frame.fact(args[1]))
                                     != *path
                             {
                                 return Err(err(
                                     "arithmetic plan disagrees with its operands".into()
                                 ));
                             }
-                            if *path == NumberPath::Word
+                            if matches!(path, NumberPath::Word | NumberPath::UnsignedDivision)
                                 && !a.policy.wrap()
                                 && !frame.fact(v).interval.word()
                             {

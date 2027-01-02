@@ -23,6 +23,17 @@ def lines(*rows):
 
 
 SAME = {
+    "division-signs": """
+        def parts(i,j):
+            return i//j, i%j, 1.0/j,-0.0/j
+        for i in range(6):
+            for j in range(1,4):
+                a,b,c,d=parts(i,j)
+                print(a,b,c,d)
+        for i in range(-12,4):
+            print(i//3,i%3,-1.0/(i-9))
+        print(8.0/True,7//True)
+    """,
     "extend-alias": """
         a=[1,2,3]
         b=a
@@ -1268,6 +1279,15 @@ CASES = {
     ),
 }
 ERRORS = {
+    "division-sign-change": (
+        """
+        def f(j):
+            return 1.0/j
+        for j in range(3,-1,-1):
+            print(f(j))
+    """,
+        "ZeroDivisionError",
+    ),
     "exhausted-iterator": (
         """
         it=iter([1])

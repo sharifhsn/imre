@@ -276,7 +276,7 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
                 wide += 1;
             }
             match inst.action {
-                Action::Binary(_, NumberPath::Word) => raw += 1,
+                Action::Binary(_, NumberPath::Word | NumberPath::UnsignedDivision) => raw += 1,
                 Action::Binary(_, NumberPath::Checked) => checked += 1,
                 _ => (),
             }

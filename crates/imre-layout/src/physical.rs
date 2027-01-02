@@ -18,6 +18,10 @@ pub enum Evidence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberPath {
     Word,
+    /// Both inputs are words, dividend >= 0 and divisor > 0.
+    UnsignedDivision,
+    /// The right integer operand cannot convert to either signed zero.
+    NonzeroFloatDivision,
     Checked,
     Boolean,
     Float,
@@ -622,7 +626,14 @@ impl Selector<'_> {
                     (Binary::Mul, Ty::TEXT, n) | (Binary::Mul, n, Ty::TEXT) if n.integer() => {
                         Action::RepeatText
                     }
-                    _ => Action::Binary(bin, self.types.binary_path(bin, x, y, ty)?),
+                    _ => Action::Binary(
+                        bin,
+                        self.types.binary_path(bin, x, y, ty)?.refined(
+                            bin,
+                            frame.fact(args[0]),
+                            frame.fact(args[1]),
+                        ),
+                    ),
                 }
             }
             Op::Unary(u) => Action::Unary(u),

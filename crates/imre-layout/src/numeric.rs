@@ -63,3 +63,24 @@ impl Types {
         Ok(path)
     }
 }
+
+/// Representation and semantic facts are orthogonal. A wrapping word
+/// by itself does not license a nonnegative quotient or a nonzero input.
+impl NumberPath {
+    pub fn refined(self, op: Binary, x: &imre_analysis::Fact, y: &imre_analysis::Fact) -> Self {
+        match (self, op) {
+            (Self::Word, Binary::FloorDiv | Binary::Rem)
+                if x.interval.min.is_some_and(|n| n >= 0)
+                    && y.interval.min.is_some_and(|n| n > 0) =>
+            {
+                Self::UnsignedDivision
+            }
+            (Self::Float, Binary::TrueDiv)
+                if y.kind().is_some_and(Kind::integer) && y.interval.excludes(0) =>
+            {
+                Self::NonzeroFloatDivision
+            }
+            _ => self,
+        }
+    }
+}

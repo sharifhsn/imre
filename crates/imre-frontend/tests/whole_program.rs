@@ -873,3 +873,48 @@ fn cursor_products_are_independent_of_the_producing_iterator() {
             .contains("step payload")
     );
 }
+
+#[test]
+fn division_uses_semantic_signs_and_rejects_corrupt_proofs() {
+    use imre_layout::{Action, NumberPath};
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let p = program("def f(x):return (x//3,x%2,1.0/(x+1))\nfor i in range(15):print(f(i)[0])");
+        let a = solve(&p, mode);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let actions: Vec<_> = plan
+            .body(Func::new(1))
+            .values
+            .iter()
+            .flatten()
+            .filter_map(|v| {
+                if let Action::Binary(op, path) = v.action {
+                    Some((op, path))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(actions.contains(&(Binary::FloorDiv, NumberPath::UnsignedDivision)));
+        assert!(actions.contains(&(Binary::Rem, NumberPath::UnsignedDivision)));
+        assert!(actions.contains(&(Binary::TrueDiv, NumberPath::NonzeroFloatDivision)));
+
+        let p = program("def f(x):return x//3\nfor i in range(-3,4):print(f(i))");
+        let a = solve(&p, mode);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let mut saw_signed = false;
+        for inst in plan.bodies[1].as_mut().unwrap().values.iter_mut().flatten() {
+            if let Action::Binary(Binary::FloorDiv, path) = &mut inst.action {
+                assert_eq!(*path, NumberPath::Word);
+                *path = NumberPath::UnsignedDivision;
+                saw_signed = true;
+            }
+        }
+        assert!(saw_signed);
+        assert!(
+            imre_layout::check(&plan)
+                .unwrap_err()
+                .message
+                .contains("arithmetic plan")
+        );
+    }
+}

@@ -5,6 +5,13 @@ use super::{Key, Obs, Solver};
 use crate::{Adapter, Fact, Interval, Kind, Place, Site};
 use imre_ir::{Binary, Func};
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum End {
+    Discard,
+    Raise,
+    Complete(Site),
+}
+
 impl Solver<'_> {
     /// A view keeps its mapping alive and reuses its storage. Subscribe
     /// to the original key and value cells, including future writes.
@@ -117,8 +124,14 @@ impl Solver<'_> {
     pub(super) fn completion(&mut self, step: &Fact) -> Fact {
         if let Some(roots) = step.sites.as_slice() {
             for root in roots {
-                if let Some(&Adapter::Generator(f)) = self.out.adapters.get(root) {
-                    self.watch(Key::Return(f));
+                match self.out.adapters.get(root) {
+                    Some(&Adapter::Generator(f)) => self.watch(Key::Return(f)),
+                    Some(_) => {
+                        let key = Key::Memory(Place::Completed(*root));
+                        self.publish(key, &Fact::of(Kind::None));
+                        self.watch(key);
+                    }
+                    None => (),
                 }
             }
         }
@@ -190,6 +203,36 @@ impl Solver<'_> {
         self.publish(Key::Memory(Place::StopValue), value);
     }
 
+    /// Calls and resumes form one graph. At quiescence discover which
+    /// delegated callbacks can raise StopIteration, including via recursive
+    /// helpers. Publishing a new terminal type wakes its normal consumers.
+    /// No graph is built here for programs without an observed map result.
+    pub(super) fn callback_completions(&mut self) -> bool {
+        let before = self.out.stats.changes;
+        let graph = crate::CallGraph::new(&self.out.frames);
+        let mut raises = Vec::with_capacity(graph.order.len());
+        for group in &graph.order {
+            let can_stop = group.members.iter().any(|f| {
+                let set = &self.local_effects[f.index()];
+                set.contains(&Obs::RaiseStop) || set.contains(&Obs::Opaque)
+            }) || group.callees.iter().any(|g| raises[g.index()]);
+            raises.push(can_stop);
+        }
+        let sites: Vec<_> = self
+            .delegated_maps
+            .iter()
+            .filter_map(|&(f, site)| raises[graph.component(f)?.index()].then_some(site))
+            .collect();
+        if !sites.is_empty() {
+            self.publish(Key::Memory(Place::StopValue), &Fact::of(Kind::None));
+            let payload = self.out.slot(Place::StopValue);
+            for site in sites {
+                self.publish(Key::Memory(Place::Completed(site)), &payload);
+            }
+        }
+        before != self.out.stats.changes
+    }
+
     /// Register actual consumption apart from binding a lazy function.
     /// Source lanes are stored once and can alias other consumers.
     pub(super) fn advance(&mut self, source: &Fact) {
@@ -200,24 +243,59 @@ impl Solver<'_> {
     /// A strict map consumes exhaustion to check lengths. Keep both visits
     /// when the same cursor is reachable by a strict and an ordinary path.
     pub(super) fn advance_observing(&mut self, source: &Fact, expose: bool) {
+        self.walk_cursors(
+            source,
+            |_, _| if expose { End::Raise } else { End::Discard },
+        );
+    }
+
+    pub(super) fn advance_delegate(&mut self, source: &Fact) {
+        self.walk_cursors(source, |solver, root| {
+            if matches!(
+                solver.out.adapters.get(&root),
+                Some(Adapter::Generator(_)) | None
+            ) {
+                // Direct generators use their native resume ABI.
+                return End::Discard;
+            }
+            let key = Place::Completed(root);
+            solver.watch(Key::Memory(key));
+            if solver.out.memory.contains_key(&key) {
+                End::Complete(root)
+            } else {
+                End::Discard
+            }
+        });
+    }
+
+    fn walk_cursors(&mut self, source: &Fact, mut initial: impl FnMut(&mut Self, Site) -> End) {
         let Some(roots) = source.sites.as_slice() else {
             return self.effect(Obs::Opaque);
         };
-        let mut pending: Vec<_> = roots.iter().map(|&s| (s, expose)).collect();
+        let mut pending: Vec<_> = roots.iter().map(|&s| (s, initial(self, s))).collect();
         let mut seen = std::collections::BTreeSet::new();
-        while let Some((root, mut expose)) = pending.pop() {
-            if !seen.insert((root, expose)) {
+        while let Some((root, mut end)) = pending.pop() {
+            if !seen.insert((root, end)) {
                 continue;
             }
             self.effect(Obs::Advance(root));
             let n = match self.out.adapters.get(&root) {
                 Some(&Adapter::Generator(f)) => {
-                    if expose {
-                        self.out.raised_completions.insert(f);
-                        if self.observes_stop() {
-                            self.watch(Key::Return(f));
-                            self.stop_value(&self.out.frame(f).result.clone());
+                    match end {
+                        End::Raise => {
+                            self.out.raised_completions.insert(f);
+                            if self.observes_stop() {
+                                self.watch(Key::Return(f));
+                                self.stop_value(&self.out.frame(f).result.clone());
+                            }
                         }
+                        End::Complete(top) => {
+                            self.watch(Key::Return(f));
+                            let result = self.out.frame(f).result.clone();
+                            self.observe_roots(&result, Obs::Escape);
+                            self.publish(Key::Memory(Place::Completed(top)), &result);
+                        }
+                        End::Discard => (),
                     }
                     self.out.frames[self.current.function.index()]
                         .resumes
@@ -227,11 +305,16 @@ impl Solver<'_> {
                     continue;
                 }
                 Some(&Adapter::Map(f)) => {
-                    if expose {
+                    if let End::Complete(top) = end {
+                        self.delegated_maps.insert((f, top));
+                    }
+                    if end != End::Discard {
                         let body = &self.p.function(root.function).body;
                         let flag = Site::new(root.function, body.args(root.value)[1]);
                         self.watch(Key::Value(flag));
-                        expose = self.out.value(flag).truth() != Some(true);
+                        if self.out.value(flag).truth() == Some(true) {
+                            end = End::Discard;
+                        }
                     }
                     self.apply_map(root, f)
                 }
@@ -243,7 +326,7 @@ impl Solver<'_> {
                 let lane = self.read(Place::Lane(root, i));
                 if lane.has(Kind::Iterator) {
                     if let Some(children) = lane.sites.as_slice() {
-                        pending.extend(children.iter().map(|&s| (s, expose)));
+                        pending.extend(children.iter().map(|&s| (s, end)));
                     } else {
                         self.effect(Obs::Opaque);
                     }

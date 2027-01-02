@@ -146,3 +146,33 @@ fn paths_to_a_shared_cursor_remember_if_exhaustion_is_swallowed() {
         assert!(!a.memory.contains_key(&Place::StopValue), "{expr}");
     }
 }
+
+#[test]
+fn the_callback_and_its_strict_inputs_have_separate_completion_paths() {
+    let (_, a, _) = run(
+        "def child():\n yield 1\n return 'ignored'\ndef stop(x):raise StopIteration(x)\ndef f(x):return stop(x)\ndef drive():\n z=yield from map(f,child(),strict=True)\n print(z)\nlist(drive())",
+    );
+    let completed = a
+        .memory
+        .iter()
+        .find_map(|(slot, fact)| matches!(slot, Place::Completed(_)).then_some(fact))
+        .unwrap();
+    assert!(completed.has(Kind::None) && completed.has(Kind::Int));
+    assert!(!completed.has(Kind::Str));
+    assert!(a.raised_completions.is_empty());
+}
+
+#[test]
+fn a_delegated_expression_does_not_require_an_exception_for_a_normal_return() {
+    for (drive, demand) in [("yield from it", false), ("print((yield from it))", true)] {
+        let (_, a, _) = run(&format!(
+            "def child():\n yield 5\n return 3\ndef f(x):return x\ndef outer():\n it=map(f,child())\n {drive}\nlist(outer())",
+        ));
+        assert!(!a.memory.contains_key(&Place::StopValue));
+        assert_eq!(
+            a.memory.keys().any(|k| matches!(k, Place::Completed(_))),
+            demand
+        );
+        assert!(a.raised_completions.is_empty());
+    }
+}

@@ -229,6 +229,61 @@ pub enum Context {
 }
 
 impl Plan<'_> {
+    /// Typed adapter paths are demanded only for expressions that observe
+    /// a nonempty result. Native generators use the resume ABI if direct,
+    /// and store into the outer consumer's slot if below an adapter.
+    pub fn terminal_paths(&self) -> std::collections::BTreeSet<(Ty, Ty)> {
+        let mut pending = vec![];
+        for &f in self.generators.keys() {
+            let body = &self.program.function(f).body;
+            let plan = self.body(f);
+            for (i, inst) in plan.values.iter().enumerate() {
+                let Some(Inst {
+                    action: Action::Delegate(imre_ir::Resume::Send),
+                    ty,
+                    ..
+                }) = inst
+                else {
+                    continue;
+                };
+                let Layout::Step { completion, .. } = self.types.get(*ty) else {
+                    continue;
+                };
+                if *completion != Ty::NONE {
+                    let source = plan.ty(body.args(Value::at(i))[0]);
+                    if !matches!(
+                        self.types.get(source),
+                        Layout::Iterator {
+                            source: crate::Traversal::Generator(_),
+                            ..
+                        }
+                    ) {
+                        pending.push((source, *completion));
+                    }
+                }
+            }
+        }
+        let mut paths = std::collections::BTreeSet::new();
+        while let Some((ty, dst)) = pending.pop() {
+            let Layout::Iterator { source, .. } = self.types.get(ty) else {
+                continue;
+            };
+            if !matches!(source, crate::Traversal::Sequence(_))
+                && paths.insert((ty, dst))
+                && !matches!(
+                    source,
+                    crate::Traversal::Map {
+                        strict: Some(true),
+                        ..
+                    }
+                )
+            {
+                pending.extend(source.inputs().iter().map(|&part| (part, dst)));
+            }
+        }
+        paths
+    }
+
     pub fn environment(&self, f: Func) -> Option<Ty> {
         let f = self.program.versions.definition(f);
         self.types

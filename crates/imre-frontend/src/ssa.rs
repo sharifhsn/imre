@@ -168,7 +168,7 @@ impl Ssa {
     /// PEP 380. Iterate the original operand once. Each drive either
     /// yields another item, finishes the expression, or raises through
     /// the containing lexical handler. A completion is never an item.
-    pub fn delegate(&mut self, cursor: Value, at: Span) -> Value {
+    pub fn delegate(&mut self, cursor: Value, observed: bool, at: Span) -> Value {
         let send = self.block();
         let suspend = self.block();
         let done = self.block();
@@ -204,7 +204,13 @@ impl Ssa {
             let value = self.emit(Op::Item, &[step], at);
             self.jump(suspend, &[value], at);
             self.enter(exhausted);
-            let value = self.emit(Op::Completion, &[step], at);
+            // A statement consumes the entire iterator, but has no use
+            // for the value supplied by the final StopIteration.
+            let value = if observed {
+                self.emit(Op::Completion, &[step], at)
+            } else {
+                self.emit(Op::None, &[], at)
+            };
             self.jump(done, &[value], at);
         }
         self.enter(done);

@@ -70,6 +70,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
     }
 
     pub(super) fn expr(&mut self, e: Expr<'ast>) -> Value {
+        self.expression(e, true)
+    }
+
+    pub(super) fn expression(&mut self, e: Expr<'ast>, observed: bool) -> Value {
         let at = span(e);
         match e.classify() {
             E::Name(n) => self.load(n.id(), at),
@@ -79,7 +83,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 }
                 let iterable = self.expr(node.value());
                 let cursor = self.ssa.emit(Op::Iter, &[iterable], at);
-                self.ssa.delegate(cursor, at)
+                self.ssa.delegate(cursor, observed, at)
             }
             E::Yield(node) => {
                 if self.scope == ty_python_core::FileScopeId::global() || self.namespace.is_some() {

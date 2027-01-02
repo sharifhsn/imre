@@ -1,4 +1,4 @@
-//! Emit one typed step routine per distinct traversal. Each source is
+//! Emit typed step routines per distinct traversal and demanded result. Each source is
 //! evaluated once. Composite cursors advance their lanes from left to right,
 //! returning on the first exhausted input without restoring earlier ones.
 use super::*;
@@ -129,8 +129,16 @@ impl Emit<'_> {
     }
 
     pub(super) fn cursor_helpers(&self, out: &mut String) -> ResultC<()> {
-        for (ty, layout) in self.p.types.rows() {
-            let Layout::Iterator { source, item, .. } = layout else {
+        // Type IDs are in dependency order. The ordinary helpers come
+        // first, as a strict map always probes with a discarding drive.
+        let plain = self.p.types.rows().map(|(ty, _)| (ty, None));
+        let paths = self
+            .p
+            .terminal_paths()
+            .into_iter()
+            .map(|(ty, dest)| (ty, Some(dest)));
+        for (ty, finish) in plain.chain(paths) {
+            let Layout::Iterator { source, item, .. } = self.layout(ty) else {
                 continue;
             };
             let cursor = t(ty);
@@ -141,14 +149,22 @@ impl Emit<'_> {
             } else {
                 ""
             };
-            let stop = if self.forwards_stop(source) {
-                ", bool propagate"
+            let (name, stop) = if let Some(dest) = finish {
+                (
+                    format!("finish_{cursor}_{}", t(dest)),
+                    format!(", {} *terminal", t(dest)),
+                )
             } else {
-                ""
+                let arg = if self.forwards_stop(source) {
+                    ", bool propagate"
+                } else {
+                    ""
+                };
+                (format!("advance_{cursor}"), arg.to_owned())
             };
             writeln!(
                 out,
-                "static inline {result} advance_{cursor}({cursor} x{formal}{stop}) {{ {result} step={{0}};"
+                "static inline {result} {name}({cursor} x{formal}{stop}) {{ {result} step={{0}};"
             )
             .unwrap();
             let part = |i: usize| -> ResultC<View> {
@@ -164,7 +180,11 @@ impl Emit<'_> {
                     let sent =
                         self.convert(&View::new(Ty::NONE, "0"), self.p.generators[f].sent)?;
                     let done = self.p.generators[f].completion;
-                    if done != Ty::NONE && self.p.analysis.raised_completions.contains(f) {
+                    if let Some(dest) = finish {
+                        let returned = self.convert(&View::new(done, "completed.value"), dest)?;
+                        writeln!(out," struct completed_{cursor} completed={{0}}; step=resume_{cursor}(x,{sent},NULL,false,terminal?&completed:NULL{extra});").unwrap();
+                        writeln!(out," if (!step.ready && terminal && completed.returned) *terminal={returned}; return step; }}").unwrap();
+                    } else if done != Ty::NONE && self.p.analysis.raised_completions.contains(f) {
                         writeln!(out," struct completed_{cursor} completed={{0}}; step=resume_{cursor}(x,{sent},NULL,false,propagate?&completed:NULL{extra}); if (!step.ready && propagate) {{").unwrap();
                         self.raise_completion(
                             &View::new(done, "completed.value"),
@@ -182,10 +202,10 @@ impl Emit<'_> {
                     continue;
                 }
                 Traversal::Sequence(input) => {
-                    self.pull(0, *input, View::new(*item, "step.item"), out)?
+                    self.pull(0, *input, View::new(*item, "step.item"), finish, out)?
                 }
                 Traversal::Enumerate { input, counter } => {
-                    self.pull(0, *input, part(1)?, out)?;
+                    self.pull(0, *input, part(1)?, finish, out)?;
                     let index = part(0)?;
                     let advance = if *counter == Ty::WORD {
                         "add64(x->count,1)"
@@ -194,17 +214,10 @@ impl Emit<'_> {
                     };
                     writeln!(out, " {}=x->count; x->count={advance};", index.code).unwrap();
                 }
-                Traversal::Map {
-                    apply,
-                    callback,
-                    strict,
-                    inputs,
-                } => {
-                    self.map_step(*apply, *callback, *strict, inputs, *item, out)?;
-                }
+                Traversal::Map { .. } => self.map_step(source, *item, finish, out)?,
                 Traversal::Zip(lanes) => {
                     for (i, &input) in lanes.iter().enumerate() {
-                        self.pull(i, input, part(i)?, out)?;
+                        self.pull(i, input, part(i)?, finish, out)?;
                     }
                 }
             }
@@ -220,13 +233,22 @@ impl Emit<'_> {
     /// No generator state or intermediate argument tuple is needed.
     fn map_step(
         &self,
-        apply: Func,
-        callback: Ty,
-        strict: Option<bool>,
-        inputs: &[Ty],
+        source: &Traversal,
         item: Ty,
+        finish: Option<Ty>,
         out: &mut String,
     ) -> ResultC<()> {
+        let Traversal::Map {
+            apply,
+            callback,
+            strict,
+            inputs,
+        } = source
+        else {
+            unreachable!()
+        };
+        let (apply, callback, policy) = (*apply, *callback, *strict);
+        let strict = policy;
         let check_lengths = strict != Some(false) && inputs.len() > 1;
         let strict = match strict {
             Some(false) => "false",
@@ -245,11 +267,16 @@ impl Emit<'_> {
             let Layout::Iterator { item, .. } = self.layout(input) else {
                 return Err("map requires cursor inputs".into());
             };
-            let next = self.advance_observing(
-                input,
-                &format!("x->source{i}"),
-                &format!("propagate && !{strict}"),
-            );
+            let expr = format!("x->source{i}");
+            let next = match (finish, policy) {
+                (Some(_), Some(true)) => self.advance(input, &expr),
+                (Some(dest), _) => {
+                    self.advance_into(input, &expr, dest, &format!("({strict}?NULL:terminal)"))
+                }
+                (None, _) => {
+                    self.advance_observing(input, &expr, &format!("propagate && !{strict}"))
+                }
+            };
             writeln!(
                 out,
                 " {} arg{i}={next}; if (!arg{i}.ready) {{",
@@ -306,18 +333,33 @@ impl Emit<'_> {
         )
         .unwrap();
         if frame.can_raise_stop() {
-            out.push_str(
-                r#" } catch (const im_error& ex) {
- if (propagate || strcmp(ex.name,"StopIteration")) throw;
- return step;
- }
-"#,
-            );
+            out.push_str(" } catch (const im_error& ex) {\n");
+            if let Some(dest) = finish {
+                let ty = self.p.stop_value.ok_or("missing map stop payload")?;
+                let value = self.convert(&View::new(ty, "saved"), dest)?;
+                writeln!(
+                    out,
+                    r#" if (strcmp(ex.name,"StopIteration")) throw;
+ if (terminal) {{ {} saved=im_stop_value(ex); *terminal={value}; }}"#,
+                    t(ty)
+                )
+                .unwrap();
+            } else {
+                out.push_str(" if (propagate || strcmp(ex.name,\"StopIteration\")) throw;\n");
+            }
+            out.push_str(" return step;\n }\n");
         }
         Ok(())
     }
 
-    fn pull(&self, lane: usize, input: Ty, dst: View, out: &mut String) -> ResultC<()> {
+    fn pull(
+        &self,
+        lane: usize,
+        input: Ty,
+        dst: View,
+        finish: Option<Ty>,
+        out: &mut String,
+    ) -> ResultC<()> {
         let s = format!("x->source{lane}");
         let i = format!("x->index{lane}");
         let v = &dst.code;
@@ -385,7 +427,11 @@ impl Emit<'_> {
                 writeln!(
                     out,
                     " {step} nested{lane}={}; if (!nested{lane}.ready) return step; {v}={next};",
-                    self.advance_observing(input, &s, "propagate")
+                    if let Some(dest) = finish {
+                        self.advance_into(input, &s, dest, "terminal")
+                    } else {
+                        self.advance_observing(input, &s, "propagate")
+                    }
                 )
                 .unwrap();
             }

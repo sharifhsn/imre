@@ -1052,3 +1052,16 @@ native cases ran at both levels and both policies with ASan and UBSan.
 The warm compiler rebuild took 13.88 s on two CPUs. The 14 application
 binaries remained byte-identical. See [Black inventory](../../benchmarks/rewrite/README.md#exact-return-values-on-the-black-graph)
 for the 37 eliminated diagnostics and remaining limitations.
+
+### Completion through adapted iterators
+
+Nine of twelve initial CPython comparisons reproduced lost completion
+values at `4a74520f7`. Ordinary exhaustion, a callback raising a stop
+exception, a strict input, and the result of a delegated expression
+now have separate contracts. [Typed adapter paths](native.md#typed-completion-through-adapters)
+also cover mutable return values. All 18 new cases passed, including
+six more for callbacks, repeated use and suspension. The complete
+155-case selection of map, generator, stop and delegation tests passed
+under ASan plus UBSan at O0 and O3 with both integer policies.
+215 Rust tests and strict Clippy passed on the rewrite targets.
+Black diagnostics and all 14 application binaries were unchanged.

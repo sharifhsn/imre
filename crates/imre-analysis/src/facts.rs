@@ -34,6 +34,9 @@ pub enum Place {
     /// Layout of the optional, per-exception StopIteration.value payload.
     /// Created only by a live read. Never a shared runtime value.
     StopValue,
+    /// Demanded terminal channel of a single adapter allocation. Different
+    /// adapters need not agree on a completion type.
+    Completed(Site),
     /// The output stream and the completion value have different types.
     /// All call sites for one native version share its stream contract.
     Yielded(Func),
@@ -348,6 +351,8 @@ impl Analysis {
         for root in roots {
             if let Some(&crate::Adapter::Generator(f)) = self.adapters.get(root) {
                 result.join(&self.frame(f).result, false, self.policy.wrap());
+            } else if let Some(value) = self.memory.get(&Place::Completed(*root)) {
+                result.join(value, false, self.policy.wrap());
             }
         }
         result

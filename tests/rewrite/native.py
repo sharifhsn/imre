@@ -25,6 +25,213 @@ def lines(*rows):
 
 
 SAME = {
+    "delegate-callback-helper": """
+        def bottom(x):
+            if x>=3:raise StopIteration(x*4)
+            return x
+        def proxy(x): return bottom(x)
+        def run():
+            z=yield from zip(map(proxy,[2,3,4]))
+            print(z)
+            yield "over"
+        print(list(run()))
+    """,
+    "delegate-callback-next": """
+        def data():
+            yield 5
+            return 6
+        it=data()
+        def read(x): return next(it)
+        def route():
+            z=yield from map(read, [1,2])
+            print(z)
+        print(list(route()))
+    """,
+    "delegate-callback-retry": """
+        def stop(x):
+            if x==3:raise StopIteration("pause")
+            return x*x
+        def test():
+            it=map(stop,[2,3,4])
+            print((yield from it))
+            print((yield from it))
+        print(list(test()))
+    """,
+    "delegate-adapter-suspension": """
+        def child():
+            yield 5
+            return [7]
+        def parent():
+            a=yield from enumerate(child())
+            yield (5,6)
+            print(a)
+        g=parent()
+        print(next(g),next(g))
+        print(list(g))
+    """,
+    "delegate-consume-only": """
+        class Pair:
+            def __init__(self):
+                self.v=1
+        def g():
+            yield "hello"
+            return Pair()
+        def p():
+            yield from enumerate(g())
+            print("end")
+        print(list(p()))
+    """,
+    "delegate-shared-drivers": """
+        def gen(a):
+            yield 2
+            return a
+        def test():
+            step=enumerate(gen(8))
+            print(next(step))
+            print((yield from step))
+            try: next(step)
+            except StopIteration as e: print(e.value)
+            step=enumerate(gen(9))
+            print(next(step))
+            try: next(step)
+            except StopIteration as e: print(e.value)
+        print(list(test()))
+    """,
+    "delegate-map-stop": """
+        def child():
+            yield 11
+            return (3,4)
+        def test():
+            status=yield from map(lambda x:x+1, child())
+            print("done",status)
+        print(list(test()))
+    """,
+    "delegate-adapter-return": """
+        def child():
+            yield 44
+            return "payload"
+        def parent():
+            saved=yield from zip(["x","y"],enumerate(child()))
+            return saved
+        g=parent()
+        print(next(g))
+        try: next(g)
+        except StopIteration as e: print(e.value)
+    """,
+    "delegate-map-raise": """
+        def f(x):
+            if x==4:raise StopIteration((2,"abc"))
+            return x
+        def run():
+            done=yield from map(f,[3,4,5])
+            print(done)
+            yield 12
+        print(list(run()))
+    """,
+    "delegate-map-strict-raise": """
+        def f(x):
+            if x==4:raise StopIteration("halt")
+            return x
+        def run():
+            done=yield from enumerate(map(f,[3,4,5],strict=True))
+            print(done)
+            yield 12
+        print(list(run()))
+    """,
+    "delegate-map-mixed": """
+        def child():
+            yield 7
+            return 9
+        def run(strict):
+            done=yield from map(lambda x:x, child(), strict=strict)
+            print(done)
+        print(list(run(True)),list(run(False)))
+    """,
+    "delegate-propagate-consumed": """
+        def child():
+            yield 1
+            return 91
+        def parent():
+            it=enumerate(child())
+            status=yield from it
+            print("first",status)
+            status=yield from it
+            print("again",status)
+        print(list(parent()))
+    """,
+    "delegate-heterogeneous": """
+        def child_a():
+            yield 1
+            return [10]
+        def child_b():
+            yield 5
+            return 2
+        def parent():
+            x=yield from enumerate(child_a())
+            if x is not None:
+                x.append(3)
+            print(x)
+            y=yield from enumerate(child_b())
+            if y is not None: print(y+8)
+        print(list(parent()))
+    """,
+    "delegate-nested-aliased": """
+        def child():
+            yield 1
+            yield 2
+            return 55
+        def parent():
+            data=child()
+            status=yield from zip(data,enumerate(data))
+            print(status)
+        print(list(parent()))
+    """,
+    "delegate-strict-none": """
+        def child():
+            yield 1
+            return (11,13,17)
+        def parent():
+            status=yield from map(lambda t:t,child(),strict=True)
+            print(status is None)
+        print(list(parent()))
+    """,
+    "delegate-early-lane": """
+        def child():
+            yield 1
+            return 7
+        def parent():
+            it=child()
+            done=yield from zip([21],it)
+            print(done)
+            try: next(it)
+            except StopIteration as ex: print(ex.value)
+        print(list(parent()))
+    """,
+    "delegate-adapter-errors": """
+        def broken():
+            yield 22
+            raise KeyError(3)
+        def parent():
+            try:
+                z=yield from enumerate(broken())
+                print("normal",z)
+            except KeyError as e:
+                print("caught",e)
+        print(list(parent()))
+    """,
+    "delegate-return-record": """
+        class Pair:
+            def __init__(self,x):
+                self.value=x
+        def inner():
+            yield 7
+            return Pair(3)
+        def outer():
+            got=yield from zip(inner())
+            if got is not None:
+                print(got.value)
+        print(list(outer()))
+    """,
     "stop-constructed": """
         a=StopIteration(7)
         b=StopIteration("xyz")

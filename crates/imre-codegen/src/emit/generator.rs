@@ -80,6 +80,26 @@ impl Emit<'_> {
         }
     }
 
+    /// Adapter delegation preserves a typed value, without raising a
+    /// synthetic exception or changing the ordinary iteration ABI.
+    pub(super) fn advance_into(&self, ty: Ty, expr: &str, dest: Ty, ptr: &str) -> String {
+        if matches!(
+            self.layout(ty),
+            Layout::Iterator {
+                source: Traversal::Sequence(_),
+                ..
+            }
+        ) {
+            return self.advance(ty, expr);
+        }
+        let extra = if self.cursor_context(ty) {
+            ", im_iter_handled"
+        } else {
+            ""
+        };
+        format!("finish_{}_{}({expr}{extra},{ptr})", t(ty), t(dest))
+    }
+
     pub(super) fn resume_signature(&self, g: &GeneratorPlan) -> ResultC<String> {
         let extra = if self.p.analysis.frame(self.f).observes_handler() {
             ", const im_error *handled"
@@ -259,7 +279,28 @@ impl Emit<'_> {
                 })?;
                 writeln!(out, r#" if ({nonempty}) fail("AttributeError",{message});"#).unwrap();
             }
-            writeln!(out, " {label}={};", self.advance(cursor.ty, &cursor.code)).unwrap();
+            let Layout::Step {
+                completion: dest,
+                item,
+            } = *self.layout(dst.ty)
+            else {
+                return Err("invalid adapter step".into());
+            };
+            if dest == Ty::NONE {
+                writeln!(out, " {label}={};", self.advance(cursor.ty, &cursor.code)).unwrap();
+            } else {
+                let no = self.convert(&View::new(Ty::NONE, "0"), dest)?;
+                let call =
+                    self.advance_into(cursor.ty, &cursor.code, dest, &format!("&end_{label}"));
+                writeln!(
+                    out,
+                    " {} end_{label}={no}; {} step_{label}={call};",
+                    t(dest),
+                    t(self.step_ty(item)?)
+                )
+                .unwrap();
+                writeln!(out, " {label}.ready=step_{label}.ready; if ({label}.ready) {label}.item=step_{label}.item; else {label}.done=end_{label};").unwrap();
+            }
             return Ok(());
         }
         let action = match channel {

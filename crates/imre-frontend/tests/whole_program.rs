@@ -2276,3 +2276,35 @@ fn a_live_value_read_tracks_later_producers_and_rejects_a_missing_payload_layout
             .contains("missing StopIteration.value layout")
     );
 }
+
+#[test]
+fn adapter_terminal_layouts_are_per_consumer_and_skip_unused_drives() {
+    let p = program(
+        "def first():\n yield 1\n return 5\ndef second():\n yield 1\n return 'text'\ndef outer():\n x=yield from enumerate(first())\n y=yield from enumerate(second())\n print(x,y)\n yield from zip(first(),second())\nlist(outer())",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(a.raised_completions.is_empty());
+    assert!(!a.memory.contains_key(&Place::StopValue));
+    let facts: Vec<_> = a
+        .memory
+        .iter()
+        .filter_map(|(k, f)| matches!(k, Place::Completed(_)).then_some(f))
+        .collect();
+    assert_eq!(facts.len(), 2);
+    assert!(
+        facts
+            .iter()
+            .all(|f| f.has(Kind::None) && (f.has(Kind::Int) ^ f.has(Kind::Str)))
+    );
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let paths = plan.terminal_paths();
+    assert_eq!(paths.len(), 4);
+    assert_eq!(
+        paths
+            .iter()
+            .map(|&(_, dst)| dst)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        2
+    );
+}

@@ -45,6 +45,7 @@ struct Solver<'a> {
     subscriptions: Dependencies,
     unresolved: std::collections::BTreeMap<Site, Pending>,
     local_effects: Vec<std::collections::BTreeSet<Obs>>,
+    delegated_maps: std::collections::BTreeSet<(Func, Site)>,
 }
 
 pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
@@ -105,6 +106,7 @@ fn propagate(
         subscriptions: Dependencies::new(p.functions.len()),
         unresolved: Default::default(),
         local_effects: vec![Default::default(); p.functions.len()],
+        delegated_maps: Default::default(),
     };
     s.activate(entry);
     let n = p
@@ -123,6 +125,9 @@ fn propagate(
             s.current = next;
             s.out.stats.transfers += 1;
             s.run_block();
+        }
+        if !s.delegated_maps.is_empty() && s.callback_completions() {
+            continue;
         }
         // An import may first be visited before an earlier source module's
         // body is analyzed. Only diagnose an absent alias after propagation

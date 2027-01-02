@@ -425,9 +425,11 @@ impl Solver<'_> {
                 none()
             }
             Op::Advance | Op::Delegate(_) => {
-                self.advance(&args[0]);
                 if op == Op::Delegate(imre_ir::Resume::Send) {
+                    self.advance_delegate(&args[0]);
                     self.forward_send(site, &args[0], &args[1]);
+                } else {
+                    self.advance(&args[0]);
                 }
                 Fact {
                     sites: args[0].sites.clone(),

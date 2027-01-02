@@ -110,7 +110,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(stmt);
         match stmt.classify() {
             S::Expr(expr) => {
-                self.expr(expr.value());
+                self.expression(expr.value(), false);
             }
             S::Pass(_) | S::Global(_) | S::Nonlocal(_) => (),
             S::Delete(d) => {

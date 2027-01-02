@@ -741,10 +741,8 @@ probes later lanes only if the first ended, stopping at the first excess.
 Generator-only methods remain restricted to actual generator frames.
 
 Current limits include open-ended call targets, arbitrary user-defined
-iterator protocols and transport of an arbitrary exception object as the
-result of `yield from` a non-generator cursor. The typed completion path below covers explicit
-exhaustion and exception reads. It does not yet cover mutations of
-the exception's own attributes or `BaseException.args`.
+iterator protocols, mutations of the exception's own attributes and
+`BaseException.args`.
 
 ## Caller-owned record regions
 
@@ -960,3 +958,29 @@ analysis fact. Each exception stores its own value. Repeated exhaustion
 produces None. A different exception raises AttributeError. When no
 such value is read, the exception ABI omits its payload pointer and the
 compiler emits neither capture nor lookup helpers.
+
+### Typed completion through adapters
+
+A `yield from` expression can finish with the first exhausted lane's
+value. The frontend requests the completion projection only for a value
+context. A `yield from` statement still performs all iteration and effects.
+The solver follows one graph of lanes with three possible actions on
+exhaustion. Discard it, raise it to the caller, or complete a particular
+adapter. A visited pair includes both the cursor and that action.
+Strict mapping consumes exhaustion of an input. A callback can still
+raise StopIteration itself.
+
+An observed adapter has a separate terminal slot keyed by allocation
+site. Normal generator returns feed it directly. The call and resume
+graph identifies callbacks which may raise StopIteration at quiescence.
+Publishing a newly possible exception value wakes its consumers again.
+A generator returning a record through zip or enumerate needs no text
+formatter or synthesized exception to reach the delegating frame.
+
+The physical plan enumerates demanded pairs of cursor and destination
+type, checks each conversion, and stops at strict boundaries. One typed
+helper per pair receives a pointer to a local destination initialized to
+None. Exhaustion updates only that destination, while a yielded item
+uses the ordinary step ABI. Already exhausted lanes leave None in place.
+Repeated drives, callback failures and mutable returns use the same
+cursor. The result can cross a suspension like any other live SSA value.

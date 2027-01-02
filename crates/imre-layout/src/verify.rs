@@ -1156,9 +1156,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                         conversion(p, plan.ty(args[1]), g.sent).map_err(err)?;
                                     }
                                     conversion(p, g.completion, *completion).map_err(err)?;
-                                } else if *completion != Ty::NONE {
+                                } else if *completion != Ty::NONE
+                                    && matches!(source, crate::Traversal::Sequence(_))
+                                {
                                     return Err(err(
-                                        "ordinary iterator cannot return a payload".into()
+                                        "sequence iterator cannot return a payload".into()
                                     ));
                                 }
                             } else if *completion != Ty::NONE {
@@ -1185,6 +1187,26 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                 }
             }
         }
+    }
+    for (cursor, dest) in p.terminal_paths() {
+        let invalid = |msg: String| {
+            Problem::new(
+                p.program.function(imre_ir::Program::ENTRY).file,
+                Default::default(),
+                msg,
+            )
+        };
+        let Layout::Iterator { source, .. } = p.types.get(cursor) else {
+            return Err(invalid("non-iterator in completion path".into()));
+        };
+        let source = match source {
+            crate::Traversal::Generator(f) => p.generators[f].completion,
+            crate::Traversal::Map { apply, .. } if a.frame(*apply).can_raise_stop() => p
+                .stop_value
+                .ok_or_else(|| invalid("missing callback stop payload".into()))?,
+            _ => Ty::NONE,
+        };
+        conversion(p, source, dest).map_err(invalid)?;
     }
     if !p.store_choices.is_empty() && p.store_choices != crate::predication::select(p) {
         return Err(Problem::new(

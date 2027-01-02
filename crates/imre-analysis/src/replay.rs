@@ -131,6 +131,7 @@ impl<'a> Replay<'a> {
                                         | Builtin::Id
                                         | Builtin::Next
                                         | Builtin::Repr
+                                        | Builtin::Bytes
                                         | Builtin::Str
                                         | Builtin::Ascii,
                                     ) => false,

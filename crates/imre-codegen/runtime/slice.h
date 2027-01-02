@@ -68,3 +68,16 @@ static inline text text_contiguous(text s, word start, word stop) {
     text result = affix_window(s,start,stop);
     return result.n < 0 ? (text){"",0} : result;
 }
+
+// The same bounds apply, with an O(1) map from elements to bytes.
+static inline text byte_window(text s, word start, word end) {
+    start=relative_bound(start,s.n);
+    end=relative_bound(end,s.n);
+    if (end>s.n) end=s.n;
+    if (start>end) return (text){NULL,-1};
+    return (text){start ? s.p+start : s.p,end-start};
+}
+static inline text bytes_contiguous(text s, word start, word stop) {
+    text r=byte_window(s,start,stop);
+    return r.n<=0 ? (text){"",0} : r;
+}

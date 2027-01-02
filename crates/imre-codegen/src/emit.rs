@@ -6,6 +6,7 @@ use std::fmt::Write;
 mod abi;
 mod action;
 mod catalog;
+mod collect;
 mod collections;
 mod convert;
 mod cursor;
@@ -70,8 +71,11 @@ fn slot(key: Place) -> String {
 /// Octal escapes carry exactly one byte and cannot absorb adjacent digits.
 /// This is also used for diagnostics, which can contain user identifiers.
 fn quoted(text: &str) -> String {
+    quoted_bytes(text.as_bytes())
+}
+fn quoted_bytes(bytes: &[u8]) -> String {
     let mut s = String::from("\"");
-    for b in text.bytes() {
+    for &b in bytes {
         match b {
             b' '..=b'~' if !matches!(b, b'"' | b'\\' | b'?') => s.push(char::from(b)),
             _ => write!(s, "\\{b:03o}").unwrap(),

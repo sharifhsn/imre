@@ -10,6 +10,7 @@ pub enum Op {
     Int(Symbol),
     Float(Symbol),
     Str(Symbol),
+    Bytes(crate::Blob),
     /// Convert one expression before evaluating the next one.
     Format(Presentation),
     /// Implicit method binding starts at the type and never consults
@@ -101,6 +102,7 @@ pub enum Builtin {
     Bool,
     Float,
     Str,
+    Bytes,
     Repr,
     Ascii,
     Abs,
@@ -194,6 +196,7 @@ impl Builtin {
             "bool" => Bool,
             "float" => Float,
             "str" => Str,
+            "bytes" => Bytes,
             "repr" => Repr,
             "ascii" => Ascii,
             "abs" => Abs,
@@ -303,6 +306,7 @@ impl Op {
                 | Int(_)
                 | Float(_)
                 | Str(_)
+                | Bytes(_)
                 | Function(_)
                 | Capture(_)
                 | Cell(_)
@@ -323,9 +327,9 @@ impl Op {
     pub fn accepts(self, arity: usize) -> bool {
         use Op::*;
         match self {
-            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
-            | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception | Unsupported(_)
-            | Cell(_) | Capture(_) => arity == 0,
+            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Bytes(_) | Import(_)
+            | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception
+            | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
             | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
             | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)

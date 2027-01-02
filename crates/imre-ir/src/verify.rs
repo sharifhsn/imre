@@ -215,6 +215,9 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
             return Err(format!("invalid source span or symbol at {v:?}"));
         }
         match op {
+            Op::Bytes(b) if !program.bytes.contains(b) => {
+                return Err("invalid bytes literal".into());
+            }
             Op::Capture(n) => {
                 if !fun.captures.contains(&n)
                     || !captures.insert(n)

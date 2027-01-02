@@ -130,7 +130,13 @@ impl<'a> Selector<'a> {
             if !matches!(
                 self.a.slot(Place::Cell(site)).kind(),
                 Some(
-                    Kind::Int | Kind::Float | Kind::Str | Kind::Bool | Kind::None | Kind::Record(_)
+                    Kind::Int
+                        | Kind::Float
+                        | Kind::Str
+                        | Kind::Bytes
+                        | Kind::Bool
+                        | Kind::None
+                        | Kind::Record(_)
                 )
             ) {
                 return None;
@@ -180,6 +186,7 @@ impl<'a> Selector<'a> {
             }
             Kind::Float => Ty::FLOAT,
             Kind::Str => Ty::TEXT,
+            Kind::Bytes => Ty::BYTES,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
             Kind::Method(f, c) => self.method(f, c)?,
@@ -191,9 +198,9 @@ impl<'a> Selector<'a> {
             Kind::Native(_) | Kind::Namespace(_) | Kind::Class(_) => {
                 self.types.insert(Layout::Target(k, Ty::ERASED))
             }
-            Kind::Member(imre_analysis::Member::Affix(_)) => {
-                self.types.insert(Layout::Target(k, Ty::TEXT))
-            }
+            Kind::Member(imre_analysis::Member::Affix(method)) => self
+                .types
+                .insert(Layout::Target(k, Ty::affix_receiver(method))),
             Kind::Range
             | Kind::Cell
             | Kind::Iterator

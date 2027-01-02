@@ -78,7 +78,7 @@ impl CursorGate {
     /// A range can be longer but its values never repeat.
     pub fn steps(&self, a: &Analysis, f: Func) -> Option<i64> {
         match self.source {
-            Kind::List | Kind::Str | Kind::Argv => Some(i64::MAX),
+            Kind::List | Kind::Str | Kind::Bytes | Kind::Argv => Some(i64::MAX),
             Kind::Tuple(n) => Some(i64::from(n)),
             Kind::Range => {
                 let elements = a.slot(Place::Element(Site::new(f, self.cursor)));

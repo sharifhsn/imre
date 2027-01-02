@@ -180,14 +180,60 @@ static inline double ratio64(word x, word y) {
 }
 
 typedef struct { word low; bool overflow; } decimal;
-static _Noreturn void invalid_int(text s) {
-    fputs("ValueError: invalid literal for int() with base 10: '",stderr);
-    fwrite(s.p,1,(size_t)s.n,stderr);
-    fputs("'\n",stderr);
+static inline word escape_code(char *p, word used, uint32_t v) {
+    p[used++]='\\';
+    p[used++]=v<256 ? 'x' : v<65536 ? 'u' : 'U';
+    int digits=v<256 ? 2 : v<65536 ? 4 : 8;
+    while(digits) p[used++]="0123456789abcdef"[(v>>(4*--digits))&15];
+    return used;
+}
+static inline char quote_mark(text s) {
+    bool single=false, pair=false;
+    for (word i=0; i<s.n; i++) {
+        single|=s.p[i]=='\'';
+        pair|=s.p[i]=='"';
+    }
+    return single && !pair ? '"' : '\'';
+}
+static inline bool escape_short(uint32_t v, char q) {
+    return v==(uint32_t)q || v=='\\' || v=='\t' || v=='\n' || v=='\r';
+}
+static inline char escaped(uint32_t v) {
+    return v=='\t'?'t':v=='\n'?'n':v=='\r'?'r':(char)v;
+}
+static inline word quote_octet(char *p, word n, unsigned char v, char q) {
+    if (escape_short(v,q)) {
+        p[n++]='\\';
+        p[n++]=escaped(v);
+    } else if (v<32 || v>=127) {
+        return escape_code(p,n,v);
+    } else {
+        p[n++]=(char)v;
+    }
+    return n;
+}
+static _Noreturn void invalid_int(text s, bool binary) {
+    fputs("ValueError: invalid literal for int() with base 10: ",stderr);
+    if (binary) {
+        char q=quote_mark(s);
+        fputc('b',stderr);
+        fputc(q,stderr);
+        for (word i=0;i<s.n;i++) {
+            char bytes[4];
+            word n=quote_octet(bytes,0,(unsigned char)s.p[i],q);
+            fwrite(bytes,1,(size_t)n,stderr);
+        }
+        fputc(q,stderr);
+    } else {
+        fputc('\'',stderr);
+        fwrite(s.p,1,(size_t)s.n,stderr);
+        fputc('\'',stderr);
+    }
+    fputc('\n',stderr);
     exit(1);
 }
 static inline bool ascii_space(char c) { return c==' ' || ('\t'<=c && c<='\r'); }
-static inline decimal parse_decimal(text s) {
+static inline decimal parse_decimal(text s, bool binary) {
     word i=0, end=s.n;
     while (i<end && ascii_space(s.p[i])) ++i;
     while (i<end && ascii_space(s.p[end-1])) --end;
@@ -198,13 +244,13 @@ static inline decimal parse_decimal(text s) {
     for (;i<end;++i) {
         char c=s.p[i];
         if (c=='_' && digit) { digit=false; continue; }
-        if (c<'0' || c>'9') invalid_int(s);
+        if (c<'0' || c>'9') invalid_int(s,binary);
         digit=true;
         unsigned d=(unsigned)(c-'0');
         overflow |= n > limit/10 || (n==limit/10 && d > limit%10);
         n=n*10+d;
     }
-    if (!digit) invalid_int(s);
+    if (!digit) invalid_int(s,binary);
     return (decimal){signed_bits(negative ? 0-n : n),overflow};
 }
 
@@ -316,4 +362,28 @@ static inline word factorial64(word n) {
 static inline double checked_angle(double x) {
     if (isinf(x)) fail("ValueError","math domain error");
     return x;
+}
+
+// Length-delimited spans can contain any byte, including 0x00. For
+// UTF-8 text a valid needle can only match at code point boundaries.
+static inline bool span_contains(text s, text part) {
+    if (!part.n) return true;
+    if (part.n>s.n) return false;
+    word last=s.n-part.n;
+    for (word i=0; i<=last;) {
+        const char *p=memchr(s.p+i,(unsigned char)part.p[0],(size_t)(last-i+1));
+        if (!p) return false;
+        if (part.n==1 || !memcmp(p+1,part.p+1,(size_t)part.n-1)) return true;
+        i=(p-s.p)+1;
+    }
+    return false;
+}
+static inline bool contains_byte(text s, word value) {
+    if ((bits)value>255) fail("ValueError","byte must be in range(0, 256)");
+    return s.n && memchr(s.p,(int)value,(size_t)s.n)!=NULL;
+}
+static inline word byte_at(text s, word i) {
+    if (i<0) i+=s.n;
+    if ((bits)i>=(bits)s.n) fail("IndexError","index out of range");
+    return (word)(unsigned char)s.p[i];
 }

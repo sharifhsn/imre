@@ -20,23 +20,29 @@ impl Solver<'_> {
         receiver: &Fact,
         args: &[Fact],
     ) -> Option<bool> {
-        if receiver.kind() != Some(Kind::Str) {
+        use ty_python_algorithms::sequence::{affix_window, bytes_affix_window};
+        let kind = direction.receiver();
+        if receiver.kind() != Some(kind) {
             return None;
         }
         let program = self.p;
-        let window = ty_python_algorithms::sequence::affix_window(
-            program.name(receiver.text?),
-            bound(args.get(1))?,
-            bound(args.get(2))?,
-        );
+        let (start, end) = (bound(args.get(1))?, bound(args.get(2))?);
+        let window = if direction.binary {
+            bytes_affix_window(receiver.contents(program)?, start, end)
+        } else {
+            affix_window(program.name(receiver.text()?), start, end).map(str::as_bytes)
+        };
         let matches = |value: &Fact| {
-            if value.kind() != Some(Kind::Str) {
+            if value.kind() != Some(kind) {
                 return None;
             }
-            let needle = program.name(value.text?);
-            Some(window.is_some_and(|s| match direction {
-                Affix::Prefix => s.starts_with(needle),
-                Affix::Suffix => s.ends_with(needle),
+            let needle = value.contents(program)?;
+            Some(window.is_some_and(|s| {
+                if direction.suffix {
+                    s.ends_with(needle)
+                } else {
+                    s.starts_with(needle)
+                }
             }))
         };
         let needle = &args[0];
@@ -92,7 +98,7 @@ impl Solver<'_> {
             (Some(Kind::List), Op::DeleteIndex) => Section::Delete,
             (Some(Kind::List), Op::Index) => Section::List,
             (Some(Kind::Argv), Op::Index) => Section::Arguments,
-            (Some(Kind::Str), Op::Index) => Section::Text {
+            (Some(Kind::Str | Kind::Bytes), Op::Index) => Section::Span {
                 contiguous: stride == Some(1),
             },
             (Some(Kind::Tuple(n)), Op::Index) => {
@@ -111,11 +117,11 @@ impl Solver<'_> {
         };
         let result = match &plan {
             Section::InvalidStep => Fact::of(Kind::None),
-            Section::Text { contiguous } => {
+            Section::Span { contiguous } => {
                 if !contiguous {
                     self.effect(Obs::Allocate(site));
                 }
-                Fact::of(Kind::Str)
+                Fact::of(src.kind().expect("span kind"))
             }
             Section::Tuple(fields) => {
                 for (i, &index) in fields.iter().enumerate() {

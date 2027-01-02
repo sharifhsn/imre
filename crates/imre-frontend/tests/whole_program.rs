@@ -925,7 +925,7 @@ fn system_objects_use_the_target_and_distinct_versions() {
         "import sys\ndef impl():return sys.implementation.name\ndef lang():return sys.version_info.major\ndef build():return sys.implementation.version[0]\nprint(impl(),lang(),build())",
     );
     let a = solve(&p, Integers::Python);
-    assert_eq!(p.name(a.frames[1].result.text.unwrap()), "imre");
+    assert_eq!(p.name(a.frames[1].result.text().unwrap()), "imre");
     assert_eq!(a.frames[2].result.exact_int(), Some(3));
     assert_eq!(
         a.frames[3].result.exact_int(),
@@ -979,11 +979,11 @@ fn slice_bounds_follow_aliases_and_invalidate_unit_stride() {
     let a = solve(&p, Integers::Python);
     assert_eq!(a.sections.len(), 1);
     let (&site, section) = a.sections.iter().next().unwrap();
-    assert_eq!(section, &Section::Text { contiguous: false });
+    assert_eq!(section, &Section::Span { contiguous: false });
     let mut plan = imre_layout::lower(&p, &a).unwrap();
     let body = plan.bodies[site.function.index()].as_mut().unwrap();
     body.values[site.value.index()].as_mut().unwrap().action =
-        imre_layout::Action::Section(Box::new(Section::Text { contiguous: true }));
+        imre_layout::Action::Section(Box::new(Section::Span { contiguous: true }));
     assert!(imre_layout::check(&plan).is_err());
 }
 
@@ -1045,5 +1045,57 @@ fn ungrounded_reads_name_the_missing_binding() {
             .contains("global `missing_dependency` in compute")),
         "{:?}",
         a.issues
+    );
+}
+
+#[test]
+fn binary_literals_follow_bound_methods_and_reject_invalid_pool_ids() {
+    let p = program(
+        r"
+def get():return b'\x00' b'\xff\xc3\xa9'
+def ends(x):return x.endswith
+if not ends(get())(b'\xc3',1,-1):unreachable_name()
+if get().startswith(b'',5):unreachable_name()
+if get()[0]>255:unreachable_name()
+if b'\xaa'==b'\xbb':unreachable_name()
+print(get(),len(get()))
+",
+    );
+    let a = solve(&p, Integers::Python);
+    let literal = &a.frames[1].result;
+    assert_eq!(literal.kind(), Some(Kind::Bytes));
+    assert_eq!(literal.text(), None);
+    assert_eq!(literal.contents(&p), Some(&[0, 255, 195, 169][..]));
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let inst = plan.bodies[1]
+        .as_mut()
+        .unwrap()
+        .values
+        .iter_mut()
+        .flatten()
+        .find(|v| matches!(v.action, imre_layout::Action::Bytes(_)))
+        .unwrap();
+    assert_eq!(inst.ty, imre_layout::Ty::BYTES);
+    inst.action = imre_layout::Action::Bytes(Blob::new(u32::MAX));
+    assert!(imre_layout::check(&plan).is_err());
+}
+
+#[test]
+fn exact_contents_require_an_exact_kind() {
+    let p = program(
+        r"
+def test(x):
+    if x=='same':return 0
+    return b'different'
+print(test('same'),test(1))
+",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(a.frames[1].result.has(Kind::Int));
+    assert!(a.frames[1].result.has(Kind::Bytes));
+    assert!(a.frames[1].result.contents(&p).is_none());
+    assert_eq!(
+        a.frames[1].result.without(Kind::Int).contents(&p),
+        Some(&b"different"[..])
     );
 }

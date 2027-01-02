@@ -132,18 +132,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         {
                             if !matches!(body.op(v), Op::Get(_))
                                 || args.len() != 1
-                                || input_type() != Ty::TEXT
-                                || p.types.payload(inst.ty) != Ty::TEXT
+                                || !matches!(p.types.get(inst.ty), Layout::Target(Kind::Member(imre_analysis::Member::Affix(method)),payload) if *payload == Ty::affix_receiver(*method) && *payload == input_type())
                             {
-                                return Err(err("bad bound text receiver".into()));
+                                return Err(err("bad bound sequence receiver".into()));
                             }
                         }
-                        Action::Member(method @ imre_analysis::Member::Affix(_)) => {
+                        Action::Member(method @ imre_analysis::Member::Affix(direction)) => {
                             if !(2..=4).contains(&args.len())
                                 || !matches!(body.op(v), Op::Call | Op::CallNamed(_))
                                 || inst.ty != Ty::BOOL
                                 || p.types.get(input_type())
-                                    != &Layout::Target(Kind::Member(*method), Ty::TEXT)
+                                    != &Layout::Target(
+                                        Kind::Member(*method),
+                                        Ty::affix_receiver(*direction),
+                                    )
                             {
                                 return Err(err("invalid affix predicate ABI".into()));
                             }
@@ -433,7 +435,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             ) {
                                 (Section::List, Op::Index, Layout::List(_), Layout::List(_))
                                 | (Section::Arguments, Op::Index, Layout::Argv, Layout::List(_))
-                                | (Section::Text { .. }, Op::Index, Layout::Text, Layout::Text)
+                                | (Section::Span { .. }, Op::Index, Layout::Text, Layout::Text)
+                                | (Section::Span { .. }, Op::Index, Layout::Bytes, Layout::Bytes)
                                 | (Section::Replace, Op::SetIndex, Layout::List(_), Layout::None)
                                 | (
                                     Section::Delete,
@@ -537,17 +540,28 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("invalid formatted value".into()));
                             }
                         }
-                        Action::JoinText => {
-                            if inst.ty != Ty::TEXT || args.iter().any(|&v| plan.ty(v) != Ty::TEXT) {
-                                return Err(err("joined strings require text components".into()));
+                        Action::Bytes(id) => {
+                            if body.op(v) != Op::Bytes(*id)
+                                || inst.ty != Ty::BYTES
+                                || !p.program.bytes.contains(*id)
+                            {
+                                return Err(err("invalid bytes constant".into()));
                             }
                         }
-                        Action::RepeatText => {
-                            if inst.ty != Ty::TEXT
-                                || args.len() != 2
-                                || !matches!((plan.ty(args[0]),plan.ty(args[1])),(Ty::TEXT,n)|(n,Ty::TEXT) if n.integer())
+                        Action::JoinSpan => {
+                            if !inst.ty.span()
+                                || (body.op(v) == Op::JoinText && inst.ty != Ty::TEXT)
+                                || args.iter().any(|&v| plan.ty(v) != inst.ty)
                             {
-                                return Err(err("expected one text and one integer".into()));
+                                return Err(err("concatenation requires homogeneous spans".into()));
+                            }
+                        }
+                        Action::RepeatSpan => {
+                            if !inst.ty.span()
+                                || args.len() != 2
+                                || !matches!((plan.ty(args[0]),plan.ty(args[1])),(x,y) if (x==inst.ty && y.integer()) || (y==inst.ty && x.integer()))
+                            {
+                                return Err(err("expected one span and one integer".into()));
                             }
                         }
                         Action::Matches(c) => {

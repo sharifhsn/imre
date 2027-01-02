@@ -31,7 +31,7 @@ impl Solver<'_> {
                     return None;
                 }
             } else {
-                self.p.name(lhs.text?).cmp(self.p.name(rhs.text?))
+                lhs.literal_cmp(&rhs, self.p)?
             };
             if order != Ordering::Equal {
                 return relation(order, op);

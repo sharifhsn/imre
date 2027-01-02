@@ -80,6 +80,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
             E::NoneLiteral(_) => self.ssa.emit(Op::None, &[], at),
             E::BooleanLiteral(b) => self.ssa.emit(Op::Bool(b.value()), &[], at),
             E::FString(f) => self.fstring(f),
+            E::BytesLiteral(s) => {
+                let value: std::borrow::Cow<'_, [u8]> = s.value().into();
+                let id = self.unit.ir.bytes.intern(&value);
+                self.ssa.emit(Op::Bytes(id), &[], at)
+            }
             E::StringLiteral(s) => {
                 let text = self.intern(s.value().to_str());
                 self.ssa.emit(Op::Str(text), &[], at)

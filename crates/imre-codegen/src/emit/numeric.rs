@@ -183,7 +183,7 @@ impl Emit<'_> {
             let different = match op {
                 Compare::Eq => "false".to_owned(),
                 Compare::Ne => "true".to_owned(),
-                _ if (t.numeric() && u == Ty::TEXT) || (u.numeric() && t == Ty::TEXT) => {
+                _ if (t.numeric() && u.span()) || (u.numeric() && t.span()) => {
                     "(fail(\"TypeError\",\"incomparable tuple items\"),false)".to_owned()
                 }
                 _ => self.compare(op, &l, &r)?,
@@ -293,14 +293,25 @@ impl Emit<'_> {
             };
             return Ok(format!("(isnan({float}) ? {} : ({check}))", op == Ne));
         }
-        if x.ty == Ty::TEXT && y.ty == Ty::TEXT {
+        if x.ty.span() && y.ty == x.ty {
             return Ok(format!("(text_cmp({a},{b}){symbol}0)"));
         }
         if equality
             && x.ty != y.ty
-            && (x.ty.numeric() || y.ty.numeric() || x.ty == Ty::TEXT || y.ty == Ty::TEXT)
+            && (x.ty.numeric() || y.ty.numeric() || x.ty.span() || y.ty.span())
         {
             return Ok((!equal).to_string());
+        }
+        if (x.ty.span() || y.ty.span())
+            && !equality
+            && let Some(lhs) = left.exact_kind().and_then(imre_analysis::Kind::noncallable)
+            && let Some(rhs) = right
+                .exact_kind()
+                .and_then(imre_analysis::Kind::noncallable)
+        {
+            return Ok(format!(
+                r#"(fail("TypeError","'{symbol}' not supported between instances of '{lhs}' and '{rhs}'"),false)"#
+            ));
         }
         Err(format!(
             "unimplemented comparison of {left:?} and {right:?}"

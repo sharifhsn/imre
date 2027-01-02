@@ -10,6 +10,7 @@ impl Emit<'_> {
                 Ty::WORD => format!("print_word({s})"),
                 Ty::INTEGER => format!("print_integer({s})"),
                 Ty::FLOAT => format!("print_float({s})"),
+                Ty::BYTES => format!("print_text(quote_bytes({s}))"),
                 Ty::TEXT => format!("print_text({s})"),
                 _ => return Err(format!("no print support for {:?}", self.layout(x.ty))),
             })
@@ -46,7 +47,7 @@ impl Emit<'_> {
         let number = |i| self.as_int(&View::new(Ty::WORD, format!("INT64_C({i})")), ty);
         let arg = |i: usize| {
             self.each(&args[i], |x| match x.ty {
-                Ty::FLOAT | Ty::NONE | Ty::TEXT => Ok(format!(
+                Ty::FLOAT | Ty::NONE | Ty::TEXT | Ty::BYTES => Ok(format!(
                     "(fail(\"TypeError\",\"expected an integer index\"),({}){{0}})",
                     t(ty)
                 )),
@@ -120,8 +121,10 @@ impl Emit<'_> {
                 Ok(match x.ty {
                     Ty::FLOAT if ty == Ty::INTEGER => format!("int_float({s})"),
                     Ty::FLOAT => format!("trunc64({s})"),
-                    Ty::TEXT if ty == Ty::INTEGER => format!("parse_integer({s})"),
-                    Ty::TEXT => format!("parse_decimal({s}).low"),
+                    Ty::TEXT | Ty::BYTES if ty == Ty::INTEGER => {
+                        format!("parse_integer({s},{})", x.ty == Ty::BYTES)
+                    }
+                    Ty::TEXT | Ty::BYTES => format!("parse_decimal({s},{}).low", x.ty == Ty::BYTES),
                     _ if x.ty.integer() => self.as_int(x, ty)?,
                     _ => return Err("unsupported int input".into()),
                 })
@@ -224,7 +227,7 @@ impl Emit<'_> {
                 format!("({}){{{start},{stop},{step}}}", t(ty))
             }
             (Len, [x]) => self.each(x, |x| word(self.length(x)?))?,
-            (List | Set | Dict, _) => self.construct(args, dst, out)?,
+            (Bytes | List | Set | Dict, _) => self.construct(args, dst, out)?,
             _ => {
                 return Err(format!(
                     "unsupported native binding {b:?} with {} arguments",

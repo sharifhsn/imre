@@ -15,7 +15,7 @@ pub enum Projection {
 /// independent of the representation of their elements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Section {
-    Text { contiguous: bool },
+    Span { contiguous: bool },
     List,
     Arguments,
     Tuple(Box<[u32]>),
@@ -249,13 +249,53 @@ impl Analysis {
         self.memory.get(&place).cloned().unwrap_or_default()
     }
 
+    /// Stored payloads. Mapping iteration yields keys instead.
     pub fn elements(&self, sites: &Choices<Site>) -> Fact {
-        let Some(all) = sites.as_slice() else {
+        read_sites(sites, self.policy.wrap(), |s| self.slot(Place::Element(s)))
+    }
+
+    pub fn items(&self, source: &Fact) -> Fact {
+        source.items_with(self.policy.wrap(), |place| self.slot(place))
+    }
+}
+
+pub(crate) fn read_sites(
+    sites: &Choices<Site>,
+    wrap: bool,
+    mut read: impl FnMut(Site) -> Fact,
+) -> Fact {
+    let Some(all) = sites.as_slice() else {
+        return Fact::unknown();
+    };
+    let mut result = Fact::default();
+    for &site in all {
+        result.join(&read(site), false, wrap);
+    }
+    result
+}
+
+impl Fact {
+    /// The structural iteration rule is the same for a subscribing
+    /// fixed-point query and a consumer of the final solution. Immutable
+    /// spans have an item type even when no allocation site exists.
+    pub(crate) fn items_with(&self, wrap: bool, mut read: impl FnMut(Place) -> Fact) -> Fact {
+        let Some(kinds) = self.kinds.as_slice() else {
             return Fact::unknown();
         };
         let mut result = Fact::default();
-        for &site in all {
-            result.join(&self.slot(Place::Element(site)), false, self.policy.wrap());
+        let mut stored = false;
+        for &kind in kinds {
+            let item = match kind {
+                Kind::Argv | Kind::Str => Fact::of(Kind::Str),
+                Kind::Bytes => Fact::octet(),
+                Kind::Dict => read_sites(&self.sites, wrap, |s| read(Place::Key(s))),
+                _ if stored => continue,
+                _ => {
+                    stored = true;
+                    read_sites(&self.sites, wrap, |s| read(Place::Element(s)))
+                }
+            };
+            result.join(&item, false, wrap);
         }
         result
     }

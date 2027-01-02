@@ -200,14 +200,22 @@ impl Emit<'_> {
             Format(mode) => self.formatted(*mode, &args[0])?,
             Require(rule) => self.require(*rule, &args[0])?,
             Output => format!("({},0)", self.print(&args[0])?),
-            JoinText => self.join_text(args),
-            RepeatText => {
-                let (s, n) = if args[0].ty == Ty::TEXT {
+            JoinSpan => self.join_text(args),
+            RepeatSpan => {
+                let (s, n) = if args[0].ty.span() {
                     (&args[0].code, &args[1])
                 } else {
                     (&args[1].code, &args[0])
                 };
-                format!("repeat_text({s},{})", self.as_int(n, Ty::WORD)?)
+                format!(
+                    "repeat_text({s},{},{})",
+                    self.as_int(n, Ty::WORD)?,
+                    dst == Ty::BYTES
+                )
+            }
+            Bytes(id) => {
+                let data = self.p.program.bytes.get(*id);
+                format!("(text){{{},{}}}", quoted_bytes(data), data.len())
             }
             Text(s) => format!("(text){{{},{}}}", quoted(text(*s)), text(*s).len()),
             Fallback => self.each(&args[0], |arm| {

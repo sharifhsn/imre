@@ -20,6 +20,12 @@ impl Solver<'_> {
     /// None here means an unsatisfied dependency, never unknown length.
     pub(super) fn cardinality(&mut self, src: &Fact) -> Option<Interval> {
         match src.kind() {
+            Some(Kind::Bytes) => Some(src.contents(self.p).map_or(Interval::LENGTH, |bytes| {
+                Interval::point(bytes.len() as i64)
+            })),
+            Some(Kind::Str) => Some(src.text().map_or(Interval::LENGTH, |text| {
+                Interval::point(self.p.name(text).chars().count() as i64)
+            })),
             Some(Kind::Tuple(n)) => Some(Interval::point(i64::from(n))),
             Some(Kind::Range | Kind::List) => {
                 let n = self.each(src, Place::Length);

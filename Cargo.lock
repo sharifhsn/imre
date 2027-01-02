@@ -1475,7 +1475,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "ruff_annotate_snippets"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "anstyle",
  "memchr",
@@ -1485,7 +1485,7 @@ dependencies = [
 [[package]]
 name = "ruff_cache"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "char_str",
  "glob",
@@ -1498,7 +1498,7 @@ dependencies = [
 [[package]]
 name = "ruff_db"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "anstyle",
  "arc-swap",
@@ -1537,7 +1537,7 @@ dependencies = [
 [[package]]
 name = "ruff_diagnostics"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "get-size2",
  "is-macro",
@@ -1547,7 +1547,7 @@ dependencies = [
 [[package]]
 name = "ruff_index"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "get-size2",
  "ruff_macros",
@@ -1558,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "ruff_macros"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "heck",
  "itertools",
@@ -1572,7 +1572,7 @@ dependencies = [
 [[package]]
 name = "ruff_memory_usage"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "get-size2",
 ]
@@ -1580,7 +1580,7 @@ dependencies = [
 [[package]]
 name = "ruff_notebook"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "anyhow",
  "rand 0.10.3",
@@ -1596,7 +1596,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_ast"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "aho-corasick",
  "arrayvec",
@@ -1622,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_codegen"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "ruff_python_ast",
  "ruff_python_literal",
@@ -1634,7 +1634,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_literal"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "bitflags",
  "icu_normalizer",
@@ -1646,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_parser"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "bitflags",
  "bstr",
@@ -1668,7 +1668,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_stdlib"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "bitflags",
  "unicode-ident",
@@ -1677,7 +1677,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_trivia"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "bstr",
  "itertools",
@@ -1692,7 +1692,7 @@ dependencies = [
 [[package]]
 name = "ruff_ranged_value"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "ruff_db",
  "ruff_python_ast",
@@ -1704,7 +1704,7 @@ dependencies = [
 [[package]]
 name = "ruff_source_file"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "get-size2",
  "memchr",
@@ -1715,7 +1715,7 @@ dependencies = [
 [[package]]
 name = "ruff_text_size"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "get-size2",
  "serde",
@@ -1724,7 +1724,7 @@ dependencies = [
 [[package]]
 name = "ruff_unicode_names2"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "phf 0.14.0",
  "ruff_unicode_names2_generator",
@@ -1733,7 +1733,7 @@ dependencies = [
 [[package]]
 name = "ruff_unicode_names2_generator"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "phf_codegen 0.14.0",
  "rand 0.10.3",
@@ -2226,7 +2226,7 @@ checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 [[package]]
 name = "ty_combine"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "ordermap",
  "ruff_db",
@@ -2237,7 +2237,7 @@ dependencies = [
 [[package]]
 name = "ty_module_resolver"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "anyhow",
  "camino",
@@ -2263,7 +2263,7 @@ dependencies = [
 [[package]]
 name = "ty_python_algorithms"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "indexmap",
  "rustc-hash",
@@ -2272,7 +2272,7 @@ dependencies = [
 [[package]]
 name = "ty_python_core"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "bincode",
  "bitflags",
@@ -2302,7 +2302,7 @@ dependencies = [
 [[package]]
 name = "ty_site_packages"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "camino",
  "colored",
@@ -2323,7 +2323,7 @@ dependencies = [
 [[package]]
 name = "ty_static"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "ruff_macros",
 ]
@@ -2331,7 +2331,7 @@ dependencies = [
 [[package]]
 name = "ty_vendored"
 version = "0.0.25"
-source = "git+https://github.com/sharifhsn/ruff.git?rev=741699cf63e08d6fbb42ce6c470eba1621431204#741699cf63e08d6fbb42ce6c470eba1621431204"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=6f31c8133086d8833a88ded314a93d0f5a252fe3#6f31c8133086d8833a88ded314a93d0f5a252fe3"
 dependencies = [
  "path-slash",
  "ruff_db",

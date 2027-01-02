@@ -8,6 +8,8 @@ pub(super) struct Modules {
     random: bool,
     strings: bool,
     repr: bool,
+    quote_bytes: bool,
+    pack: bool,
     slices: bool,
     strided_text: bool,
     list_mutation: bool,
@@ -54,40 +56,64 @@ impl Modules {
             });
         let mut strings = false;
         let mut repr = false;
+        let mut quote_bytes = false;
+        let mut pack = false;
         let mut slices = false;
         let mut strided_text = false;
         let mut list_mutation = false;
-        for i in p
-            .bodies
-            .iter()
-            .flatten()
-            .flat_map(|b| b.values.iter().flatten())
-            .flat_map(Inst::leaves)
-        {
-            match i.action {
-                Action::Section(ref section) => {
-                    slices = true;
-                    list_mutation |= matches!(
-                        **section,
-                        imre_analysis::Section::Replace | imre_analysis::Section::Delete
-                    );
-                    strided_text |= matches!(
-                        **section,
-                        imre_analysis::Section::Text { contiguous: false }
-                    );
+        for f in functions(p) {
+            let body = &p.program.function(f).body;
+            let plan = p.body(f);
+            for (index, inst) in plan
+                .values
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| Some((i, v.as_ref()?)))
+            {
+                let inputs = |ty| {
+                    body.args(Value::at(index)).iter().any(|&v| {
+                    let val=plan.ty(v);
+                    val == ty || matches!(p.types.get(val),Layout::Variant(arms) if arms.iter().any(|&(_,t)| t==ty))
+                })
+                };
+                for i in inst.leaves() {
+                    match i.action {
+                        Action::Native(Builtin::Bytes) => {
+                            pack |= body
+                                .args(Value::at(index))
+                                .get(1)
+                                .is_some_and(|&v| plan.ty(v) != Ty::BYTES);
+                        }
+                        Action::Section(ref section) => {
+                            slices = true;
+                            list_mutation |= matches!(
+                                **section,
+                                imre_analysis::Section::Replace | imre_analysis::Section::Delete
+                            );
+                            strided_text |= matches!(
+                                **section,
+                                imre_analysis::Section::Span { contiguous: false }
+                            );
+                        }
+                        Action::Member(Member::Affix(_)) => slices = true,
+                        Action::Require(Contract::Text(Presentation::Ascii))
+                        | Action::Format(Presentation::Ascii | Presentation::Repr)
+                        | Action::Native(Builtin::Repr | Builtin::Ascii) => {
+                            repr |= inputs(Ty::TEXT);
+                            quote_bytes |= inputs(Ty::BYTES);
+                            strings = true;
+                        }
+                        Action::Format(_) | Action::Native(Builtin::Str) => {
+                            strings = true;
+                            quote_bytes |= inputs(Ty::BYTES);
+                        }
+                        Action::Output | Action::Native(Builtin::Print) => {
+                            quote_bytes |= inputs(Ty::BYTES)
+                        }
+                        Action::JoinSpan | Action::RepeatSpan => strings = true,
+                        _ => {}
+                    }
                 }
-                Action::Member(Member::Affix(_)) => slices = true,
-                Action::Require(Contract::Text(Presentation::Ascii))
-                | Action::Format(Presentation::Ascii | Presentation::Repr)
-                | Action::Native(Builtin::Repr | Builtin::Ascii) => {
-                    repr = true;
-                    strings = true;
-                }
-                Action::Format(_)
-                | Action::JoinText
-                | Action::RepeatText
-                | Action::Native(Builtin::Str) => strings = true,
-                _ => {}
             }
         }
         Self {
@@ -96,7 +122,9 @@ impl Modules {
             strided_text,
             list_mutation,
             repr,
-            heap: heap || wide || strings || strided_text,
+            quote_bytes,
+            pack,
+            heap: heap || wide || strings || strided_text || quote_bytes || pack,
             wide,
             random,
         }
@@ -125,6 +153,12 @@ impl Modules {
         if self.strings {
             out.push_str(include_str!("../../runtime/text.h"));
         }
+        if self.pack {
+            out.push_str(include_str!("../../runtime/bytes_pack.h"));
+        }
+        if self.quote_bytes {
+            out.push_str(include_str!("../../runtime/bytes_repr.h"));
+        }
         if self.repr {
             out.push_str(include_str!("../../runtime/printable.h"));
             out.push_str(include_str!("../../runtime/repr.h"));
@@ -150,7 +184,7 @@ impl Modules {
                 Integer if !self.wide => continue,
                 Integer => "integer".into(),
                 Float => "double".into(),
-                Text => "text".into(),
+                Text | Bytes => "text".into(),
                 Bool => "bool".into(),
                 Environment(_) | Cell(_) => format!("struct obj_{id} *"),
                 Bound { receiver, env } => {
@@ -316,14 +350,14 @@ static inline {item} pop_{id}({id} r,word i) {{
     .unwrap();
 }
 
-/// Open addressing for integer and UTF-8 text keys. A distinct occupancy bit
+/// Open addressing for integer and immutable span keys. A distinct occupancy bit
 /// keeps every bit pattern available, including zero and INT64_MIN.
 fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
-    if !key.integer() && !matches!(key, Ty::TEXT | Ty::ERASED) {
+    if !key.integer() && !key.span() && key != Ty::ERASED {
         return Err("unsupported table key layout".into());
     }
     let k = t(key);
-    let (hash, eq) = if key == Ty::TEXT {
+    let (hash, eq) = if key.span() {
         ("text_hash(key)", "text_cmp(e->key,key)==0")
     } else if key == Ty::INTEGER {
         ("int_hash(key)", "int_cmp(e->key,key)==0")

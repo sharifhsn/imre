@@ -60,7 +60,7 @@ impl Solver<'_> {
                         };
                         Some(length.max.unwrap_or(i64::MAX).saturating_sub(1).max(0))
                     }
-                    Some(Kind::Argv | Kind::Str) => Some(i64::MAX - 1),
+                    Some(Kind::Argv | Kind::Str | Kind::Bytes) => Some(i64::MAX - 1),
                     Some(Kind::Range) => item
                         .interval
                         .min

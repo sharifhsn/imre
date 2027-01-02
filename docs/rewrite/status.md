@@ -699,3 +699,29 @@ show that the rewrite currently retains the full private list.
 Black with the Python library reaches 297 of 12,214 functions and has
 960 reports at 921 distinct sites. Some functions became unreachable
 with the new short-circuit edges. This is a diagnostic sample only.
+
+## Immutable spans and sequence consumers
+
+Imre pins [the same Ruff and ty revision](https://github.com/sharifhsn/ruff/commit/6f31c8133086d8833a88ded314a93d0f5a252fe3)
+throughout. Six shared algorithm tests, 1,346 ty Markdown tests and
+the changed-file checks passed. The first broad run caught two changed
+expectations. Preserve the complete declared method signature, including
+buffer parameters, and expect a literal Boolean for the known bytes call.
+
+A binary constant gets its own compact ID and content pool. The solver
+can keep a constant through a join with unrelated alternatives, but
+using it requires narrowing to its exact kind. Treating a known string
+as the only reaching value could otherwise discard a live branch.
+The item query now has a single definition used with subscribing reads
+in the solver and final reads in the optimizer. This fixed a differential
+failure where `sum(bytes)` searched for a heap allocation. The element is
+always a Python integer in 0 through 255, regardless of storage.
+
+On the Python 3.14 Black graph the previous 960 reports at 921 distinct
+sites became 860 at 819 after byte literals. Resolving the builtin
+constructor opened more of base64, hmac and the regex compiler.
+The combined change has 875 reports at 834 sites with 303 reachable
+functions out of 12,216. All 102 distinct unsupported literal sites
+disappeared. This still fails analysis. Bytearray, mutable buffers,
+`bytes.maketrans`, class construction, exception handling and other
+dependencies remain open.

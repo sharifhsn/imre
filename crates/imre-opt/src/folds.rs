@@ -56,7 +56,13 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
     let kind = src.kind()?;
     if !matches!(
         kind,
-        Kind::List | Kind::Range | Kind::Tuple(_) | Kind::Iterator | Kind::Str | Kind::Argv
+        Kind::List
+            | Kind::Range
+            | Kind::Tuple(_)
+            | Kind::Iterator
+            | Kind::Str
+            | Kind::Bytes
+            | Kind::Argv
     ) {
         return None;
     }
@@ -75,7 +81,7 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
             let compensation = if empty {
                 None
             } else {
-                let items = a.elements(&src.sites);
+                let items = a.items(src);
                 let kinds = items.kinds.as_slice()?;
                 if kinds.is_empty() || !kinds.iter().all(|k| k.numeric()) {
                     return None;

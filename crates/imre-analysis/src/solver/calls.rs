@@ -247,7 +247,7 @@ impl Solver<'_> {
                         self.write(
                             Place::Key(root),
                             &Fact {
-                                text: Some(key),
+                                literal: Some(crate::Literal::Text(key)),
                                 ..Fact::of(Kind::Str)
                             },
                         );
@@ -278,7 +278,12 @@ impl Solver<'_> {
             return Fact::unknown();
         };
         let element = match m {
-            Member::Extend if args.len() == 1 => Some(self.items(&args[0])),
+            Member::Extend if args.len() == 1 => {
+                if args[0].has(Kind::Iterator) {
+                    self.observe_roots(&args[0], Obs::Advance);
+                }
+                Some(self.items(&args[0]))
+            }
             Member::Add | Member::Append if args.len() == 1 => Some(args[0].clone()),
             _ => None,
         };
@@ -418,6 +423,22 @@ impl Solver<'_> {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
             }
+            Bytes if args.len() <= 1 => {
+                if let Some(src) = args.first() {
+                    if src.kind() == Some(Kind::Bytes) {
+                        return src.clone();
+                    }
+                    if src.has(Kind::Iterator) {
+                        self.observe_roots(src, Obs::Advance);
+                    }
+                    if !src.kind().is_some_and(Kind::integer) {
+                        self.items(src);
+                    }
+                    self.effect(Obs::Allocate(site));
+                    self.effect(Obs::Raise);
+                }
+                Fact::of(Kind::Bytes)
+            }
             List | Set | Dict => {
                 if b == List {
                     let n = if let Some(source) = args.first() {
@@ -428,6 +449,9 @@ impl Solver<'_> {
                     self.init_length(site, n);
                 }
                 if let Some(arg) = args.first() {
+                    if arg.has(Kind::Iterator) {
+                        self.observe_roots(arg, Obs::Advance);
+                    }
                     let item = self.items(arg);
                     self.write(Place::Element(site), &item);
                 }
@@ -484,7 +508,7 @@ impl Solver<'_> {
             }
             Zip => self.adapt(site, crate::Adapter::Zip(args.len() as u32), args),
             GetAttr | HasAttr if args.len() >= 2 => {
-                if let Some(n) = args[1].text {
+                if let Some(n) = args[1].text() {
                     let mut member = self.get(site, &args[0], n);
                     if b == HasAttr {
                         return Fact::boolean(None);
@@ -503,7 +527,7 @@ impl Solver<'_> {
                 }
             }
             SetAttr | DelAttr if args.len() >= 2 => {
-                if let Some(n) = args[1].text {
+                if let Some(n) = args[1].text() {
                     for &kind in alternatives(&args[0]) {
                         if let Kind::Record(c) = kind {
                             if let Some(value) = args.get(2) {

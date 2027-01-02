@@ -656,3 +656,30 @@ illustrates the precision tradeoffs in implementing just one function.
 Retain the system power and log implementations, disable contraction and
 fast math, and validate the local paired sine and cosine implementation
 on the benchmark's complete domain and a wider deterministic sample.
+
+## Literal bytes, keys and captured methods
+
+[Ruff 30207](https://github.com/astral-sh/ruff/pull/30207) demonstrates
+a false narrowing when two invalid UTF-8 byte keys become the same
+replacement character. Use a separate typed ID for arbitrary bytes.
+[Ruff 30738](https://github.com/astral-sh/ruff/pull/30738) describes
+borrowing a single literal and preallocating once for adjacent literals.
+Take that decoded view directly from the flat tree. The parser already
+handles consecutive escapes and preserves unknown ones. Reinterpreting
+the spelling would duplicate the work discussed in
+[30729](https://github.com/astral-sh/ruff/pull/30729) and
+[30376](https://github.com/astral-sh/ruff/pull/30376).
+Keep one optional discriminated constant in the fact table. Adding a
+field to every value has a measurable cost, as the size and alignment
+tradeoff in [31197](https://github.com/astral-sh/ruff/pull/31197) illustrates.
+
+[CPython 138181](https://github.com/python/cpython/pull/138181) discusses
+sharing the byte quoting algorithm and preserving type-specific errors.
+Use common short escapes, hexadecimal spelling and quote choice. Raw
+octets never depend on the Unicode database. Iterable conversion can
+fail after advancing a cursor, so check each item as consumed.
+[The fork](https://github.com/sharifhsn/ruff/commit/6f31c8133086d8833a88ded314a93d0f5a252fe3)
+also preserves the captured literal when displaying a bound predicate's
+typeshed signature. Duplicating a handwritten string signature for
+bytes would miss other readable buffers. Only an exact operand of
+the required kind licenses evaluating a literal predicate in Imre.

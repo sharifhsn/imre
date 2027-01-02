@@ -72,11 +72,12 @@ pub enum Action {
     Integer(Symbol),
     Float(Symbol),
     Text(Symbol),
+    Bytes(imre_ir::Blob),
     Format(imre_ir::Presentation),
     Require(imre_ir::Contract),
     Output,
-    JoinText,
-    RepeatText,
+    JoinSpan,
+    RepeatSpan,
     Argv,
     Local(Symbol),
     Fallback,
@@ -608,6 +609,7 @@ impl Selector<'_> {
             Op::Int(n) => Action::Integer(n),
             Op::Float(n) => Action::Float(n),
             Op::Str(n) => Action::Text(n),
+            Op::Bytes(id) => Action::Bytes(id),
             Op::Format(mode) => Action::Format(mode),
             Op::Output => Action::Output,
             Op::Require(contract) => Action::Require(contract),
@@ -617,7 +619,7 @@ impl Selector<'_> {
                 };
                 self.special_method(c, hook)?
             }
-            Op::JoinText => Action::JoinText,
+            Op::JoinText => Action::JoinSpan,
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
             Op::Cell(_) => Action::Cell,
@@ -703,9 +705,11 @@ impl Selector<'_> {
                 let x = self.choose(frame.fact(args[0]))?;
                 let y = self.choose(frame.fact(args[1]))?;
                 match (bin, x, y) {
-                    (Binary::Add, Ty::TEXT, Ty::TEXT) => Action::JoinText,
-                    (Binary::Mul, Ty::TEXT, n) | (Binary::Mul, n, Ty::TEXT) if n.integer() => {
-                        Action::RepeatText
+                    (Binary::Add, x, y) if x.span() && x == y => Action::JoinSpan,
+                    (Binary::Mul, x, y)
+                        if (x.span() && y.integer()) || (y.span() && x.integer()) =>
+                    {
+                        Action::RepeatSpan
                     }
                     _ => Action::Binary(
                         bin,
@@ -720,10 +724,9 @@ impl Selector<'_> {
             Op::Unary(u) => Action::Unary(u),
             Op::Compare(_)
                 if args.iter().all(|&v| {
-                    frame
-                        .fact(v)
-                        .kind()
-                        .is_some_and(|k| k.singleton() || matches!(k, Kind::Tuple(_) | Kind::Str))
+                    frame.fact(v).kind().is_some_and(|k| {
+                        k.singleton() || matches!(k, Kind::Tuple(_) | Kind::Str | Kind::Bytes)
+                    })
                 }) && fact.truth().is_some() =>
             {
                 Action::Flag(fact.truth().unwrap())
@@ -743,7 +746,7 @@ impl Selector<'_> {
             Op::Index | Op::SetIndex | Op::DeleteIndex
                 if frame.fact(args[0]).kind() == Some(Kind::ModuleRegistry) =>
             {
-                let key = frame.fact(args[1]).text.ok_or("unresolved module key")?;
+                let key = frame.fact(args[1]).text().ok_or("unresolved module key")?;
                 let slot = Place::Registered(key);
                 match op {
                     Op::Index if self.p.modules.contains_key(&key) => Action::Loaded(key),

@@ -151,6 +151,7 @@ pub struct Module {
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub names: Names,
+    pub bytes: BinaryLiterals,
     pub catalog: Catalog,
     pub files: Vec<Source>,
     pub modules: std::collections::BTreeMap<Symbol, Module>,

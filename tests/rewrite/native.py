@@ -24,6 +24,117 @@ def lines(*rows):
 
 
 SAME = {
+    "binary-window-matrix": """
+        def check(x,start,stop):
+            print(x[start:stop],x[start:stop:-1],x[start:stop:2],x[start:stop:-3])
+            for y in [b"",b"\\x00",b"\\xff",b"\\xc3\\xa9",b"\\xa9"]:
+                print(x.startswith(y,start,stop),x.endswith(y,start,stop),x.startswith((y,b"\\xff",b"ab"),start,stop))
+        for x in [b"",b"\\xff",b"ab\\x00\\xff\\xc3\\xa9\\xff"]:
+            for start in [-9223372036854775808,-9,-7,-4,-1,0,1,4,7,9,9223372036854775807]:
+                for stop in [-9223372036854775808,-9,-7,-4,-1,0,1,4,7,9,9223372036854775807]:
+                    check(x,start,stop)
+    """,
+    "binary-build": """
+        print(bytes(),bytes(3),bytes(False),bytes(True),bytes(b"\\xff"))
+        print(bytes((0,1,True,255)),bytes([0,17,34,51,68]+[250,255]))
+        print(bytes(range(8)),bytes(range(255,-1,-1)))
+        print(bytes([]),bytes(()),bytes(range(0)))
+        def pack(x):return bytes(x)
+        print(pack([1,2,3]),pack([255,34]))
+    """,
+    "binary-build-cursor": """
+        data=bytes(range(256))
+        it=iter(data)
+        print(next(it),bytes(it),next(it,None))
+        print(bytes(iter(b'')),bytes(iter((1,2,3))),bytes(iter(range(25))))
+        print(bytes(list(data))==data,len(set(data)),len(set(iter(data))),len(set("ááa")))
+        a=list("á🍏")
+        a.extend("bc")
+        print(len(a),a[0],a[1],a[2],a[3])
+        b=list((1,2))
+        b.extend(range(3,6))
+        print(len(b),sum(b))
+    """,
+    "binary-build-whole": """
+        data=bytes(range(256))
+        print(data,repr(data),str(data),ascii(data))
+        def subseq(d,x):
+            return x in d
+        for i in range(256):
+            part=bytes([i])
+            print(part,subseq(data,part),part in data[:i],data.startswith(part,i),data.endswith(part,None,i+1))
+        print(data[:127]+data[127:] == data)
+    """,
+    "binary-literals": """
+        def get():return b"\\x00" b"\\x80\\xff" b"1\\x7f?\\n"
+        x=get()
+        print(x, repr(x), ascii(x),str(x),x[0],x[1],x[-1],len(x),bool(x),bool(b""))
+        print(b"'",b'\\"',b"a'\\t\\r\\v\\f\\a\\b\\\\\\"\\n\\xff")
+        print(f"{x} {x!s} {x!a} {x!r}", int(b" -1_2\\t"))
+        print(b"\\xc3\\xa9"[1],len(b"\\xc3\\xa9"),len("é"))
+    """,
+    "binary-union": """
+        def f(x):
+            if x=="hi": return 3
+            return x
+        print(f("hi"),f(42),f(b"hi"),f(None))
+        def g(x):
+            print(x,x==b"x",x=="x",x!=b"x",bool(x),repr(x))
+        g("x")
+        g(b"x")
+        g(b"")
+        g("")
+    """,
+    "binary-table": """
+        def blob(x):return x
+        keys={b"\\xaa":1,b"\\xbb":2,b"":3,b"\\x00\\xaa":4}
+        print(keys[blob(b"\\xaa")],keys[b"\\xbb"],keys[b""],keys[blob(b"\\x00\\xaa")])
+        keys[b"\\x00"]=8
+        print(len(keys),keys[blob(b"\\x00")],blob(b"\\x00") in keys)
+        print(len({b"\\xaa",b"\\xbb",b"\\xbb"}), (b"\\xbb",0)>(b"\\xaa",9))
+    """,
+    "binary-slices": """
+        def select(x,k): return x[k]
+        for x in [b"\\x00\\x01\\x80\\xff",b"",b"hello",b"\\xed\\xed"]:
+            print(x[:],x[::-1],x[-3:],x[-10:50],x[2:1])
+            for step in [-5,-2,-1,1,2,5]:
+                print(select(x,slice(None,None,step)),x[-2:1:step],x[3:0:step])
+    """,
+    "binary-affix": """
+        def check(method,s):
+            print(method((b"\\xff",b"\\xc3"),s,-1),method(b"",s,None),method((),s))
+        for x in [b"\\xff\\x00\\xc3\\xa9",b"\\xff",b""]:
+            for s in [-8,-2,0,2,4,6]:
+                check(x.startswith,s)
+                check(x.endswith,s)
+        print(b"x".startswith((b"x",1)), b"\\x01".endswith(b"\\x01"), b"".startswith(b"",1))
+    """,
+    "binary-cursors": """
+        def expand(x):
+            out=list(x)
+            out.extend(x)
+            print(len(out),sum(out),sum(x),all(x),any(x))
+            for i,b in enumerate(x):print(i,b,out[i])
+            it=iter(x)
+            print(next(it,None),sum(it))
+        expand(b"\\xff\\x00\\xaa")
+        expand(b"")
+    """,
+    "binary-membership": """
+        def test(x,y):
+            print(0 in x,255 not in x,True in x,b"" in x,b"\\x00\\xff" in x,y in x,x<y,x>=y)
+        test(b"A\\x00\\xff",b"\\xff")
+        test(b"",b"\\xff")
+        test(b"\\xff\\x01AA",b"A")
+        print("🍊" in "a🍊b","" in "","abc" not in "ab")
+    """,
+    "binary-combine": """
+        def f(x,y,n):
+            print((x+y)*n,n*x,x*y[0],x+b"")
+        f(b"\\xaa",b"\\x02\\xff",2)
+        f(b"",b"\\xfe",0)
+        f(b"\\xff",b"\\x00",-2)
+    """,
     "stream-index": """
         class Box:
             def __init__(self,i): self.v=i
@@ -2183,6 +2294,84 @@ CASES = {
     ),
 }
 ERRORS = {
+    "binary-negative-count": (
+        """
+        print(bytes(-1))
+    """,
+        "ValueError",
+    ),
+    "binary-invalid-range": (
+        """
+        print(bytes(range(257)))
+    """,
+        "ValueError",
+    ),
+    "binary-invalid-cursor": (
+        """
+        print(bytes(iter((1,2,-1))))
+    """,
+        "ValueError",
+    ),
+    "binary-invalid-text": (
+        """
+        print(bytes('abc'))
+    """,
+        "TypeError",
+    ),
+    "binary-invalid-item": (
+        """
+        print(bytes([1,'x']))
+    """,
+        "TypeError",
+    ),
+    "binary-count-size": (
+        """
+        print(bytes(9223372036854775807))
+    """,
+        "OverflowError",
+    ),
+    "binary-bad-index": (
+        """
+        print(b'x'[-2])
+    """,
+        "IndexError",
+    ),
+    "binary-bad-window": (
+        """
+        print(b'xyz'.endswith((b'x',1)))
+    """,
+        "TypeError",
+    ),
+    "binary-bad-needle": (
+        """
+        print('xy' in b'xyz')
+    """,
+        "TypeError",
+    ),
+    "binary-bad-order": (
+        """
+        print(b'xy'<'xyz')
+    """,
+        "TypeError",
+    ),
+    "binary-bad-int": (
+        """
+        print(int(b"\\x00\\xff"))
+    """,
+        "ValueError",
+    ),
+    "binary-bad-byte": (
+        """
+        print(256 in b'')
+    """,
+        "ValueError",
+    ),
+    "binary-bad-stride": (
+        """
+        print(b''[::0])
+    """,
+        "ValueError",
+    ),
     "stream-empty": (
         """
         class Box:

@@ -104,9 +104,15 @@ pub enum Adapter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Affix {
-    Prefix,
-    Suffix,
+pub struct Affix {
+    pub binary: bool,
+    pub suffix: bool,
+}
+
+impl Affix {
+    pub fn receiver(self) -> Kind {
+        if self.binary { Kind::Bytes } else { Kind::Str }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -129,6 +135,7 @@ pub enum Kind {
     Int,
     Float,
     Str,
+    Bytes,
     Range,
     Iterator,
     Step,
@@ -162,6 +169,7 @@ impl Kind {
             Self::Int => "int",
             Self::Float => "float",
             Self::Str => "str",
+            Self::Bytes => "bytes",
             Self::Range => "range",
             Self::List | Self::Argv => "list",
             Self::Tuple(_) => "tuple",
@@ -185,9 +193,18 @@ impl Kind {
     pub fn integer(self) -> bool {
         matches!(self, Self::Int | Self::Bool)
     }
+    pub fn span(self) -> bool {
+        matches!(self, Self::Str | Self::Bytes)
+    }
     pub fn numeric(self) -> bool {
         self.integer() || self == Self::Float
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Literal {
+    Text(Symbol),
+    Binary(imre_ir::Blob),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -196,11 +213,39 @@ pub struct Fact {
     pub sites: Choices<Site>,
     /// Bounds on integer alternatives only. Other tags do not erase them.
     pub interval: Interval,
-    /// Exact Unicode content when known for every incoming string.
-    pub text: Option<Symbol>,
+    /// Content shared by all incoming str/bytes alternatives. Read only
+    /// after narrowing to a single kind.
+    pub literal: Option<Literal>,
 }
 
 impl Fact {
+    pub fn text(&self) -> Option<Symbol> {
+        match (self.kind()?, self.literal?) {
+            (Kind::Str, Literal::Text(s)) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn contents<'p>(&self, p: &'p imre_ir::Program) -> Option<&'p [u8]> {
+        match (self.kind()?, self.literal?) {
+            (Kind::Str, Literal::Text(s)) => Some(p.name(s).as_bytes()),
+            (Kind::Bytes, Literal::Binary(b)) => Some(p.bytes.get(b)),
+            _ => None,
+        }
+    }
+    pub fn literal_cmp(&self, other: &Self, p: &imre_ir::Program) -> Option<std::cmp::Ordering> {
+        if self.kind()? != other.kind()? {
+            return None;
+        }
+        // UTF-8 byte order preserves Unicode scalar ordering.
+        Some(self.contents(p)?.cmp(other.contents(p)?))
+    }
+    pub fn octet() -> Self {
+        Self::int(Interval::new(0, 255))
+    }
+    fn may_span(&self) -> bool {
+        self.has(Kind::Str) || self.has(Kind::Bytes)
+    }
+
     pub fn bottom(&self) -> bool {
         self.kinds == Choices::Empty
     }
@@ -302,14 +347,14 @@ impl Fact {
             changed |= self.interval != range;
             self.interval = range;
         }
-        if other.has(Kind::Str) {
-            let text = if !self.has(Kind::Str) || self.text == other.text {
-                other.text
+        if other.may_span() {
+            let literal = if !self.may_span() || self.literal == other.literal {
+                other.literal
             } else {
                 None
             };
-            changed |= self.text != text;
-            self.text = text;
+            changed |= self.literal != literal;
+            self.literal = literal;
         }
         changed | self.kinds.join(&other.kinds) | self.sites.join(&other.sites)
     }

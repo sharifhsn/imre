@@ -30,3 +30,13 @@ static inline text text_section(text s, word start, word stop, word step) {
     select_chars(s,r,dst);
     return (text){dst,size};
 }
+
+static inline text bytes_section(text s, word start, word stop, word step) {
+    if (step==1) return bytes_contiguous(s,start,stop);
+    section r=section_of(s.n,start,stop,step);
+    if (!r.count) return (text){"",0};
+    if (r.count==1) return (text){s.p+r.first,1};
+    char *dst=atomic_heap((size_t)r.count);
+    for (word i=0; i<r.count; i++) dst[i]=s.p[section_offset(r,i)];
+    return (text){dst,r.count};
+}

@@ -125,7 +125,7 @@ impl crate::Plan<'_> {
             | Layout::List(_)
             | Layout::Set(_)
             | Layout::Dict(..) => 8,
-            Layout::Integer | Layout::Text => 16,
+            Layout::Integer | Layout::Text | Layout::Bytes => 16,
             _ => return None,
         };
         let capacity = match inst.action {

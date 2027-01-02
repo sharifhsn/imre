@@ -34,8 +34,12 @@ impl Solver<'_> {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
             }
+            Op::Bytes(id) => Fact {
+                literal: Some(crate::Literal::Binary(id)),
+                ..Fact::of(Kind::Bytes)
+            },
             Op::Str(s) => Fact {
-                text: Some(s),
+                literal: Some(crate::Literal::Text(s)),
                 ..Fact::of(Kind::Str)
             },
             Op::Builtin(b) => Fact::of(Kind::Native(b)),
@@ -221,8 +225,8 @@ impl Solver<'_> {
                         None
                     };
                     eq.map(|b| b == (c == Compare::Is))
-                } else if let (Some(a), Some(b)) = (args[0].text, args[1].text) {
-                    super::comparison::relation(self.p.name(a).cmp(self.p.name(b)), c)
+                } else if let Some(order) = args[0].literal_cmp(&args[1], self.p) {
+                    super::comparison::relation(order, c)
                 } else {
                     self.tuple_compare(c, &args[0], &args[1])
                 };
@@ -296,7 +300,7 @@ impl Solver<'_> {
                 let obj = &args[0];
                 match obj.kind() {
                     Some(Kind::ModuleRegistry) => {
-                        let Some(key) = args[1].text else {
+                        let Some(key) = args[1].text() else {
                             return self.unknown(site, "unbounded module key");
                         };
                         if self.p.modules.contains_key(&key) || self.p.name(key) == "sys" {
@@ -309,6 +313,7 @@ impl Solver<'_> {
                         self.read(Place::Registered(key))
                     }
                     Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
+                    Some(Kind::Bytes) => Fact::octet(),
                     Some(Kind::Tuple(len)) if args[1].exact_int().is_some() => {
                         let i = args[1].exact_int().unwrap();
                         let index = if i < 0 { i + i64::from(len) } else { i };
@@ -322,7 +327,7 @@ impl Solver<'_> {
             }
             Op::SetIndex | Op::DeleteIndex => {
                 if args[0].kind() == Some(Kind::ModuleRegistry) {
-                    let Some(key) = args[1].text else {
+                    let Some(key) = args[1].text() else {
                         return self.unknown(site, "unbounded module key");
                     };
                     if self.p.modules.contains_key(&key) || self.intrinsic_module(key) {
@@ -387,23 +392,11 @@ impl Solver<'_> {
     }
 
     pub(super) fn items(&mut self, source: &Fact) -> Fact {
-        match source.kind() {
-            Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
-            Some(Kind::Dict) => self.each(source, Place::Key),
-            _ => self.each(source, Place::Element),
-        }
+        source.items_with(self.out.policy.wrap(), |place| self.read(place))
     }
 
     pub(super) fn each(&mut self, fact: &Fact, slot: impl Fn(Site) -> Place) -> Fact {
-        let Some(sites) = fact.sites.as_slice() else {
-            return Fact::unknown();
-        };
-        let mut result = Fact::default();
-        for &s in sites {
-            let input = self.read(slot(s));
-            result.join(&input, false, self.out.policy.wrap());
-        }
-        result
+        crate::read_sites(&fact.sites, self.out.policy.wrap(), |s| self.read(slot(s)))
     }
 
     /// Read in MRO order. The same path feeds physical lookup. Subscribe
@@ -469,11 +462,10 @@ impl Solver<'_> {
                     value.join(&inherited, false, self.out.policy.wrap());
                     value
                 }
-                Kind::Str if matches!(label, "startswith" | "endswith") => {
-                    let direction = if label == "startswith" {
-                        crate::Affix::Prefix
-                    } else {
-                        crate::Affix::Suffix
+                Kind::Str | Kind::Bytes if matches!(label, "startswith" | "endswith") => {
+                    let direction = crate::Affix {
+                        binary: k == Kind::Bytes,
+                        suffix: label == "endswith",
                     };
                     self.write(Place::Receiver(site), object);
                     Fact::object(Kind::Member(Member::Affix(direction)), site)
@@ -560,12 +552,11 @@ impl Solver<'_> {
                     }
                 } else if x.numeric() && y.numeric() {
                     Fact::of(Kind::Float)
-                } else if (x == Kind::Str && y == Kind::Str && op == Add)
-                    || (op == Mul
-                        && ((x == Kind::Str && y.integer()) || (y == Kind::Str && x.integer())))
+                } else if (x.span() && y == x && op == Add)
+                    || (op == Mul && ((x.span() && y.integer()) || (y.span() && x.integer())))
                 {
                     self.effect(Obs::Allocate(site));
-                    Fact::of(Kind::Str)
+                    Fact::of(if x.span() { x } else { y })
                 } else if matches!(x, Kind::None) || matches!(y, Kind::None) {
                     continue;
                 } else {

@@ -131,7 +131,7 @@ impl Emit<'_> {
             }
             Bool | Word | Float | Nullable(_) => format!("(({s})!=0)"),
             Integer => format!("int_truth({s})"),
-            Text => format!("(({s}).n!=0)"),
+            Text | Bytes => format!("(({s}).n!=0)"),
             Argv => "(im_argc!=0)".into(),
             Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => "true".into(),
             Tuple(ts) => (!ts.is_empty()).to_string(),

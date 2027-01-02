@@ -34,7 +34,12 @@ impl Emit<'_> {
         let window = format!("window_{}", dst.code);
         writeln!(
             out,
-            " text {window}=affix_window({},{start},{end});",
+            " text {window}={}({},{start},{end});",
+            if direction.binary {
+                "byte_window"
+            } else {
+                "affix_window"
+            },
             receiver.code
         )
         .unwrap();
@@ -49,11 +54,13 @@ impl Emit<'_> {
         in_tuple: bool,
     ) -> ResultC<String> {
         self.each(needle, |value| {
-            let suffix = direction == Affix::Suffix;
+            let suffix = direction.suffix;
             let method = if suffix { "endswith" } else { "startswith" };
             let s = &value.code;
             let kind = match self.layout(value.ty) {
-                Layout::Text => return Ok(format!("has_affix({window},{s},{suffix})")),
+                _ if value.ty == Ty::affix_receiver(direction) => {
+                    return Ok(format!("has_affix({window},{s},{suffix})"));
+                }
                 Layout::Tuple(items) if !in_tuple => {
                     // Argument expressions are evaluated before the call, but
                     // type checks run only until the first successful match.
@@ -79,7 +86,11 @@ impl Emit<'_> {
                     .and_then(imre_analysis::Kind::noncallable)
                     .ok_or_else(|| format!("unsupported {method} argument {other:?}"))?,
             };
-            let msg = if in_tuple {
+            let msg = if direction.binary && in_tuple {
+                format!("a bytes-like object is required, not '{kind}'")
+            } else if direction.binary {
+                format!("{method} first arg must be bytes or a tuple of bytes, not {kind}")
+            } else if in_tuple {
                 format!("tuple for {method} must only contain str, not {kind}")
             } else {
                 format!("{method} first arg must be str or a tuple of str, not {kind}")
@@ -150,11 +161,12 @@ impl Emit<'_> {
             " {{ word stride=slice_stride({step}); word lo={lo}; word hi={hi};"
         )
         .unwrap();
-        if let Section::Text { contiguous } = how {
+        if let Section::Span { contiguous } = how {
+            let name = if src.ty == Ty::BYTES { "bytes" } else { "text" };
             if *contiguous {
-                writeln!(out, " {y}=text_contiguous({x},lo,hi); }}").unwrap();
+                writeln!(out, " {y}={name}_contiguous({x},lo,hi); }}").unwrap();
             } else {
-                writeln!(out, " {y}=text_section({x},lo,hi,stride); }}").unwrap();
+                writeln!(out, " {y}={name}_section({x},lo,hi,stride); }}").unwrap();
             }
             return Ok(());
         }

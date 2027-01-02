@@ -7,7 +7,7 @@ impl Solver<'_> {
         match value {
             Constant::Integer(i) => Fact::int(Interval::point(i)),
             Constant::Text(s) => Fact {
-                text: Some(s),
+                literal: Some(crate::Literal::Text(s)),
                 ..Fact::of(Kind::Str)
             },
             Constant::Object(id) => Fact::of(Kind::Namespace(id)),

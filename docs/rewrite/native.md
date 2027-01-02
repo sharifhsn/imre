@@ -230,3 +230,34 @@ losing its target. Forwarding and binding a method now have separate
 verified operations. A focused run with AddressSanitizer also passed
 seven cases covering read, replacement, deletion, Unicode and huge
 bounds. The system collector itself was not instrumented.
+
+## Bytes and sequence construction
+
+A byte value and a UTF-8 string use the same two-word immutable span
+ABI with distinct logical and physical types. Joins and repetition
+preserve the operand kind. Scalar byte indexing and iteration zero
+extend to a word. Slices of stride one borrow the backing allocation.
+A strided byte result needs one exact-size atomic allocation for two
+or more items. Length, ordering, membership, homogeneous table keys and
+bound prefix/suffix tests preserve embedded NUL and arbitrary bytes.
+Binary-only quoting needs no Unicode printable table.
+
+List and set construction, list extension and byte packing share typed
+source traversal. Fixed-length lists, tuples, ranges and byte strings
+fill known-size outputs directly where possible. Stateful cursors
+consume in order, stop at invalid items and use growing storage when
+the final count is unknown. List self-extension retains the original
+length. Byte counts check the CPython 3.14 LP64 header limit before
+allocation. Element values must be in 0 through 255 in either integer
+mode. Word mode applies its usual conversion first. Explicit encodings,
+the complete buffer protocol, `__bytes__`, observable byte identity and
+custom index conversion remain outside this subset.
+
+Validation against CPython 3.14.5 used 288 single-file cases and
+22 package cases at O0 and O3 with UBSan in both policies. Nine targeted
+ASan plus UBSan cases include all 256 octets and an additional matrix
+of 363 source and bound combinations, each checked with five needles
+and four slice strides. The native arithmetic suite again passed 5,646
+pairs with 33 checks at O0, O3 and UBSan. The Rust suites passed 117
+tests and strict Clippy. Sanitizers instrument generated code. They do
+not cover the prebuilt collector internals.

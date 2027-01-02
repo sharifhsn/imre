@@ -208,8 +208,8 @@ static inline double as_double(integer x) {
     if (mpz_sizeinbase(x.z,2)>1024) fail("OverflowError","int too large to convert to float");
     return big_ratio(x,small(1));
 }
-static inline integer parse_integer(text s) {
-    decimal d=parse_decimal(s);
+static inline integer parse_integer(text s, bool binary) {
+    decimal d=parse_decimal(s,binary);
     if (!d.overflow) return small(d.low);
     char *buf=atomic_heap((size_t)s.n+1);
     size_t n=0;
@@ -219,7 +219,7 @@ static inline integer parse_integer(text s) {
     }
     buf[n]=0;
     mpz_ptr z=fresh_z();
-    if (mpz_set_str(z,buf,10)) invalid_int(s);
+    if (mpz_set_str(z,buf,10)) invalid_int(s,binary);
     return normalize(z);
 }
 static inline integer literal_integer(const char *s) {

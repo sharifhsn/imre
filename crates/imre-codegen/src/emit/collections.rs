@@ -16,6 +16,7 @@ impl Emit<'_> {
                 format!("{f}(({s}).start,({s}).stop,({s}).step)")
             }
             Layout::Text => format!("text_len({})", x.code),
+            Layout::Bytes => format!("({}).n", x.code),
             other
                 if let Some(name) = other
                     .exact_kind()
@@ -100,6 +101,13 @@ impl Emit<'_> {
             Index | SetIndex => {
                 let s = &src().code;
                 match self.layout(src().ty) {
+                    Layout::Bytes if args.len() == 2 => {
+                        let item = View::new(
+                            Ty::WORD,
+                            format!("byte_at({s},{})", self.as_index(&args[1])?),
+                        );
+                        self.convert(&item, dst.ty)?
+                    }
                     Layout::Text if args.len() == 2 => {
                         format!("text_at({s},{})", self.as_index(&args[1])?)
                     }
@@ -206,97 +214,6 @@ impl Emit<'_> {
 }
 
 impl Emit<'_> {
-    pub(super) fn construct(&self, args: &[View], dst: &View, out: &mut String) -> ResultC<String> {
-        let v = &dst.code;
-        let id = t(dst.ty);
-        match (self.layout(dst.ty), args) {
-            (Layout::List(_), []) => Ok(format!("new_{id}(0)")),
-            (Layout::Dict(..) | Layout::Set(_), []) => Ok(format!("new_{id}()")),
-            (Layout::List(elem), [x]) => {
-                let s = &x.code;
-                match self.layout(x.ty) {
-                    Layout::Range(n) => {
-                        let local = format!("r_{v}");
-                        let value =
-                            self.convert(&View::new(*n, format!("{local}.start")), *elem)?;
-                        let count = self.length(x)?;
-                        writeln!(
-                            out,
-                            " word count_{v}={count}; {v}=new_{id}(count_{v}); {} {local}={s};",
-                            t(x.ty)
-                        )
-                        .unwrap();
-                        writeln!(out," {v}->n=count_{v}; for(word i=0;i<count_{v};i++) {{ {v}->data[i]={value};").unwrap();
-                        if *n == Ty::WORD {
-                            // Every consumed index fits. The unused final step
-                            // may cross either signed boundary.
-                            writeln!(out, " {local}.start=add64({local}.start,{local}.step);")
-                                .unwrap();
-                        } else {
-                            writeln!(
-                                out,
-                                " if(i+1<{v}->n) {local}.start=int_add({local}.start,{local}.step);"
-                            )
-                            .unwrap();
-                        }
-                        out.push_str(" }\n");
-                    }
-                    Layout::List(a) => {
-                        let value = self.convert(&View::new(*a, format!("{s}->data[i]")), *elem)?;
-                        writeln!(out," {v}=new_{id}({s}->n); {v}->n={s}->n; for (word i=0;i<{s}->n;i++) {v}->data[i]={value};").unwrap();
-                    }
-                    _ => {
-                        writeln!(out, " {v}=new_{id}(0);").unwrap();
-                        self.extend(dst, x, *elem, out)?;
-                    }
-                }
-                Ok(v.clone())
-            }
-            _ => Err("unsupported collection construction".into()),
-        }
-    }
-
-    fn extend(&self, dst: &View, x: &View, elem: Ty, out: &mut String) -> ResultC<()> {
-        let s = &x.code;
-        let v = &dst.code;
-        let id = t(dst.ty);
-        match self.layout(x.ty) {
-            Layout::List(_) => {
-                writeln!(out, " {{ {id} extended;").unwrap();
-                self.sequence(
-                    imre_analysis::ListOp::Extend,
-                    &[dst.clone(), x.clone()],
-                    &View::new(dst.ty, "extended"),
-                    false,
-                    out,
-                )?;
-                out.push_str(" }\n");
-            }
-            Layout::Iterator { item, .. } => {
-                let step = self.step_ty(*item)?;
-                let value = self.convert(&View::new(*item, "step.item"), elem)?;
-                writeln!(out," for (;;) {{ {} step=advance_{}({s}); if (!step.ready) break; append_{id}({v},{value}); }}",t(step),t(x.ty)).unwrap();
-            }
-            Layout::Tuple(parts) => {
-                for (i, &ty) in parts.iter().enumerate() {
-                    let value = self.convert(&View::new(ty, format!("{s}.a{i}")), elem)?;
-                    writeln!(out, " append_{id}({v},{value});").unwrap();
-                }
-            }
-            Layout::Text => {
-                let value = self.convert(&View::new(Ty::TEXT, "ch"), elem)?;
-                writeln!(out," for(word i=0;i<{s}.n;) {{ text ch=text_next({s},&i); append_{id}({v},{value}); }}").unwrap();
-            }
-            _ => {
-                return Err(format!(
-                    "unsupported source for list extension: {:?}",
-                    self.layout(x.ty)
-                ));
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn member(
         &self,
         m: Member,
@@ -309,7 +226,11 @@ impl Emit<'_> {
         let s = &x.code;
         let params = &args[1..];
         match (self.layout(x.ty), m, params) {
-            (Layout::Target(_, Ty::TEXT), Member::Affix(direction), [needle, bounds @ ..]) => {
+            (
+                Layout::Target(_, Ty::TEXT | Ty::BYTES),
+                Member::Affix(direction),
+                [needle, bounds @ ..],
+            ) => {
                 return self.affix(direction, x, needle, bounds, dst, out);
             }
             (Layout::List(item), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
@@ -343,6 +264,30 @@ impl Emit<'_> {
 
     pub(super) fn contains(&self, key: &View, container: &View) -> ResultC<String> {
         match self.layout(container.ty) {
+            Layout::Text | Layout::Bytes if key.ty == container.ty => {
+                Ok(format!("span_contains({},{})", container.code, key.code))
+            }
+            Layout::Bytes if key.ty.integer() => {
+                let byte = if key.ty == Ty::INTEGER {
+                    format!("int_bound({})", key.code)
+                } else {
+                    key.code.clone()
+                };
+                Ok(format!("contains_byte({},{byte})", container.code))
+            }
+            Layout::Bytes | Layout::Text => {
+                let kind = self
+                    .layout(key.ty)
+                    .exact_kind()
+                    .and_then(imre_analysis::Kind::noncallable)
+                    .ok_or("unsupported containment needle")?;
+                let message = if container.ty == Ty::BYTES {
+                    format!("a bytes-like object is required, not '{kind}'")
+                } else {
+                    format!("'in <string>' requires string as left operand, not {kind}")
+                };
+                Ok(format!(r#"(fail("TypeError","{message}"),false)"#))
+            }
             Layout::Dict(k, _) | Layout::Set(k) => Ok(format!(
                 "(find_{}({},{})>=0)",
                 t(container.ty),

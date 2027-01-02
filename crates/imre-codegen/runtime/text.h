@@ -1,4 +1,4 @@
-// Managed UTF-8 buffers have an explicit length. No operation depends
+// Managed UTF-8 and raw buffers have an explicit length. No operation depends
 // on NUL termination and none modifies an already published string.
 static text join_text(size_t n,const text parts[]) {
     word total=0;
@@ -15,12 +15,12 @@ static text join_text(size_t n,const text parts[]) {
     }
     return (text){p,total};
 }
-static text repeat_text(text s,word count) {
+static text repeat_text(text s,word count,bool binary) {
     if (count<=0 || !s.n) return (text){"",0};
     if (count==1) return s;
     word total;
     if (__builtin_mul_overflow(s.n,count,&total))
-        fail("OverflowError","repeated string is too long");
+        fail("OverflowError",binary ? "repeated bytes are too long" : "repeated string is too long");
     char *p=atomic_heap((size_t)total);
     memcpy(p,s.p,(size_t)s.n);
     for (word done=s.n;done<total;) {

@@ -33,6 +33,7 @@ impl Frame {
             | Op::Int(_)
             | Op::Float(_)
             | Op::Str(_)
+            | Op::Bytes(_)
             | Op::Unbound(_) => true,
             Op::ReadLocal(_) => !self.fact(args[0]).has(Kind::Unbound),
             Op::Truth | Op::Unary(Unary::Not) => matches!(

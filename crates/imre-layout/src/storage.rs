@@ -15,6 +15,18 @@ impl Ty {
     pub const TEXT: Self = Self(6);
     pub const ARGV: Self = Self(7);
     pub const UNBOUND: Self = Self(8);
+    pub const BYTES: Self = Self(9);
+
+    pub fn span(self) -> bool {
+        matches!(self, Self::TEXT | Self::BYTES)
+    }
+    pub fn affix_receiver(method: imre_analysis::Affix) -> Self {
+        if method.binary {
+            Self::BYTES
+        } else {
+            Self::TEXT
+        }
+    }
 
     pub fn index(self) -> usize {
         self.0 as usize
@@ -72,6 +84,7 @@ pub enum Layout {
     Integer,
     Float,
     Text,
+    Bytes,
     Argv,
     Unbound,
     Record(Class),
@@ -100,6 +113,7 @@ impl Layout {
             Self::Word | Self::Integer => Kind::Int,
             Self::Float => Kind::Float,
             Self::Text => Kind::Str,
+            Self::Bytes => Kind::Bytes,
             Self::Argv => Kind::Argv,
             Self::Target(k, _) => *k,
             Self::Slice(_) => Kind::Slice,
@@ -139,6 +153,7 @@ impl Default for Types {
             Layout::Text,
             Layout::Argv,
             Layout::Unbound,
+            Layout::Bytes,
         ] {
             types.insert(layout);
         }

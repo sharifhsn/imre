@@ -19,34 +19,40 @@ macro_rules! index {
 }
 
 index!(
-    File, Symbol, Func, Class, Keywords, BlockId, Value, EdgeId, DataId
+    File, Symbol, Func, Class, Keywords, BlockId, Value, EdgeId, DataId, Blob
 );
 
-#[derive(Default, Clone, Debug)]
-pub struct Names {
-    lookup: HashMap<Arc<str>, Symbol>,
-    rows: Vec<Arc<str>>,
-}
-
-impl Names {
-    pub fn intern(&mut self, s: &str) -> Symbol {
-        if let Some(existing) = self.find(s) {
-            return existing;
+/// Text names and binary literals share the interning algorithm but
+/// have different typed IDs. Invalid UTF-8 never enters a Symbol.
+macro_rules! pool {
+    ($name:ident,$id:ident,$item:ty) => {
+        #[derive(Default, Clone, Debug)]
+        pub struct $name {
+            lookup: HashMap<Arc<$item>, $id>,
+            rows: Vec<Arc<$item>>,
         }
-        let id = Symbol::at(self.rows.len());
-        let key = Arc::<str>::from(s);
-        self.lookup.insert(key.clone(), id);
-        self.rows.push(key);
-        id
-    }
-
-    pub fn find(&self, s: &str) -> Option<Symbol> {
-        self.lookup.get(s).copied()
-    }
-    pub fn get(&self, s: Symbol) -> &str {
-        &self.rows[s.index()]
-    }
-    pub fn contains(&self, s: Symbol) -> bool {
-        s.index() < self.rows.len()
-    }
+        impl $name {
+            pub fn intern(&mut self, s: &$item) -> $id {
+                if let Some(existing) = self.find(s) {
+                    return existing;
+                }
+                let id = $id::at(self.rows.len());
+                let key = Arc::<$item>::from(s);
+                self.lookup.insert(key.clone(), id);
+                self.rows.push(key);
+                id
+            }
+            pub fn find(&self, s: &$item) -> Option<$id> {
+                self.lookup.get(s).copied()
+            }
+            pub fn get(&self, s: $id) -> &$item {
+                &self.rows[s.index()]
+            }
+            pub fn contains(&self, s: $id) -> bool {
+                s.index() < self.rows.len()
+            }
+        }
+    };
 }
+pool!(Names, Symbol, str);
+pool!(BinaryLiterals, Blob, [u8]);

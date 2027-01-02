@@ -121,6 +121,10 @@ impl Emit<'_> {
                 )
                 .unwrap();
             }
+            Layout::Bytes => {
+                let next = value(Ty::WORD, format!("((word)(unsigned char){s}.p[{i}])"))?;
+                writeln!(out, " if ({i}>={s}.n) return step; {v}={next}; {i}++;").unwrap();
+            }
             Layout::Text => {
                 let next = value(Ty::TEXT, format!("text_next({s},&{i})"))?;
                 writeln!(out, " if ({i}>={s}.n) return step; {v}={next};").unwrap();

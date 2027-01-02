@@ -111,8 +111,8 @@ int main(void) {
     long n;
     while(scanf("%2047s %2047s %ld",aa,bb,&n)==3){
         text sa={aa,(word)strlen(aa)},sb={bb,(word)strlen(bb)};
-        integer a=parse_integer(sa), b=parse_integer(sb), count=small(n);
-        word x=parse_decimal(sa).low, y=parse_decimal(sb).low;
+        integer a=parse_integer(sa,false), b=parse_integer(sb,false), count=small(n);
+        word x=parse_decimal(sa,false).low, y=parse_decimal(sb,false).low;
         if (!y) y=1;
         double f=ratio64(x,y),g=int_div(a,b);
         W(add64(x,y)); W(sub64(x,y)); W(mul64(x,y)); W(neg64(x));

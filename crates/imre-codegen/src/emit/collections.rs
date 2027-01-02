@@ -99,7 +99,7 @@ impl Emit<'_> {
                 }
                 return Ok(());
             }
-            Index | SetIndex => {
+            Index(mode) | SetIndex(mode) => {
                 let s = &src().code;
                 match self.layout(src().ty) {
                     Layout::Bytes if args.len() == 2 => {
@@ -138,7 +138,14 @@ impl Emit<'_> {
                     Layout::List(elem) => {
                         let index = self.as_index(&args[1])?;
                         let at = format!("i_{v}");
-                        writeln!(out, " word {at}=checked_index({index},{s}->n);").unwrap();
+                        use imre_layout::Bounds;
+                        let position = match mode {
+                            Bounds::Checked => format!("checked_index({index},{s}->n)"),
+                            Bounds::Forward => index,
+                            Bounds::FromEnd => format!("({index})+{s}->n"),
+                            Bounds::Either => format!("({index})<0?({index})+{s}->n:({index})"),
+                        };
+                        writeln!(out, " word {at}={position};").unwrap();
                         let address = format!("{s}->data[{at}]");
                         if let Some(value) = args.get(2) {
                             writeln!(out, " {address}={};", self.convert(value, *elem)?).unwrap();
@@ -176,13 +183,18 @@ impl Emit<'_> {
                     }
                 }
             }
-            Unpack(count) => {
-                let n = self.length(src())?;
-                writeln!(
-                    out,
-                    " if ({n}!={count}) fail(\"ValueError\",\"unpack count mismatch\");"
-                )
-                .unwrap();
+            Unpack {
+                arity: count,
+                exact,
+            } => {
+                if !*exact {
+                    let n = self.length(src())?;
+                    writeln!(
+                        out,
+                        " if ({n}!={count}) fail(\"ValueError\",\"unpack count mismatch\");"
+                    )
+                    .unwrap();
+                }
                 self.convert(src(), dst.ty)?
             }
             Project(i) => {

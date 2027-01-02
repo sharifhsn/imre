@@ -325,3 +325,25 @@ from an unsatisfied type dependency.
 Individual dictionary deletions, the associated order holes and
 mutation checks, reverse iteration and full set operations on views
 remain outside this implementation.
+
+## Bounds at physical selection
+
+For a stable list all allocation alternatives have a length cell and no
+unknown effect or possible resize. The shared exposure summary includes
+writes through other parameters, calls, captures and stored references.
+Replacing individual items alone preserves shape. Element reads and
+writes use the length lower bound over **every** possible receiver. If
+the minimum is `n`, any integer interval inside `[-n,n)` is safe.
+Positive indices can be used directly. A strictly negative interval
+uses the actual length of the selected object. A mixed interval needs
+one sign test. Adding a negative word to a nonnegative length cannot
+overflow. Unknown or wider intervals keep the checked path, including
+arbitrary precision conversion. Unpacking needs a singleton length
+equal to the arity. A minimum by itself does not suffice.
+
+The physical verifier replays these queries against the solved revision
+and checks native scalar operands before allowing a direct offset. Tests
+change a signed decision to a forward one and forge an exact size across
+a resizing call. Both corrupt plans must fail verification. This costing
+rule is identical in Python and wrap64. Wrapping an integer supplies no
+evidence of a valid index.

@@ -767,3 +767,14 @@ costs of maintaining order for misses and removal. In a closed program
 a dictionary used only for lookup needs no secondary index. Choose once
 after joining aliases. Retain a common probe and equality rule so layout
 selection cannot change numeric membership.
+
+### Stable lengths and checked access
+
+[Julia 56673](https://github.com/JuliaLang/julia/pull/56673) separates
+the correctness of a bounds check, propagation of caller assumptions
+and the semantics of traversing unequal arrays. Imre never transfers
+one input's length to another. [LLVM 235161](https://github.com/llvm/llvm-project/pull/235161)
+explores proving inequalities across both arms of a disjunction. Joins
+of differently sized lists can still establish safe access via the
+shortest candidate. The same join is insufficient to erase unpack
+arity checks or to compute the normalized offset of a negative index.

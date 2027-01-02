@@ -122,11 +122,14 @@ pub enum Action {
     Sequence(imre_analysis::ListOp),
     Set,
     Dict,
-    Index,
+    Index(Bounds),
     TupleBoundsError,
     Section(Box<imre_analysis::Section>),
-    SetIndex,
-    Unpack(u32),
+    SetIndex(Bounds),
+    Unpack {
+        arity: u32,
+        exact: bool,
+    },
     Project(u32),
     Iterator,
     ReuseIterator,
@@ -790,10 +793,25 @@ impl Selector<'_> {
                         Action::TupleBoundsError
                     }
                 }
-                _ => Action::Index,
+                _ => Action::Index(Bounds::select(
+                    self.a,
+                    frame.fact(args[0]),
+                    frame.fact(args[1]),
+                )),
             },
-            Op::SetIndex => Action::SetIndex,
-            Op::Unpack(n) => Action::Unpack(n),
+            Op::SetIndex => Action::SetIndex(Bounds::select(
+                self.a,
+                frame.fact(args[0]),
+                frame.fact(args[1]),
+            )),
+            Op::Unpack(n) => Action::Unpack {
+                arity: n,
+                exact: self
+                    .a
+                    .stable_length(frame.fact(args[0]))
+                    .and_then(|n| n.single())
+                    == Some(i64::from(n)),
+            },
             Op::Project(i) => Action::Project(i),
             Op::Iter if frame.fact(args[0]).kind() == Some(Kind::Iterator) => Action::ReuseIterator,
             Op::Iter => Action::Iterator,
@@ -806,11 +824,56 @@ impl Selector<'_> {
         {
             return Err("erased call targets need runtime identity".into());
         }
+        let evidence = match action {
+            Action::Index(Bounds::Checked)
+            | Action::SetIndex(Bounds::Checked)
+            | Action::Unpack { exact: false, .. } => Evidence::Checked,
+            Action::Index(_) | Action::SetIndex(_) | Action::Unpack { .. } => Evidence::Proven,
+            _ => evidence,
+        };
         Ok(Inst {
             ty,
             action,
             evidence,
             allocation: crate::Allocation::None,
         })
+    }
+}
+
+/// Normalize a scalar list index exactly once. All unchecked choices
+/// require the full interval to fit the shortest possible live list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bounds {
+    Checked,
+    Forward,
+    FromEnd,
+    Either,
+}
+impl Bounds {
+    pub(crate) fn select(
+        a: &Analysis,
+        object: &imre_analysis::Fact,
+        index: &imre_analysis::Fact,
+    ) -> Self {
+        if object.kind() != Some(Kind::List) || !index.kind().is_some_and(Kind::integer) {
+            return Self::Checked;
+        }
+        let (Some(n), Some(lo), Some(hi)) = (
+            a.stable_length(object).and_then(|x| x.min),
+            index.interval.min,
+            index.interval.max,
+        ) else {
+            return Self::Checked;
+        };
+        if n <= 0 || lo < -n || hi >= n {
+            return Self::Checked;
+        }
+        if lo >= 0 {
+            Self::Forward
+        } else if hi < 0 {
+            Self::FromEnd
+        } else {
+            Self::Either
+        }
     }
 }

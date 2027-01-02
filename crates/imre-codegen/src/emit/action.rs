@@ -515,8 +515,19 @@ impl Emit<'_> {
                 }
             }
             Section(plan) => return self.section(plan, args, result, out),
-            Tuple | List | ListBuilder(_) | Set | Dict | Index | SetIndex | Unpack(_)
-            | Project(_) | Iterator | Advance | Ready | Item => {
+            Tuple
+            | List
+            | ListBuilder(_)
+            | Set
+            | Dict
+            | Index(_)
+            | SetIndex(_)
+            | Unpack { .. }
+            | Project(_)
+            | Iterator
+            | Advance
+            | Ready
+            | Item => {
                 return self.collection(
                     &inst.action,
                     args,

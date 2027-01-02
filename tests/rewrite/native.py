@@ -24,6 +24,40 @@ def lines(*rows):
 
 
 SAME = {
+    "index-common-min": """
+        def replace(a,i):
+            a[-1]=a[i]+a[0]
+            a[i]=a[1]+a[-2]
+            return a[0]+a[1]+a[-1]
+        print(replace([6,9],-2),replace([6,8,10],1))
+    """,
+    "index-exact-unpack": """
+        def coordinates(p):
+            x,y,z=p
+            p[0]=y
+            p[-1]=x
+            return z+y
+        points=[[10,20,30],[0,2,4],[1,-2,9]]
+        for p in points:
+            print(coordinates(p),p[-3],p[-1])
+    """,
+    "index-grow-via-alias": """
+        def grow(a):
+            a.append(a[-1]+1)
+        def change(a):
+            b=a
+            grow(b)
+            x,y,z=a
+            return x+y+a[-1]+z
+        print(change([11,13]))
+    """,
+    "index-left-or-right": """
+        def read(a,k):
+            return a[k]
+        x=[4,5,6,7]
+        for i in range(-4,4):print(read(x,i))
+        print(x[True],x[False])
+    """,
     "view-keyword-order": """
         def read(**kwargs):
             for k,v in kwargs.items():print(k,v)
@@ -2622,6 +2656,37 @@ CASES = {
     ),
 }
 ERRORS = {
+    "index-shrunk-inside-call": ("""
+        def shrink(b):
+            b.pop()
+        def last(a):
+            shrink(a)
+            return a[1]
+        print(last([3,7]))
+    """, "IndexError"),
+    "index-assign-after-shrink": ("""
+        def shrink(b):
+            b.pop()
+        a=[1,2]
+        shrink(a)
+        a[-2]=9
+        print(a[-1])
+    """, "IndexError"),
+    "index-unpack-alias": ("""
+        def resize(a):
+            a.append(5)
+        a=[3,4]
+        b=a
+        resize(b)
+        x,y=a
+        print(x,y)
+    """, "ValueError"),
+    "index-common-min-error": ("""
+        def read(a):
+            return a[-3]
+        print(read([1,2,3]))
+        print(read([7,8]))
+    """, "IndexError"),
     "dict-view-mutation": (
         """
         d={1:10,2:20}

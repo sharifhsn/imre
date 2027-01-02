@@ -42,13 +42,8 @@ impl Solver<'_> {
                 let n = self.each(src, Place::Length);
                 if n.bottom() {
                     None
-                } else if n.kind() == Some(Kind::Int) {
-                    Some(Interval::new(
-                        n.interval.min.unwrap_or(0),
-                        n.interval.max.unwrap_or(i64::MAX),
-                    ))
                 } else {
-                    Some(Interval::LENGTH)
+                    Some(n.length_bounds().unwrap_or(Interval::LENGTH))
                 }
             }
             _ => {

@@ -1,4 +1,4 @@
-use crate::{Action, Layout, NumberPath, Plan, Ty};
+use crate::{Action, Bounds, Evidence, Layout, NumberPath, Plan, Ty};
 use imre_analysis::{Input, Kind, Place};
 use imre_ir::{Body, Func, Op, Problem, Term, Unwind};
 
@@ -115,6 +115,45 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         return Err(err("missing exceptional edge".into()));
                     }
                     match &inst.action {
+                        Action::Index(mode) | Action::SetIndex(mode) => {
+                            let valid = match inst.action {
+                                Action::Index(_) => body.op(v) == Op::Index && args.len() == 2,
+                                _ => body.op(v) == Op::SetIndex && args.len() == 3,
+                            };
+                            if !valid
+                                || (*mode != Bounds::Checked
+                                    && (inst.evidence != Evidence::Proven
+                                        || !matches!(
+                                            p.types.get(plan.ty(args[0])),
+                                            Layout::List(_)
+                                        )
+                                        || !plan.ty(args[1]).small()
+                                        || *mode
+                                            != Bounds::select(
+                                                a,
+                                                frame.fact(args[0]),
+                                                frame.fact(args[1]),
+                                            )))
+                            {
+                                return Err(err("list access lacks a stable bound".into()));
+                            }
+                        }
+                        Action::Unpack { arity, exact } => {
+                            if body.op(v) != Op::Unpack(*arity)
+                                || args.len() != 1
+                                || (*exact
+                                    && (inst.evidence != Evidence::Proven
+                                        || !matches!(
+                                            p.types.get(plan.ty(args[0])),
+                                            Layout::List(_) | Layout::Tuple(_)
+                                        )
+                                        || a.stable_length(frame.fact(args[0]))
+                                            .and_then(|n| n.single())
+                                            != Some(i64::from(*arity))))
+                            {
+                                return Err(err("unpacking lacks an exact size".into()));
+                            }
+                        }
                         Action::Truncate => {
                             if body.op(v) != Op::Call
                                 || args.len() != 2

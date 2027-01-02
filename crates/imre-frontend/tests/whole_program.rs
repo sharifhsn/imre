@@ -1219,3 +1219,92 @@ fn order_and_view_identity_are_independent_storage_observations() {
             .contains("ordered mapping")
     );
 }
+
+#[test]
+fn bounds_use_the_shortest_stable_alias_and_index_sign() {
+    use imre_layout::{Action, Bounds};
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let p = program(
+            "def change(a,i):\n a[-1]=a[0]+a[i]\n return a[2]\nprint(change([1,2],-2),change([3,4,5],1))",
+        );
+        let a = solve(&p, mode);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let body = plan.bodies[1].as_mut().unwrap();
+        let mut found = Vec::new();
+        for i in body.values.iter().flatten() {
+            match i.action {
+                Action::Index(bounds) => found.push(bounds),
+                Action::SetIndex(bounds) => assert_eq!(bounds, Bounds::FromEnd),
+                _ => {}
+            }
+        }
+        assert_eq!(found, [Bounds::Forward, Bounds::Either, Bounds::Checked]);
+        let i = body
+            .values
+            .iter_mut()
+            .flatten()
+            .find(|i| matches!(i.action, Action::Index(Bounds::Either)))
+            .unwrap();
+        i.action = Action::Index(Bounds::Forward);
+        assert!(
+            imre_layout::check(&plan)
+                .unwrap_err()
+                .message
+                .contains("stable bound")
+        );
+    }
+}
+
+#[test]
+fn resize_through_an_alias_keeps_subscript_and_unpack_checks() {
+    use imre_layout::{Action, Bounds, Evidence};
+    for resize in [false, true] {
+        let op = if resize { "b.append(7)" } else { "b[1]=7" };
+        let p = program(&format!(
+            "def change(b):{op}\ndef read(a):\n change(a)\n x,y=a\n return x+y+a[1]\nprint(read([3,4]))"
+        ));
+        let a = solve(&p, Integers::Python);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let body = plan.bodies[2].as_mut().unwrap();
+        let idx = body
+            .values
+            .iter()
+            .flatten()
+            .find_map(|i| {
+                if let Action::Index(b) = i.action {
+                    Some(b)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            idx,
+            if resize {
+                Bounds::Checked
+            } else {
+                Bounds::Forward
+            }
+        );
+        let inst = body
+            .values
+            .iter_mut()
+            .flatten()
+            .find(|i| matches!(i.action, Action::Unpack { .. }))
+            .unwrap();
+        assert!(matches!(inst.action,Action::Unpack{arity:2,exact} if exact!=resize));
+        if resize {
+            inst.evidence = Evidence::Proven;
+            inst.action = Action::Unpack {
+                arity: 2,
+                exact: true,
+            };
+            assert!(
+                imre_layout::check(&plan)
+                    .unwrap_err()
+                    .message
+                    .contains("exact size")
+            );
+        }
+    }
+}

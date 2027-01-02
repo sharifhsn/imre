@@ -1013,3 +1013,23 @@ and 25,052,323. The saved compiler used 20,656,457 and 20,656,487.
 The portable Codon profiling build used 36,522,949. Native Codon
 supplied the timed results. Candidate binaries measured 26,128 and
 25,536 bytes, with RSS probes of 1,280 and 1,152 KiB.
+
+### Removing bounds with a stable shape
+
+Repeat the above comparisons with the matching ordered candidate
+directory as `--previous`. Results are `nb-bounds` (30 pairs) and
+`nb-bounds-long` (24 pairs). The longer run used the earlier empty
+iteration proof. After narrowing that proof the default application
+executable was byte identical. No N-body code changed.
+
+| Steps | Policy | Ordered loop ms | Bounds loop ms | Codon loop ms | Loop wins vs ordered / Codon | Process ms vs Codon |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | Python | 3.443 | 3.186 | 3.215 | 25 / 16 | 5.216 vs 11.018 |
+| 10,000 | wrap64 | 3.306 | 3.030 | 3.175 | 22 / 18 | 4.789 vs 10.970 |
+| 200,000 | Python | 64.879 | 61.117 | 61.118 | 16 / 13 | 63.255 vs 69.576 |
+| 200,000 | wrap64 | 66.403 | 60.392 | 61.840 | 23 / 15 | 62.678 vs 70.418 |
+
+Long guest instruction counts fell from 487,918,336 to 426,115,079
+and from 484,848,011 to 422,848,052. The process probes and binary
+sizes were unchanged. The nearly tied long execution medians give
+insufficient evidence for a general lead over Codon.

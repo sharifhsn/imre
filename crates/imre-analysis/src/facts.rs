@@ -253,6 +253,33 @@ impl Analysis {
         self.memory.get(&place).cloned().unwrap_or_default()
     }
 
+    /// Bounds that hold at every use of this list. Never base a physical
+    /// access on a partial answer from the subscribing solver. A missing
+    /// allocation, unknown effect or possible resize defeats this proof.
+    pub fn stable_length(&self, source: &Fact) -> Option<crate::Interval> {
+        match source.kind()? {
+            Kind::Tuple(n) => Some(crate::Interval::point(i64::from(n))),
+            Kind::List => {
+                let roots = source.sites.as_slice()?;
+                if roots.is_empty() {
+                    return None;
+                }
+                let mut answer = None;
+                for &root in roots {
+                    let info = self.exposure.get(&root)?;
+                    if info.resized || info.unknown || self.value(root).kind() != Some(Kind::List) {
+                        return None;
+                    }
+                    let n = self.memory.get(&Place::Length(root))?.length_bounds()?;
+                    answer =
+                        Some(answer.map_or(n, |acc: crate::Interval| acc.union(n, false, false)));
+                }
+                answer
+            }
+            _ => None,
+        }
+    }
+
     /// Stored payloads. Mapping iteration yields keys instead.
     pub fn elements(&self, sites: &Choices<Site>) -> Fact {
         read_sites(sites, self.policy.wrap(), |s| self.slot(Place::Element(s)))
@@ -279,6 +306,15 @@ pub(crate) fn read_sites(
 }
 
 impl Fact {
+    pub(crate) fn length_bounds(&self) -> Option<crate::Interval> {
+        if self.kind() != Some(Kind::Int) {
+            return None;
+        }
+        let lo = self.interval.min.unwrap_or(0).max(0);
+        let hi = self.interval.max.unwrap_or(i64::MAX);
+        (lo <= hi).then(|| crate::Interval::new(lo, hi))
+    }
+
     /// The structural iteration rule is the same for a subscribing
     /// fixed-point query and a consumer of the final solution. Immutable
     /// spans have an item type even when no allocation site exists.

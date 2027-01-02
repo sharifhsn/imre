@@ -1939,3 +1939,33 @@ wins against Codon were 5/6 and 6/6, against the respective baselines
 3/6 and 6/6. Host speeds varied substantially even within one batch.
 These are provisional timing advantages, especially for default mode.
 The two policy batches cannot establish a relative policy speedup.
+
+## Original Mandelbrot at 4096
+
+[Six rounds](mandelbrot-4096/mandelbrot) on CPU 4 used the original
+`bench/codon/mandelbrot.py` at e0cf82cc6 without refresh.py's edits.
+CPython 3.14.5 on CPU 3 produced 1189854432 in 3,234.39 s. Its [reference
+key](mandelbrot-4096/mandelbrot/oracle.json) includes the interpreter,
+source and arguments. All three outputs matched on every run.
+
+| Program | Process median s | Inner median s | Separate peak KiB | Faster than Codon |
+|---|---:|---:|---:|---:|
+| Default | 35.44 | 35.37 | 17,664 | 6/6 |
+| wrap64 | 37.38 | 36.78 | 132,480 | 6/6 |
+| Codon | 76.59 | 76.11 | 138,472 | — |
+
+The constant-width policy retains wider pixel storage. These measurements
+use the compiler from the compact list work at f3b772550. Other cores
+were active. Compare the interleaved backends within this batch. The
+single Python run supplies correctness and an indicative process time.
+
+```sh
+mkdir -p "$INPUT/mandelbrot"
+cp "$CHECKOUT/bench/codon/mandelbrot.py" "$INPUT/mandelbrot/python.py"
+taskset -c 4 python3.14 -B benchmarks/integer_modes.py --apps "$INPUT" \
+  --compiler "$IMRE" --clang "$CLANG" --codon "$CODON" --output "$OUT" \
+  --case mandelbrot --rounds 6 --skip-instructions
+```
+
+To reuse a recorded oracle, pass `--oracles "$ORACLES"` with the matching
+keyed JSON saved as `$ORACLES/mandelbrot.json`. An empty cache runs Python.

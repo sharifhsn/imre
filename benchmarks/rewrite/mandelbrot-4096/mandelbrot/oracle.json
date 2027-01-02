@@ -1,0 +1,12 @@
+{
+  "key": {
+    "source": "32f389d6ec0d9f79ae81d6b29562726201ad1e5a78702c3feb1835dac8004e77",
+    "cpython": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304",
+    "version": "3.14.5 (main, Jun  2 2026, 22:25:17) [Clang 22.1.3 ]",
+    "input": null,
+    "args": []
+  },
+  "payload": "MTE4OTg1NDQzMg==",
+  "sha256": "2b7f7a9fbce26783d9b97a25013ca5d553fdb807d4423f6da3994a8ba4de7ee7",
+  "image": null
+}

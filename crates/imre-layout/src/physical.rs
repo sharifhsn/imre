@@ -119,6 +119,7 @@ pub enum Action {
     Handles,
     Exception,
     ActiveError,
+    StopValue,
     Sent,
     Matches(imre_ir::Alternative),
     FitsIndex(u32),
@@ -211,6 +212,7 @@ pub struct Plan<'a> {
     pub types: Types,
     pub bodies: Vec<Option<BodyPlan>>,
     pub slots: BTreeMap<Place, Ty>,
+    pub stop_value: Option<Ty>,
     pub buffers: BTreeMap<Site, crate::Buffer>,
     pub regions: BTreeMap<Class, crate::Region>,
     pub reuse: BTreeMap<crate::ReuseSite, crate::Reuse>,
@@ -335,7 +337,9 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         }
         let function = Func::at(index);
         let body = &p.function(function).body;
-        let result = if frame.result.bottom() {
+        let result = if frame.erased_return().is_some() {
+            Ty::ERASED
+        } else if frame.result.bottom() {
             Ty::NONE
         } else {
             select.choose(&frame.result).map_err(global)?
@@ -388,6 +392,12 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         store_choices: BTreeMap::new(),
         program: p,
         analysis: a,
+        stop_value: a
+            .memory
+            .get(&Place::StopValue)
+            .map(|v| select.choose(v))
+            .transpose()
+            .map_err(global)?,
         types: select.types,
         bodies,
         slots,
@@ -628,6 +638,7 @@ impl Selector<'_> {
                 (Op::Get(n), k) if imre_analysis::FunctionView::missing(k, self.p.name(n)) => {
                     Action::MissingAttribute(n)
                 }
+                (Op::Get(n), Kind::Exception) if self.p.name(n) == "value" => Action::StopValue,
                 (Op::Get(n), Kind::Record(c)) => self.attribute(c, n, true)?,
                 (Op::Get(n), Kind::Class(c)) => self.attribute(c, n, false)?,
                 (Op::Get(n) | Op::Set(n) | Op::Delete(n), Kind::None) => {
@@ -661,7 +672,9 @@ impl Selector<'_> {
             };
             let completion = self.choose(&self.a.completion(fact))?;
             self.types.insert(Layout::Step { item, completion })
-        } else if op == Op::Param && self.p.function(site.function).unused_pack(site.value) {
+        } else if frame.erased_copy(site.value)
+            || (op == Op::Param && self.p.function(site.function).unused_pack(site.value))
+        {
             Ty::ERASED
         } else {
             self.choose(fact)?
@@ -766,6 +779,12 @@ impl Selector<'_> {
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Get(n)
+                if frame.fact(args[0]).kind() == Some(Kind::Exception)
+                    && self.p.name(n) == "value" =>
+            {
+                Action::StopValue
+            }
             Op::Get(n)
                 if let Some(k) = frame.fact(args[0]).kind()
                     && let Some(m) = imre_analysis::PropertyMember::resolve(k, self.p.name(n)) =>

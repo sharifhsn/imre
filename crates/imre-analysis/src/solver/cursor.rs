@@ -81,7 +81,7 @@ impl Solver<'_> {
         if action != Close {
             self.effect(Obs::RaiseStop);
         }
-        self.advance(&cursor);
+        self.advance_observing(&cursor, action != Close);
         if action == Next {
             return self.next_item(site, &cursor);
         }
@@ -165,6 +165,7 @@ impl Solver<'_> {
             function: f,
             block: imre_ir::Body::ENTRY,
         });
+        self.out.frames[f.index()].require_result();
         for (&formal, input) in params.iter().zip(&actuals) {
             self.publish(Key::Value(Site::new(f, formal)), input);
         }
@@ -179,29 +180,61 @@ impl Solver<'_> {
         n
     }
 
+    pub(super) fn observes_stop(&mut self) -> bool {
+        self.watch(Key::Memory(Place::StopValue));
+        self.out.memory.contains_key(&Place::StopValue)
+    }
+
+    pub(super) fn stop_value(&mut self, value: &Fact) {
+        self.observe_roots(value, Obs::Escape);
+        self.publish(Key::Memory(Place::StopValue), value);
+    }
+
     /// Register actual consumption apart from binding a lazy function.
     /// Source lanes are stored once and can alias other consumers.
     pub(super) fn advance(&mut self, source: &Fact) {
+        self.advance_observing(source, false);
+    }
+
+    /// An explicit next/send/throw can expose the first exhausted lane.
+    /// A strict map consumes exhaustion to check lengths. Keep both visits
+    /// when the same cursor is reachable by a strict and an ordinary path.
+    pub(super) fn advance_observing(&mut self, source: &Fact, expose: bool) {
         let Some(roots) = source.sites.as_slice() else {
             return self.effect(Obs::Opaque);
         };
-        let mut pending = roots.to_vec();
+        let mut pending: Vec<_> = roots.iter().map(|&s| (s, expose)).collect();
         let mut seen = std::collections::BTreeSet::new();
-        while let Some(root) = pending.pop() {
-            if !seen.insert(root) {
+        while let Some((root, mut expose)) = pending.pop() {
+            if !seen.insert((root, expose)) {
                 continue;
             }
             self.effect(Obs::Advance(root));
             let n = match self.out.adapters.get(&root) {
-                Some(Adapter::Generator(f)) => {
+                Some(&Adapter::Generator(f)) => {
+                    if expose {
+                        self.out.raised_completions.insert(f);
+                        if self.observes_stop() {
+                            self.watch(Key::Return(f));
+                            self.stop_value(&self.out.frame(f).result.clone());
+                        }
+                    }
                     self.out.frames[self.current.function.index()]
                         .resumes
                         .entry(self.instruction)
                         .or_default()
-                        .insert(*f);
+                        .insert(f);
                     continue;
                 }
-                Some(&Adapter::Map(f)) => self.apply_map(root, f),
+                Some(&Adapter::Map(f)) => {
+                    if expose {
+                        let body = &self.p.function(root.function).body;
+                        let flag = Site::new(root.function, body.args(root.value)[1]);
+                        self.watch(Key::Value(flag));
+                        expose = self.out.value(flag).truth() != Some(true);
+                    }
+                    self.apply_map(root, f)
+                }
                 Some(Adapter::Enumerate) => 1,
                 Some(Adapter::Zip(n)) => *n,
                 None => continue,
@@ -210,7 +243,7 @@ impl Solver<'_> {
                 let lane = self.read(Place::Lane(root, i));
                 if lane.has(Kind::Iterator) {
                     if let Some(children) = lane.sites.as_slice() {
-                        pending.extend(children);
+                        pending.extend(children.iter().map(|&s| (s, expose)));
                     } else {
                         self.effect(Obs::Opaque);
                     }

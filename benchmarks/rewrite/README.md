@@ -1606,3 +1606,28 @@ For timed compiler comparisons omit `--inventory`. The default path
 still checks stable summaries, complete fact dumps, diagnostic digests
 and input fingerprints, and fails on nonequivalent builds. An inventory
 performs one probe per compiler and records differences explicitly.
+
+### Exact return values on the Black graph
+
+Repeat the property inventory above with `34a3a4032` as the before
+compiler and the revision adding [black-returned.json](black-returned.json)
+as the after compiler. Keep the same inputs, affinity and `--inventory`.
+The input digests and the complete diagnostic difference are in that file.
+The command runs unmodified Black on CPython and performs Imre analysis.
+It does not measure native formatting.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions, including versions | 406 | 400 |
+| Total functions, including versions | 12,374 | 12,368 |
+| Calls | 2,038 | 2,038 |
+| Abstract slots | 13,846 | 13,960 |
+| Issues | 990 | 953 |
+| Distinct diagnostic lines | 937 | 900 |
+| Unresolved property accessors | 37 | 0 |
+
+Exactly 37 distinct errors disappeared. None appeared or changed
+multiplicity. The optimizer needs six fewer function versions. More
+property slots receive concrete values. A separate 31-getter example
+with a decorator that sets a function attribute resolves all 31 getters
+but still needs writable function storage to generate an executable.

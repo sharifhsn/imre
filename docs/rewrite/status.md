@@ -1040,3 +1040,15 @@ byte-identical to the preceding checkpoint, two policies each for Go,
 primes, float, N-body, spectral norm, Fannkuch and sum.
 The [Black inventory](../../benchmarks/rewrite/README.md#property-access-on-the-black-dependency-graph)
 records both coverage gains and new failures.
+
+### Normal-return identity and typed exhaustion
+
+The complete property checkpoint passed 702 CPython comparisons across
+the two native suites at O0 and O3 with UBSan and both integer policies.
+The next checkpoint preserves actual arguments on successful returns
+and carries typed `StopIteration.value` where observed. All 212 targeted
+Rust tests, strict Clippy, and the 24 new CPython cases passed. The new
+native cases ran at both levels and both policies with ASan and UBSan.
+The warm compiler rebuild took 13.88 s on two CPUs. The 14 application
+binaries remained byte-identical. See [Black inventory](../../benchmarks/rewrite/README.md#exact-return-values-on-the-black-graph)
+for the 37 eliminated diagnostics and remaining limitations.

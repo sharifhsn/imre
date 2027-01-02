@@ -147,6 +147,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             Action::FunctionAttribute(view) => matches!(body.op(v), Op::Get(n)
                                 if imre_analysis::FunctionView::attribute(kind, p.program.name(n)) == Some(*view)),
                             Action::Member(m) => kind == Kind::Member(*m),
+                            Action::StopValue => kind == Kind::Exception,
                             Action::Load(Place::Field(c, _))
                             | Action::Store(Place::Field(c, _))
                             | Action::Delete(Place::Field(c, _)) => kind == Kind::Record(*c),
@@ -293,6 +294,17 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 ) =>
                         {
                             return Err(err("inconsistent type() alternatives".into()));
+                        }
+                        Action::StopValue => {
+                            if !matches!(body.op(v),Op::Get(n) if p.program.name(n) == "value")
+                                || input_type() != Ty::EXCEPTION
+                            {
+                                return Err(err("invalid StopIteration.value access".into()));
+                            }
+                            let ty = p
+                                .stop_value
+                                .ok_or_else(|| err("missing StopIteration.value layout".into()))?;
+                            conversion(p, ty, inst.ty).map_err(err)?;
                         }
                         Action::ActiveError
                             if body.op(v) != Op::ActiveError
@@ -711,6 +723,18 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             for (&input, &param) in call.inputs.iter().zip(params) {
                                 let dst = target.ty(param);
                                 let src = match input {
+                                    Input::Value(_)
+                                        if dst == Ty::ERASED
+                                            && a.frame(call.callee).erased_return()
+                                                == Some(param) =>
+                                    {
+                                        if target.result != Ty::ERASED
+                                            || a.frame(call.callee).returned_value(call).is_none()
+                                        {
+                                            return Err(err("erased passthrough requires an available caller value".into()));
+                                        }
+                                        continue;
+                                    }
                                     Input::Varargs | Input::Kwargs if dst == Ty::ERASED => {
                                         if !p.program.function(call.callee).unused_pack(param) {
                                             return Err(err("erased a live argument pack".into()));
@@ -760,7 +784,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 conversion(p, src, target.ty(param)).map_err(err)?;
                             }
                             if matches!(inst.action, Action::Direct(_)) {
-                                conversion(p, target.result, inst.ty).map_err(err)?;
+                                let src = a
+                                    .frame(call.callee)
+                                    .returned_value(call)
+                                    .map_or(target.result, |v| plan.ty(v));
+                                conversion(p, src, inst.ty).map_err(err)?;
                             }
                         }
                         Action::Section(plan_section) => {

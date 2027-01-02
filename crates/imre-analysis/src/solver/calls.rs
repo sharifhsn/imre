@@ -307,6 +307,10 @@ impl Solver<'_> {
             };
             self.publish(Key::Value(root), &fact);
         }
+        let actual = self.out.frame(callee).returned_value(&call);
+        if actual.is_none() {
+            self.out.frames[callee.index()].require_result();
+        }
         let calls = self.out.frames[site.function.index()]
             .calls
             .entry(site.value)
@@ -318,7 +322,15 @@ impl Solver<'_> {
             return self.generator(site, callee);
         }
         self.watch(Key::Return(callee));
-        let result = self.out.frame(callee).result.clone();
+        let result = &self.out.frame(callee).result;
+        if !result.bottom()
+            && let Some(value) = actual
+        {
+            // Keep the original call and its effects. Project only its
+            // successful result, after all supplied arguments have run.
+            return self.operand(value);
+        }
+        let result = result.clone();
         if result.bottom() && self.out.value(site).bottom() {
             // A function with no syntactic return has no normal payload.
             // Cycles with unresolved returns must still be diagnosed.
@@ -447,9 +459,15 @@ impl Solver<'_> {
                 }
                 value
             }
-            Error(_) => {
+            Error(k) => {
                 if args.len() > 1 {
                     return self.unknown(site, "multiple exception arguments");
+                }
+                if k == imre_ir::ErrorClass::StopIteration
+                    && let [value] = args
+                    && self.observes_stop()
+                {
+                    self.stop_value(value);
                 }
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Exception)
@@ -652,7 +670,7 @@ impl Solver<'_> {
                 if args.len() == 1 {
                     self.effect(Obs::RaiseStop);
                 }
-                self.advance(&args[0]);
+                self.advance_observing(&args[0], args.len() == 1);
                 let mut value = self.next_item(site, &args[0]);
                 if let Some(fallback) = args.get(1) {
                     value.join(fallback, false, wrap);

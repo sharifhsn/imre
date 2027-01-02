@@ -116,7 +116,12 @@ impl Emit<'_> {
                     Presentation::Str
                 };
                 let detail = self.formatted(mode, x)?;
-                unwind::error(k, &detail)
+                let error = unwind::error(k, &detail);
+                if k == ErrorClass::StopIteration {
+                    self.capture_stop(error, x)?
+                } else {
+                    error
+                }
             }
             (Slice, _) => self.slice_value(args, ty)?,
             (Next, [cursor] | [cursor, _]) => {

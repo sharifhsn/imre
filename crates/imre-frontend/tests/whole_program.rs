@@ -2210,3 +2210,69 @@ fn property_name_storage_requires_publication_and_observation() {
         assert_eq!(shape.payload != Ty::ERASED, cell, "{body}");
     }
 }
+
+#[test]
+fn erased_transport_still_typechecks_native_consumers() {
+    use imre_layout::Ty;
+    let mut text = String::from("def keep(x):\n print(1)\n return x\n");
+    for i in 0..24 {
+        text.push_str(&format!("@keep\ndef f{i}():return {i}\n"));
+    }
+    text.push_str("print(f7(), f23())");
+    let p = program(&text);
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let f = Func::new(1);
+    let arg = p.function(f).body.params(Body::ENTRY)[0];
+    assert_eq!(a.frame(f).erased_return(), Some(arg));
+    assert_eq!(plan.body(f).ty(arg), Ty::ERASED);
+    assert_eq!(plan.body(f).result, Ty::ERASED);
+}
+
+#[test]
+fn completion_visibility_is_independent_of_payload_demand() {
+    for (expr, exposed) in [
+        ("next(it)", true),
+        ("it.__next__()", true),
+        ("next(enumerate(it))", true),
+        ("next(zip([1,2],it))", true),
+        ("next(it,0)", false),
+        ("next(enumerate(it),0)", false),
+        ("list(it)", false),
+    ] {
+        let p = program(&format!(
+            "def gen():\n yield 1\n return 77\nit=gen()\n{expr}"
+        ));
+        let a = solve(&p, Integers::Python);
+        assert_eq!(
+            a.raised_completions.contains(&Func::new(1)),
+            exposed,
+            "{expr}"
+        );
+        assert!(!a.memory.contains_key(&Place::StopValue), "{expr}");
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert!(plan.stop_value.is_none());
+    }
+}
+
+#[test]
+fn a_live_value_read_tracks_later_producers_and_rejects_a_missing_payload_layout() {
+    let p = program(
+        "def g():\n yield 1\n return 42\ndef observe(err):\n print(err.value)\nobserve(StopIteration())\ntry:\n next(enumerate(g()))\nexcept StopIteration as e:\n observe(e)\n",
+    );
+    let a = solve(&p, Integers::Python);
+    let value = a.slot(Place::StopValue);
+    assert!(value.has(Kind::None) && value.has(Kind::Int));
+    assert_eq!(value.interval.single(), Some(42));
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    assert!(matches!(
+        plan.types.get(plan.stop_value.take().unwrap()),
+        imre_layout::Layout::Variant(_)
+    ));
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("missing StopIteration.value layout")
+    );
+}

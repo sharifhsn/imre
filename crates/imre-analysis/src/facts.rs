@@ -31,6 +31,9 @@ pub enum Section {
 pub enum Place {
     /// Immutable implicit input to the current activation.
     HandledError,
+    /// Layout of the optional, per-exception StopIteration.value payload.
+    /// Created only by a live read. Never a shared runtime value.
+    StopValue,
     /// The output stream and the completion value have different types.
     /// All call sites for one native version share its stream contract.
     Yielded(Func),
@@ -123,6 +126,7 @@ pub struct Frame {
     /// Structural aliases in this activation. Computed only for live
     /// functions. Refinements still belong to individual SSA rows.
     origins: Box<[Value]>,
+    pub(crate) returned: Option<crate::returned::Returned>,
     pub values: Vec<Fact>,
     pub blocks: Vec<bool>,
     pub edges: Vec<bool>,
@@ -162,6 +166,7 @@ impl Frame {
     pub(crate) fn allocate(&mut self, body: &imre_ir::Body) {
         debug_assert!(self.blocks.is_empty());
         self.origins = body.origins().into_boxed_slice();
+        self.returned = self.find_return(body);
         self.values.resize_with(body.values().len(), Fact::default);
         self.blocks.resize(body.blocks().len(), false);
         self.edges.resize(body.edges().len(), false);
@@ -239,6 +244,8 @@ pub struct Analysis {
     /// Mapping allocations whose key order can be observed by a live consumer.
     pub ordered: BTreeSet<Site>,
     pub cursor_classes: BTreeMap<Site, crate::ClassShape>,
+    /// Generators whose completion can escape through explicit iteration.
+    pub raised_completions: BTreeSet<Func>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
     pub projections: BTreeMap<Site, Projection>,
     pub properties: crate::Properties,
@@ -275,6 +282,7 @@ impl Analysis {
             deleted: BTreeSet::new(),
             calls: crate::CallGraph::default(),
             frames,
+            raised_completions: BTreeSet::new(),
             ordered: BTreeSet::new(),
             cursor_classes: BTreeMap::new(),
             adapters: BTreeMap::new(),

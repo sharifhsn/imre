@@ -73,13 +73,7 @@ impl Emit<'_> {
         } else {
             ""
         };
-        if matches!(
-            self.layout(ty),
-            Layout::Iterator {
-                source: Traversal::Map { .. } | Traversal::Generator(_),
-                ..
-            }
-        ) {
+        if matches!(self.layout(ty), Layout::Iterator {source,..} if self.forwards_stop(source)) {
             format!("advance_{}({expr}{extra},{propagate})", t(ty))
         } else {
             format!("advance_{}({expr}{extra})", t(ty))
@@ -348,11 +342,9 @@ impl Emit<'_> {
                     self.formatted(Presentation::Str, arm)
                 }
             })?;
-            writeln!(
-                out,
-                r#" if ({completion}.returned) raise_error(make_error("StopIteration",{text}));"#
-            )
-            .unwrap();
+            let error =
+                self.capture_stop(unwind::error(ErrorClass::StopIteration, &text), value)?;
+            writeln!(out, r#" if ({completion}.returned) raise_error({error});"#).unwrap();
         }
         Ok(())
     }

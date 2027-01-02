@@ -117,7 +117,18 @@ impl Emit<'_> {
         Ok(())
     }
 
-    pub(super) fn cursor_helpers(&self, out: &mut String, modules: &abi::Modules) -> ResultC<()> {
+    pub(super) fn forwards_stop(&self, source: &Traversal) -> bool {
+        match source {
+            Traversal::Generator(_) | Traversal::Map { .. } => true,
+            Traversal::Sequence(_) => false,
+            Traversal::Enumerate { .. } | Traversal::Zip(_) => source
+                .inputs()
+                .iter()
+                .any(|&t| matches!(self.layout(t), Layout::Iterator { .. })),
+        }
+    }
+
+    pub(super) fn cursor_helpers(&self, out: &mut String) -> ResultC<()> {
         for (ty, layout) in self.p.types.rows() {
             let Layout::Iterator { source, item, .. } = layout else {
                 continue;
@@ -130,7 +141,7 @@ impl Emit<'_> {
             } else {
                 ""
             };
-            let stop = if matches!(source, Traversal::Map { .. } | Traversal::Generator(_)) {
+            let stop = if self.forwards_stop(source) {
                 ", bool propagate"
             } else {
                 ""
@@ -153,7 +164,7 @@ impl Emit<'_> {
                     let sent =
                         self.convert(&View::new(Ty::NONE, "0"), self.p.generators[f].sent)?;
                     let done = self.p.generators[f].completion;
-                    if done != Ty::NONE && modules.stop_values.contains(&ty) {
+                    if done != Ty::NONE && self.p.analysis.raised_completions.contains(f) {
                         writeln!(out," struct completed_{cursor} completed={{0}}; step=resume_{cursor}(x,{sent},NULL,false,propagate?&completed:NULL{extra}); if (!step.ready && propagate) {{").unwrap();
                         self.raise_completion(
                             &View::new(done, "completed.value"),
@@ -374,7 +385,7 @@ impl Emit<'_> {
                 writeln!(
                     out,
                     " {step} nested{lane}={}; if (!nested{lane}.ready) return step; {v}={next};",
-                    self.advance(input, &s)
+                    self.advance_observing(input, &s, "propagate")
                 )
                 .unwrap();
             }

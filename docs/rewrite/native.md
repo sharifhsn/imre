@@ -736,15 +736,15 @@ possible StopIteration, including arbitrary user raises. Only callbacks
 with this capability need the selective catch. Bare `next` and a bound
 `__next__` preserve the error. Loops and `next` with a default consume it.
 Direct consumers mark generator completions observable through non-strict
-maps, including nested maps. Strict mode instead consumes exhaustion and
+maps, zip and enumerate, including nested adapters. Strict mode instead consumes exhaustion and
 probes later lanes only if the first ended, stopping at the first excess.
 Generator-only methods remain restricted to actual generator frames.
 
 Current limits include open-ended call targets, arbitrary user-defined
 iterator protocols and transport of an arbitrary exception object as the
-result of `yield from` a non-generator cursor. The native exception payload
-supports the tested textual stop messages. It does not yet implement the
-full Python `StopIteration.value` object interface.
+result of `yield from` a non-generator cursor. The typed completion path below covers explicit
+exhaustion and exception reads. It does not yet cover mutations of
+the exception's own attributes or `BaseException.args`.
 
 ## Caller-owned record regions
 
@@ -930,3 +930,33 @@ rewrite keeps the actual load, including its exceptional edge.
 Callbacks can still change the binding. A script that can replace
 importer-supplied metadata receives the original values before its
 first statement.
+
+## Normal returns and observed exhaustion
+
+All structural returns of an ordinary function must originate at the
+same formal to establish a return relation. Checked SSA reads and
+single-origin loops preserve it. A second origin on any edge prevents
+the proof even if that edge has not executed yet. Constructors and
+generator creation have different contracts. Only a supplied SSA value
+can be projected back into its caller. The call still runs, including
+writes, failures, unwinding and nontermination.
+
+The stronger payload erasure proof requires that every use transports
+the same value through checked reads, edges and returns. An actual
+consumer, implicit input, default or deferred map callback disables
+erasure. If the formal has widened beyond the finite domain, omit its
+specialization key and use the empty ABI for the formal, its copies and
+the result. The caller still has the original argument available on
+the success edge.
+
+Explicit `next` without a default, `__next__`, `send` and `throw`
+can expose a completed generator. The solver follows nested cursor lanes
+with an exposure bit and visits each pair at most once. A strict map
+swallows exhaustion of an input during its length check. Its own
+callback can still raise a visible `StopIteration`. A read of
+`exception.value` requests a bounded type for the participating payloads
+and registers escape effects on their roots. The shared type is an
+analysis fact. Each exception stores its own value. Repeated exhaustion
+produces None. A different exception raises AttributeError. When no
+such value is read, the exception ABI omits its payload pointer and the
+compiler emits neither capture nor lookup helpers.

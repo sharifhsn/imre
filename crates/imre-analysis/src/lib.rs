@@ -11,6 +11,7 @@ mod properties;
 pub use descriptor::FunctionView;
 pub use properties::{Properties, Property, PropertyInfo, PropertyMember, PropertySource};
 mod reflection;
+mod returned;
 pub use reflection::{ClassShape, ClassTest, Implicit, Metadata};
 mod constraint;
 mod relations;

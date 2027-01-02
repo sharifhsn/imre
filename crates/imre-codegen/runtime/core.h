@@ -21,10 +21,21 @@ static char **im_argv;
 
 // Only translation units with live catch regions use the unwind ABI.
 // A detail is a length-bearing text span. Never capture a scratch array.
-typedef struct { const char *name; text detail; bits identity; } im_error;
+typedef struct {
+    const char *name;
+    text detail;
+    bits identity;
+#ifdef IM_CAPTURE_STOP
+    struct im_stop *payload;
+#endif
+} im_error;
 static inline im_error make_error(const char *name,text detail) {
     static bits serial;
-    return (im_error){name,detail,++serial};
+    im_error e={0};
+    e.name=name;
+    e.detail=detail;
+    e.identity=++serial;
+    return e;
 }
 static _Noreturn __attribute__((cold)) void uncaught(im_error error) {
     fputs(error.name,stderr);

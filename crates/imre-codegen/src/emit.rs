@@ -136,7 +136,7 @@ fn translate(
         p,
         f: Program::ENTRY,
     }
-    .cursor_helpers(&mut out, &modules)
+    .cursor_helpers(&mut out)
     .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
     // An import is an ordered call. Enter the initializing state before
     // running the body so cycles see only bindings already written. Publish

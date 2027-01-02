@@ -135,6 +135,13 @@ impl Emit<'_> {
             Metadata(imre_analysis::Metadata::Class) => self.type_of(&args[0], dst)?,
             Metadata(key) => self.metadata_text(*key, &args[0])?,
             Exception => "pending".into(),
+            StopValue => self.convert(
+                &View::new(
+                    self.p.stop_value.ok_or("missing StopIteration payload")?,
+                    format!("im_stop_value({})", args[0].code),
+                ),
+                dst,
+            )?,
             Sent => "sent".into(),
             ActiveError => {
                 let text = "No active exception to reraise";
@@ -587,7 +594,10 @@ impl Emit<'_> {
                     _ => Err("expected an evaluated key".into()),
                 })?;
                 let ty = self.p.body(call.callee).result;
-                if ty == dst {
+                if let Some(source) = self.p.analysis.frame(call.callee).returned_value(call) {
+                    writeln!(out, " (void){code};").unwrap();
+                    self.convert(&self.view(source), dst)?
+                } else if ty == dst {
                     code
                 } else {
                     let result = format!("ret_{}", v.index());
@@ -751,6 +761,13 @@ impl Emit<'_> {
         for (&formal, &input) in params.iter().zip(&binding.inputs) {
             let ty = self.p.body(binding.callee).ty(formal);
             let view = match input {
+                Input::Value(_)
+                    if ty == Ty::ERASED
+                        && self.p.analysis.frame(binding.callee).erased_return()
+                            == Some(formal) =>
+                {
+                    View::new(ty, "0")
+                }
                 Input::Value(_) | Input::Instance | Input::Receiver => actual(input),
                 Input::Varargs | Input::Kwargs if ty == Ty::ERASED => View::new(ty, "0"),
                 Input::Varargs | Input::Kwargs => {

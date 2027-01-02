@@ -1,0 +1,89 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "d92dbc31dcd8e9dc3693d53a044d79976a31ba2374ca30da96545f8e544d0dfb",
+    "after": "acc637f5cff49dc20caf2a6059d0dadd2ee5d8a4c49efa082303d0acd3e9557e"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=406/12374 blocks=1896 calls=2038 slots=13846 issues=990",
+      "diagnostics": "81ba60aed83bff2b7192cc7660888b5af88afde9c282e48858d17439368608d4",
+      "statistics": "{ transfers: 3561, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 59443, subscriptions: 39863, widenings: 16, peak_queue: 275 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=400/12368 blocks=1890 calls=2038 slots=13960 issues=953",
+      "diagnostics": "a07d6081e3c0591625c09331b0948c8ebd9ee2b1e02e04771b56a095388d874e",
+      "statistics": "{ transfers: 3562, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 59511, subscriptions: 39850, widenings: 16, peak_queue: 271 }"
+    }
+  },
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "mode": "diagnostic inventory",
+  "changes": {
+    "distinct_before": 937,
+    "distinct_after": 900,
+    "unchanged_distinct": 900,
+    "disappeared": {
+      "<site>/click/types.py:245:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/packaging/specifiers.py:185:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:152:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:193:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:203:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:217:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:227:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:241:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:251:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:261:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:271:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:281:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:291:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:301:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:311:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:321:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:331:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:341:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:351:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:361:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:371:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:381:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:391:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:401:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:411:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:421:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:435:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:445:5: Imre: property accessor requires a resolved function or None": 1,
+      "<site>/platformdirs/api.py:455:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3512:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3517:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3526:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3615:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3620:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3625:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3630:5: Imre: property accessor requires a resolved function or None": 1,
+      "<stdlib>/typing.py:3635:5: Imre: property accessor requires a resolved function or None": 1
+    },
+    "appeared": {},
+    "changed_multiplicity": {}
+  }
+}

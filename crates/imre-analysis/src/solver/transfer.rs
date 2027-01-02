@@ -540,6 +540,12 @@ impl Solver<'_> {
         };
         for &k in tags {
             let item = match k {
+                Kind::Exception if label == "value" => {
+                    // Repeated exhaustion and ordinary iterators have no payload.
+                    self.publish(super::Key::Memory(Place::StopValue), &Fact::of(Kind::None));
+                    self.effect(Obs::Raise);
+                    self.read(Place::StopValue)
+                }
                 Kind::Iterator if label == "__class__" => self.cursor_types(site, object),
                 k if let Some(m) = crate::PropertyMember::resolve(k, label) => {
                     self.property_member(k, m)

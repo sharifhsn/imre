@@ -125,3 +125,24 @@ fn ordinary_calls_propagate_exhaustion_only_when_possible() {
         assert_eq!(a.frame(apply).can_raise_stop(), can_stop, "{expr}");
     }
 }
+
+#[test]
+fn paths_to_a_shared_cursor_remember_if_exhaustion_is_swallowed() {
+    for (expr, exposed) in [
+        ("next(map(f,it))", true),
+        ("next(map(f,it,strict=True))", false),
+        ("next(map(f,it),0)", false),
+        ("next(zip(map(f,it,strict=True),map(f,it)))", true),
+        ("next(zip(map(f,it),map(f,it,strict=True)))", true),
+    ] {
+        let (_, a, _) = run(&format!(
+            "def gen():\n yield 1\n return 77\ndef f(x):return x\nit=gen()\n{expr}"
+        ));
+        assert_eq!(
+            a.raised_completions.contains(&Func::new(1)),
+            exposed,
+            "{expr}"
+        );
+        assert!(!a.memory.contains_key(&Place::StopValue), "{expr}");
+    }
+}

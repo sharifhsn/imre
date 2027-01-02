@@ -97,6 +97,7 @@ fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> 
         .zip(&call.inputs)
     {
         match input {
+            Input::Value(_) if a.frame(call.callee).erased_return() == Some(param) => (),
             Input::Varargs | Input::Kwargs if target.unused_pack(param) => (),
             Input::Varargs => {
                 args.push(Shape::Kind(Kind::Tuple(call.positional().len() as u32)));

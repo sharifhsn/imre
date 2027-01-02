@@ -1287,3 +1287,39 @@ run in opposite directions. A conditional nested store precludes a
 permanent builtin. A successful dominating store with no deletion
 precludes falling back to that builtin. Neither proves which value a
 callback will leave in the slot.
+
+## What crosses a function boundary
+
+A function returning exactly one input has a useful contract even when the
+operation cannot be removed. Julia's [initial alias forwarding](https://github.com/JuliaLang/julia/pull/61158)
+and the corrections in [#63680](https://github.com/JuliaLang/julia/pull/63680)
+and [#64101](https://github.com/JuliaLang/julia/pull/64101) distinguish a
+relation to a particular value from a type bound. Propagating an alias to
+mutable storage through an intervening write can be wrong. Imre only
+projects an already evaluated argument on normal return. It never replays
+an expression or a field load. LLVM's [Attributor correction](https://github.com/llvm/llvm-project/pull/231616)
+is another reason to keep termination, escape, exceptions and memory
+effects independent.
+
+ty's [call-wide union constraints](https://github.com/astral-sh/ruff/pull/29236)
+and [recursive constructor specialization fix](https://github.com/astral-sh/ruff/pull/30510)
+address source typing and convergence. The exact SSA identity relation
+is independent of any annotation and applies even when the inferred
+formal admits arbitrarily many functions. Increasing the specialization
+budget in response to every new getter still loses that relation once the
+budget fills. The proof here is structural, finite, and computed once per
+activated frame.
+
+### Exhaustion as data
+
+ty [#27987](https://github.com/astral-sh/ruff/pull/27987) derives
+delegation channels from the cursor. CPython's unmerged
+[#165179](https://github.com/python/cpython/pull/165179) illustrates
+why unpacking a tuple return would corrupt a monitoring event. Imre
+preserves the whole value separately from the printable message.
+CPython [#162870](https://github.com/python/cpython/pull/162870) and
+[#162918](https://github.com/python/cpython/pull/162918) discuss
+exception chaining on generator return. The tested oracle here is
+CPython 3.14.5. Neither proposed change is a specification. The native
+payload retains value identity across rethrows but does not implement
+exception chaining or monitoring.

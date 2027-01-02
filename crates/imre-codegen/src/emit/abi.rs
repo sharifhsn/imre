@@ -4,7 +4,7 @@ use super::*;
 /// word-only code does not need declarations, startup or linkage for GMP.
 pub(super) struct Modules {
     pub(super) handlers: bool,
-    pub(super) stop_values: std::collections::BTreeSet<Ty>,
+    capture_stop: bool,
     caught_literals: bool,
     pub(super) heap: bool,
     pub(super) wide: bool,
@@ -74,7 +74,6 @@ impl Modules {
                     Action::Native(Builtin::Seed | Builtin::Random | Builtin::RandRange)
                 )
             });
-        let mut stop_values = std::collections::BTreeSet::new();
         let mut strings = false;
         let mut writer = false;
         let mut repr = false;
@@ -163,62 +162,6 @@ impl Modules {
                             );
                         }
                         Action::Member(Member::Affix(_)) => slices = true,
-                        Action::Member(Member::Cursor(
-                            imre_analysis::CursorOp::Send
-                            | imre_analysis::CursorOp::Throw
-                            | imre_analysis::CursorOp::Next,
-                        ))
-                        | Action::Native(Builtin::Next) => {
-                            // Direct next/send/throw can expose the string
-                            // of a generator's nonempty StopIteration.
-                            let args = body.args(Value::at(index));
-                            let operand = if matches!(i.action, Action::Native(_)) {
-                                (args.len() == 2).then(|| args[1])
-                            } else {
-                                args.first().copied()
-                            };
-                            if let Some(v) = operand {
-                                let mut todo = vec![plan.ty(v)];
-                                while let Some(ty) = todo.pop() {
-                                    if !stop_values.insert(ty) {
-                                        continue;
-                                    }
-                                    match p.types.get(ty) {
-                                        // A strict lane maps exhaustion to a
-                                        // length check and discards the value.
-                                        Iterator {
-                                            source: Traversal::Map { inputs, strict, .. },
-                                            ..
-                                        } if *strict != Some(true) => {
-                                            todo.extend(inputs.iter().copied())
-                                        }
-                                        Iterator {
-                                            source: Traversal::Generator(f),
-                                            ..
-                                        } => {
-                                            let completion = p.generators[f].completion;
-                                            if completion != Ty::NONE {
-                                                strings = true;
-                                                quote_bytes |= completion == Ty::BYTES;
-                                                sequence_format(
-                                                    &p.types,
-                                                    completion,
-                                                    false,
-                                                    &mut strings,
-                                                    &mut repr,
-                                                    &mut quote_bytes,
-                                                    &mut writer,
-                                                );
-                                            }
-                                        }
-                                        Variant(tags) => {
-                                            todo.extend(tags.iter().map(|&(_, part)| part))
-                                        }
-                                        _ => (),
-                                    }
-                                }
-                            }
-                        }
                         Action::Require(Contract::Text(Presentation::Ascii))
                         | Action::Format(Presentation::Ascii | Presentation::Repr)
                         | Action::Native(Builtin::Repr | Builtin::Ascii) => {
@@ -239,8 +182,25 @@ impl Modules {
                 }
             }
         }
+        for f in &p.analysis.raised_completions {
+            let completion = p.generators[f].completion;
+            if completion != Ty::NONE {
+                strings = true;
+                quote_bytes |= completion == Ty::BYTES;
+                sequence_format(
+                    &p.types,
+                    completion,
+                    false,
+                    &mut strings,
+                    &mut repr,
+                    &mut quote_bytes,
+                    &mut writer,
+                );
+            }
+        }
+        let capture_stop = p.stop_value.is_some();
         Self {
-            stop_values,
+            capture_stop,
             handlers,
             caught_literals,
             strings,
@@ -251,7 +211,14 @@ impl Modules {
             repr,
             quote_bytes,
             pack,
-            heap: heap || caught_literals || wide || strings || strided_text || quote_bytes || pack,
+            heap: heap
+                || capture_stop
+                || caught_literals
+                || wide
+                || strings
+                || strided_text
+                || quote_bytes
+                || pack,
             wide,
             random,
         }
@@ -265,6 +232,9 @@ impl Modules {
         }
         if self.caught_literals {
             out.push_str("#define IM_CAUGHT_LITERALS 1\n");
+        }
+        if self.capture_stop {
+            out.push_str("#define IM_CAPTURE_STOP 1\n");
         }
         out.push_str(include_str!("../../runtime/core.h"));
         if self.heap {
@@ -479,6 +449,33 @@ impl Modules {
             if info.unique && info.tracks_name() {
                 writeln!(out, "static word property_label_{};", id.index()).unwrap();
             }
+        }
+        if let Some(ty) = p.stop_value {
+            let id = t(ty);
+            let absent = Emit {
+                p,
+                f: Program::ENTRY,
+            }
+            .convert(&View::new(Ty::NONE, "0"), ty)?;
+            writeln!(
+                out,
+                r#"struct im_stop {{ {id} value; }};
+static inline im_error im_stop_error(im_error e, {id} value) {{
+    e.payload=(struct im_stop*)heap(sizeof(*e.payload));
+    e.payload->value=value;
+    return e;
+}}
+static inline {id} im_stop_value(im_error e) {{
+    if (strcmp(e.name,"StopIteration")) {{
+        size_t n=strlen(e.name)+64;
+        char *msg=(char*)heap(n);
+        snprintf(msg,n,"'%s' object has no attribute 'value'",e.name);
+        fail("AttributeError",msg);
+    }}
+    return e.payload?e.payload->value:({absent});
+}}"#
+            )
+            .unwrap();
         }
         for (&key, &ty) in &p.slots {
             if !matches!(key, Place::Field(..) | Place::Capture(..))

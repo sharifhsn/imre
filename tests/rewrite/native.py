@@ -25,6 +25,390 @@ def lines(*rows):
 
 
 SAME = {
+    "stop-constructed": """
+        a=StopIteration(7)
+        b=StopIteration("xyz")
+        print(a.value,b.value,StopIteration().value)
+        print(a.value,b.value,a,b)
+        try:
+            raise a
+        except StopIteration as c:
+            print(c is a,c.value)
+    """,
+    "stop-active": """
+        import sys
+        def nested():
+            print(sys.exception().value)
+        try:
+            try:
+                raise StopIteration(101)
+            except StopIteration as first:
+                nested()
+                try:
+                    raise StopIteration(27)
+                except StopIteration as second:
+                    print(second.value,first.value)
+                    nested()
+                raise
+        except Exception as last:
+            print(last.value)
+    """,
+    "stop-absent": """
+        try:
+            raise ValueError(9)
+        except ValueError as ex:
+            try:
+                print(ex.value)
+            except AttributeError as error:
+                print(error)
+    """,
+    "stop-repeated": """
+        def collect():
+            yield None
+            return (3,4)
+        it=collect()
+        next(it)
+        try: next(it)
+        except StopIteration as e: print(e.value, e)
+        try: next(it)
+        except StopIteration as e: print(e.value, e)
+        try: next(iter([]))
+        except StopIteration as e: print(e.value)
+    """,
+    "stop-container": """
+        def collect():
+            yield 1
+            return [1,2]
+        it=collect()
+        next(it)
+        try: next(it)
+        except StopIteration as e:
+            data=e.value
+            if data is not None:
+                data.append(7)
+            print(e.value, e.value is data)
+    """,
+    "stop-indexed": """
+        def source(n):
+            yield 10
+            return n
+        it=enumerate(source(12),5)
+        print(next(it))
+        try: next(it)
+        except StopIteration as e:
+            print(e.value,e)
+        other=zip(source(6),source(8))
+        print(next(other))
+        try: next(other)
+        except StopIteration as e:
+            print(e.value,e)
+    """,
+    "stop-nested": """
+        def source():
+            yield 20
+            return (1,"abc")
+        def f(x):return x
+        it=zip([1,2],enumerate(map(f,source())))
+        print(next(it))
+        try: next(it)
+        except StopIteration as e: print(e.value,e)
+        try: next(it)
+        except StopIteration as e: print(e.value)
+    """,
+    "stop-map-strict": """
+        def source(n):
+            yield 1
+            return n
+        def inc(x):return x+1
+        def run(strict):
+            it=map(inc,source(12),strict=strict)
+            print(next(it))
+            try: next(it)
+            except StopIteration as e: print(e.value, e)
+        run(False)
+        run(True)
+    """,
+    "stop-map-callback": """
+        def stop(x):
+            if x>0: raise StopIteration(x)
+            return x
+        it=enumerate(map(stop,[1,0],strict=True))
+        try: next(it)
+        except StopIteration as e:
+            print(e.value,e)
+        print(next(it))
+        print(next(it,99))
+    """,
+    "stop-send": """
+        def echo():
+            val=yield None
+            return val
+        e=echo()
+        next(e)
+        try: e.send(8)
+        except StopIteration as ex: print(ex.value)
+        try: e.send(9)
+        except StopIteration as ex: print(ex.value)
+    """,
+    "stop-throw": """
+        def work():
+            try: yield 4
+            except ValueError: return "handled"
+        g=work()
+        print(next(g))
+        try: g.throw(ValueError(3))
+        except StopIteration as e: print(e.value,e)
+    """,
+    "stop-early": """
+        def finish():
+            yield 0
+            return -11
+        g=finish()
+        print(next(g,None),next(g,10))
+        try: next(g)
+        except StopIteration as e: print(e.value)
+        print(StopIteration(True).value)
+    """,
+    "transport-functions": """
+        from sys import argv
+        def keep(item):
+            if len(argv)==0:
+                raise ValueError("unexpected")
+            return item
+        @keep
+        def f0(n): return n+0
+        @keep
+        def f1(n): return n+1
+        @keep
+        def f2(n): return n+2
+        @keep
+        def f3(n): return n+3
+        @keep
+        def f4(n): return n+4
+        @keep
+        def f5(n): return n+5
+        @keep
+        def f6(n): return n+6
+        @keep
+        def f7(n): return n+7
+        @keep
+        def f8(n): return n+8
+        @keep
+        def f9(n): return n+9
+        @keep
+        def f10(n): return n+10
+        @keep
+        def f11(n): return n+11
+        @keep
+        def f12(n): return n+12
+        @keep
+        def f13(n): return n+13
+        @keep
+        def f14(n): return n+14
+        @keep
+        def f15(n): return n+15
+        @keep
+        def f16(n): return n+16
+        @keep
+        def f17(n): return n+17
+        @keep
+        def f18(n): return n+18
+        @keep
+        def f19(n): return n+19
+        @keep
+        def f20(n): return n+20
+        @keep
+        def f21(n): return n+21
+        print(f0(2), f8(1), f15(4), f21(10))
+    """,
+    "transport-closures": """
+        def keep(x):
+            print("keep")
+            return x
+        def wrap(n):
+            @keep
+            def apply(value):
+                return n+value
+            return apply
+        a=wrap(1)
+        b=wrap(7)
+        print(a is b, a(9), b(9))
+    """,
+    "transport-effects": """
+        trace=[]
+        def keep(x, mark):
+            trace.append(mark)
+            if mark<0:
+                raise ValueError("stop")
+            return x
+        def call(mark):
+            trace.append(mark)
+            return mark+3
+        print(keep(call(1),call(2)))
+        try:
+            print(keep(call(7),call(-6)))
+        except ValueError as error:
+            print(error)
+        print(trace)
+    """,
+    "transport-joined": """
+        def keep(item, flag):
+            copy = item
+            while flag>0:
+                old = copy
+                flag -= 1
+                copy = old
+            if flag<0:
+                return item
+            return copy
+        print(keep(3,1), keep("ok",-1), keep(True,2))
+    """,
+    "transport-mutated": """
+        def append_one(x):
+            x.append(1)
+            return x
+        a=[3,4]
+        b=[9]
+        print(append_one(a) is a, append_one(b) is a)
+        print(a,b)
+    """,
+    "transport-not-alias": """
+        def maybe(x,y,on):
+            z = x
+            if on:
+                z=y
+            return z
+        print(maybe(1,3,True),maybe(8,6,False))
+    """,
+    "transport-reassign": """
+        def change(x,y):
+            old=x
+            x=y
+            return x
+        print(change(77,80),change("a","b"))
+    """,
+    "transport-kwargs": """
+        def keep(other, *, value=20):
+            print(other)
+            return value
+        print(keep("default"))
+        print(keep(value="abc",other="explicit"))
+        print(keep(value=33,other="other"))
+    """,
+    "transport-generator": """
+        def gen(item):
+            yield 5
+            return item
+        g=gen(12)
+        print(next(g))
+        try:
+            next(g)
+        except StopIteration as error:
+            print(error.value)
+    """,
+    "transport-records": """
+        def keep(x):
+            return x
+        class X0:
+            value=0
+        x0=keep(X0())
+        class X1:
+            value=1
+        x1=keep(X1())
+        class X2:
+            value=2
+        x2=keep(X2())
+        class X3:
+            value=3
+        x3=keep(X3())
+        class X4:
+            value=4
+        x4=keep(X4())
+        class X5:
+            value=5
+        x5=keep(X5())
+        class X6:
+            value=6
+        x6=keep(X6())
+        class X7:
+            value=7
+        x7=keep(X7())
+        class X8:
+            value=8
+        x8=keep(X8())
+        class X9:
+            value=9
+        x9=keep(X9())
+        class X10:
+            value=10
+        x10=keep(X10())
+        class X11:
+            value=11
+        x11=keep(X11())
+        class X12:
+            value=12
+        x12=keep(X12())
+        class X13:
+            value=13
+        x13=keep(X13())
+        class X14:
+            value=14
+        x14=keep(X14())
+        class X15:
+            value=15
+        x15=keep(X15())
+        class X16:
+            value=16
+        x16=keep(X16())
+        class X17:
+            value=17
+        x17=keep(X17())
+        class X18:
+            value=18
+        x18=keep(X18())
+        class X19:
+            value=19
+        x19=keep(X19())
+        class X20:
+            value=20
+        x20=keep(X20())
+        print(x0.value,x18.value,x20.value, x20 is x0)
+    """,
+    "transport-objects": """
+        class C:
+            def __init__(self,n):
+                self.n=n
+        def keep(x):
+            return x
+        x0=keep(C(0))
+        x1=keep(C(1))
+        x2=keep(C(2))
+        x3=keep(C(3))
+        x4=keep(C(4))
+        x5=keep(C(5))
+        x6=keep(C(6))
+        x7=keep(C(7))
+        x8=keep(C(8))
+        x9=keep(C(9))
+        x10=keep(C(10))
+        x11=keep(C(11))
+        x12=keep(C(12))
+        x13=keep(C(13))
+        x14=keep(C(14))
+        x15=keep(C(15))
+        x16=keep(C(16))
+        x17=keep(C(17))
+        x18=keep(C(18))
+        x19=keep(C(19))
+        x20=keep(C(20))
+        print(x0.n,x15.n,x20.n,x20 is x0)
+    """,
+    "transport-alternatives": """
+        def first(x,y):return x
+        def second(x,y):return y
+        def pick(f,x,y):return f(x,y)
+        print(pick(first,3,"a"),pick(second,8,"b"))
+    """,
     "global-reader-writer": """
         def read(): return len("abc")
         def write():

@@ -342,3 +342,78 @@ fn deferred_body_reads_matter_at_the_first_possible_execution() {
         }
     }
 }
+
+#[test]
+fn projected_results_keep_the_call_and_the_original_ssa_input() {
+    let text = "def decorate(flag, x):\n if flag:\n  print(1)\n  return x\n else:\n  a=x\n  return a\nprint(decorate(True,3),decorate(False,'ok'),decorate(False,42))";
+    let p = program(text);
+    let a = imre_analysis::analyze_verified(&p, Policy::default()).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    let frame = a.frame(Program::ENTRY);
+    let callee = Func::new(1);
+    assert!(
+        a.frame(callee)
+            .effects
+            .contains(&imre_analysis::Observation::External)
+    );
+    let mut count = 0;
+    for (&v, calls) in &frame.calls {
+        for call in calls.iter().filter(|c| c.callee == callee) {
+            let source = a
+                .frame(callee)
+                .returned_value(call)
+                .expect("same parameter on both exits");
+            assert_eq!(frame.fact(v), frame.fact(source));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn ambiguous_returns_and_generators_do_not_project_an_argument() {
+    for code in [
+        "if flag:\n  x=2\n return x",
+        "if flag:\n  return 2\n return x",
+        "yield x\n return x",
+        "while flag:\n  x=5\n  flag=False\n return x",
+        "return x+0",
+    ] {
+        let p = program(&format!("def change(flag,x):\n {code}\nchange(False,7)"));
+        let a = imre_analysis::analyze_verified(&p, Policy::default()).unwrap();
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+        let call = a
+            .frame(Program::ENTRY)
+            .calls
+            .values()
+            .flatten()
+            .next()
+            .unwrap();
+        assert!(
+            a.frame(call.callee).returned_value(call).is_none(),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn widened_transparent_parameter_needs_neither_a_union_nor_a_new_version() {
+    let mut text = String::from("def keep(value):\n print(1)\n return value\n");
+    for i in 0..35 {
+        text.push_str(&format!("@keep\ndef f{i}():return {i}\n"));
+    }
+    text.push_str("print(f24(),f34())");
+    let mut p = program(&text);
+    let (a, stats) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert_eq!(stats.versions, 0);
+    let f = Func::new(1);
+    let arg = p.function(f).body.params(imre_ir::Body::ENTRY)[0];
+    let frame = a.frame(f);
+    assert_eq!(frame.erased_return(), Some(arg));
+    assert!(
+        frame
+            .effects
+            .contains(&imre_analysis::Observation::External)
+    );
+}

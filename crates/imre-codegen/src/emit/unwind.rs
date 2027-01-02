@@ -2,6 +2,20 @@ use super::*;
 use imre_analysis::Kind;
 
 impl Emit<'_> {
+    /// Keep the original typed value, including references and aliases,
+    /// separate from the printable detail. The solver requests this channel
+    /// only when a live consumer reads the attribute.
+    pub(super) fn capture_stop(&self, error: String, source: &View) -> ResultC<String> {
+        if let Some(ty) = self.p.stop_value
+            && source.ty != Ty::NONE
+        {
+            let value = self.convert(source, ty)?;
+            Ok(format!("im_stop_error({error},{value})"))
+        } else {
+            Ok(error)
+        }
+    }
+
     /// A bare exception class is instantiated at the raise, not at lookup.
     pub(super) fn as_error(&self, value: &View) -> ResultC<String> {
         self.each(value, |x| {

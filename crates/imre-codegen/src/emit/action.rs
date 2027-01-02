@@ -171,6 +171,7 @@ impl Emit<'_> {
                 }
                 "0".into()
             }
+            Constant(c) => self.constant(*c, dst)?,
             Flag(b) => b.to_string(),
             Integer(n) => {
                 let raw = text(*n);

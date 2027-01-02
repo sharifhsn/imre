@@ -362,6 +362,31 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 conversion(p, target.result, inst.ty).map_err(err)?;
                             }
                         }
+                        Action::Constant(c) => {
+                            if !matches!(body.op(v), Op::Get(_) | Op::From(_))
+                                || a.projections.get(&site)
+                                    != Some(&imre_analysis::Projection::Constant(*c))
+                            {
+                                return Err(
+                                    err("constant projection has no matching proof".into()),
+                                );
+                            }
+                            check_constant(p, *c, inst.ty).map_err(err)?;
+                        }
+                        Action::Project(i) if matches!(body.op(v), Op::Get(_)) => {
+                            let Layout::Tuple(fields) = p.types.get(plan.ty(args[0])) else {
+                                return Err(err("named projection requires a tuple".into()));
+                            };
+                            let Some(&field) = fields.get(*i as usize) else {
+                                return Err(err("named projection is out of bounds".into()));
+                            };
+                            if a.projections.get(&site)
+                                != Some(&imre_analysis::Projection::Element(*i))
+                            {
+                                return Err(err("missing named projection proof".into()));
+                            }
+                            conversion(p, field, inst.ty).map_err(err)?;
+                        }
                         Action::Fallback => {
                             if body.op(v) != Op::Fallback {
                                 return Err(err("unexpected fallback".into()));
@@ -532,6 +557,29 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
         }
     }
     Ok(())
+}
+
+fn check_constant(p: &Plan<'_>, value: imre_ir::Constant, ty: Ty) -> Result<(), String> {
+    use imre_ir::Constant::*;
+    match value {
+        Integer(_) => conversion(p, Ty::WORD, ty),
+        Text(_) => conversion(p, Ty::TEXT, ty),
+        Object(id) => {
+            let data = p.program.catalog.object(id);
+            match p.types.get(ty) {
+                Layout::Target(Kind::Namespace(n), Ty::ERASED) if !data.sequence && *n == id => {
+                    Ok(())
+                }
+                Layout::Tuple(parts) if data.sequence && parts.len() == data.fields.len() => {
+                    for (&ty, &(_, item)) in parts.iter().zip(&data.fields) {
+                        check_constant(p, item, ty)?;
+                    }
+                    Ok(())
+                }
+                _ => Err("constant object has incompatible storage".into()),
+            }
+        }
+    }
 }
 
 fn conversion(p: &Plan<'_>, from: Ty, to: Ty) -> Result<(), String> {

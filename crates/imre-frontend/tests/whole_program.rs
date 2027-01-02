@@ -918,3 +918,42 @@ fn division_uses_semantic_signs_and_rejects_corrupt_proofs() {
         );
     }
 }
+
+#[test]
+fn system_objects_use_the_target_and_distinct_versions() {
+    let p = program(
+        "import sys\ndef impl():return sys.implementation.name\ndef lang():return sys.version_info.major\ndef build():return sys.implementation.version[0]\nprint(impl(),lang(),build())",
+    );
+    let a = solve(&p, Integers::Python);
+    assert_eq!(p.name(a.frames[1].result.text.unwrap()), "imre");
+    assert_eq!(a.frames[2].result.exact_int(), Some(3));
+    assert_eq!(
+        a.frames[3].result.exact_int(),
+        Some(env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap())
+    );
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let site = *a
+        .projections
+        .iter()
+        .find(|(_, entry)| matches!(entry, Projection::Constant(Constant::Text(_))))
+        .unwrap()
+        .0;
+    let b = plan.bodies[site.function.index()].as_mut().unwrap();
+    b.values[site.value.index()].as_mut().unwrap().action =
+        imre_layout::Action::Constant(Constant::Integer(42));
+    assert!(imre_layout::check(&plan).is_err());
+}
+
+#[test]
+fn later_tuple_inputs_reopen_the_guard() {
+    let p = program(
+        "def gate(x):\n if x<(3,15):return 1\n return 'no'\nprint(gate((3,14)),gate((3,15)))",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(a.frames[1].result.has(Kind::Int));
+    assert!(a.frames[1].result.has(Kind::Str));
+    let p = program(
+        "import sys\nif sys.version_info>=(3,15): failing()\nif sys.version_info<(3,14): failing()\nif sys.platform=='win32': windows()\nprint(8)",
+    );
+    solve(&p, Integers::Python);
+}

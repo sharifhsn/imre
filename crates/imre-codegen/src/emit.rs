@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 mod abi;
 mod action;
+mod catalog;
 mod collections;
 mod convert;
 mod cursor;

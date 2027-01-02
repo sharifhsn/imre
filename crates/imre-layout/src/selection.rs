@@ -187,7 +187,9 @@ impl<'a> Selector<'a> {
                 self.types.insert(Layout::Target(k, env))
             }
             Kind::Module(_) | Kind::ModuleRegistry => Ty::ERASED,
-            Kind::Native(_) | Kind::Class(_) => self.types.insert(Layout::Target(k, Ty::ERASED)),
+            Kind::Native(_) | Kind::Namespace(_) | Kind::Class(_) => {
+                self.types.insert(Layout::Target(k, Ty::ERASED))
+            }
             Kind::Range
             | Kind::Cell
             | Kind::Iterator

@@ -139,6 +139,7 @@ pub enum Kind {
     Native(Builtin),
     Member(Member),
     Module(Symbol),
+    Namespace(imre_ir::DataId),
     /// The shared import namespace. Access capabilities are selected per key.
     ModuleRegistry,
 }
@@ -169,7 +170,7 @@ impl Kind {
     pub fn singleton(self) -> bool {
         matches!(
             self,
-            Self::Module(_) | Self::ModuleRegistry | Self::Class(_)
+            Self::Module(_) | Self::ModuleRegistry | Self::Namespace(_) | Self::Class(_)
         )
     }
     pub fn integer(self) -> bool {
@@ -258,6 +259,7 @@ impl Fact {
             | Kind::Native(_)
             | Kind::Member(_)
             | Kind::Module(_)
+            | Kind::Namespace(_)
             | Kind::ModuleRegistry
             | Kind::Iterator => Some(true),
             _ => None,

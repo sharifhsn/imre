@@ -2,6 +2,14 @@ use crate::{Choices, Fact, Kind, Site};
 use imre_ir::{BlockId, Class, EdgeId, Func, Policy, Problem, Program, Symbol, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A field can be an immutable system constant or a positional
+/// projection from all the receiver's possible struct sequences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Constant(imre_ir::Constant),
+    Element(u32),
+}
+
 /// Abstract memory. All writes to an aliased location feed one cell.
 /// Fields are logical slots shared by all instances of a class. Collections
 /// keep allocation-site precision, including distinct tuple components.
@@ -146,6 +154,7 @@ pub struct Analysis {
     pub deleted: BTreeSet<Place>,
     pub frames: Vec<Frame>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
+    pub projections: BTreeMap<Site, Projection>,
     pub memory: BTreeMap<Place, Fact>,
     /// All instructions that can write elements after initial construction.
     pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
@@ -175,6 +184,7 @@ impl Analysis {
             calls: crate::CallGraph::default(),
             frames,
             adapters: BTreeMap::new(),
+            projections: BTreeMap::new(),
             memory: BTreeMap::new(),
             element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),

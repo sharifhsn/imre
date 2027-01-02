@@ -208,13 +208,9 @@ impl Solver<'_> {
                     };
                     eq.map(|b| b == (c == Compare::Is))
                 } else if let (Some(a), Some(b)) = (args[0].text, args[1].text) {
-                    match c {
-                        Compare::Eq => Some(a == b),
-                        Compare::Ne => Some(a != b),
-                        _ => None,
-                    }
+                    super::comparison::relation(self.p.name(a).cmp(self.p.name(b)), c)
                 } else {
-                    None
+                    self.tuple_compare(c, &args[0], &args[1])
                 };
                 Fact::boolean(truth)
             }
@@ -415,6 +411,16 @@ impl Solver<'_> {
                 Kind::Module(m) if self.p.modules.contains_key(&m) => {
                     self.read(Place::Global(self.p.modules[&m].file, name))
                 }
+                Kind::Module(m)
+                    if let Some(id) = self.p.catalog.module(m)
+                        && let Some(field) = self.static_field(site, id, name) =>
+                {
+                    field
+                }
+                Kind::Namespace(id) => self.static_field(site, id, name).unwrap_or_else(|| {
+                    self.unknown(site, format!("unresolved namespace member {label}"))
+                }),
+                Kind::Tuple(_) if let Some(field) = self.named_index(site, object, name) => field,
                 Kind::Module(m) => match (self.p.name(m), label) {
                     ("sys", "argv") => Fact::of(Kind::Argv),
                     ("sys", "modules") => Fact::of(Kind::ModuleRegistry),

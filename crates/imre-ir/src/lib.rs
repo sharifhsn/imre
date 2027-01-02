@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod catalog;
+pub use catalog::*;
 mod diagnostics;
 pub use diagnostics::Diagnostics;
 mod graph;
@@ -149,6 +151,7 @@ pub struct Module {
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub names: Names,
+    pub catalog: Catalog,
     pub files: Vec<Source>,
     pub modules: std::collections::BTreeMap<Symbol, Module>,
     pub functions: Vec<Function>,

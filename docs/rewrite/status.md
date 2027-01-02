@@ -616,3 +616,35 @@ After these changes the guarded reversal in Fannkuch uses word elements
 and both indices fit. The running maximum, outer unbounded counter and
 large-input paths still require checked integers. See the
 [paired measurements](../../benchmarks/rewrite/README.md#comparison-bounds-across-loop-edges).
+
+## Platform values and version checks
+
+The target catalog describes immutable module data and nested objects.
+Imre currently targets the 3.14.5 language and standard library used by
+the reference harness on Linux LP64. The platform and language version
+pair come from the same program settings as ty. The patch version is
+fixed for this release. `sys.implementation.name` is `imre` and its
+version uses the Cargo package version. Changing these properties at
+runtime, arbitrary platform overrides and complete `sys` remain open.
+
+[Ruff #19894](https://github.com/astral-sh/ruff/pull/19894) describes
+inconsistent item and tuple inference.
+[Ruff #25608](https://github.com/astral-sh/ruff/pull/25608) separates
+the singleton language version from other instances of that type.
+Here the catalog keeps ordered field names and values together, with
+one object ID per instance. Named access, indexing and unpacking read
+the same typed components. Lexicographic tuple comparisons subscribe
+to the observed prefix, and an additional input can invalidate the
+result. A dynamic comparison only orders the first unequal pair.
+Floating-point tuple members with observable NaN identity require
+more work.
+
+104 scoped Rust tests, Clippy and six CPython/UBSan cases passed.
+Go checked in both policies. Fannkuch returned 30 for input 9 in both.
+In the standard-library Black probe, platform data moved analysis from
+1,130 unresolved sites to 1,023. Prefix comparisons on tuples reduced
+this to 1,019 (979 distinct, 307 of 12,214 functions reached). For
+example, Linux avoids the platform discovery fallback in `uuid.py`,
+and the version check in `packaging.version` selects the 3.13+ path.
+The lower diagnostics count includes newly unreachable paths. Black
+still fails analysis.

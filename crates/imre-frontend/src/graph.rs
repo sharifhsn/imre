@@ -59,7 +59,7 @@ pub(super) fn compile(
         for target in targets.modules.iter().chain(&targets.possible_children) {
             // Built-in modules precede filesystem imports. Extension and
             // ordinary Python modules can be shadowed by the project.
-            if matches!(target.first_component(), "sys" | "time") {
+            if matches!(target.first_component(), "sys" | "time" | "builtins") {
                 imports_sys |= target.first_component() == "sys";
                 main_visible |= target.as_str() == "sys.modules";
                 continue;
@@ -128,6 +128,14 @@ pub(super) fn compile(
     }
     // A module can re-export sys under any name. A read in another file
     // can then expose __main__ without a corresponding import statement.
+    if imports_sys {
+        let (major, minor) = settings.python_version.version.as_tuple();
+        p.catalog.system(
+            &mut p.names,
+            &settings.python_platform.to_string(),
+            [major.into(), minor.into(), 5],
+        );
+    }
     if !main_visible && imports_sys {
         main_visible = units
             .iter()

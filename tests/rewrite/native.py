@@ -23,6 +23,51 @@ def lines(*rows):
 
 
 SAME = {
+    "version-gates": """
+        import sys
+        v=sys.version_info
+        print(v >= (3,14), v <= (3,14), v < (3,14,9), (3,15) > v)
+        print(v == (3,14,5,'final',0),v != (3,14,5))
+        if sys.platform=="win32":
+            import not_for_this_platform
+        elif v < (3,12):
+            import not_for_this_python
+        else:
+            print(v[0],v.minor,sys.platform)
+        print(sys.implementation.name == sys.implementation.name,sys.implementation.version.major>=0)
+    """,
+    "tuple-order": """
+        def run(a,b):
+            print(a==b,a!=b,a<b,a>b,a>=b,a<=b)
+        for n in range(-1,3):
+            run((1,n,'b'),(1,1,'a'))
+            run((1,3,'b'),(1,n,'b'))
+        print((0,9)<(5,"foo"),(2,"hi")>(1,4))
+        print((1,True)==(1,1),()<=(),(1,2)>(1,))
+    """,
+    "tuple-runtime-version": """
+        from sys import version_info
+        def f(n):
+            return version_info>=(3,n)
+        for n in range(12,17):
+            print(f(n))
+    """,
+    "system-fields": """
+        import sys
+        from sys import platform, maxsize, version_info
+        print(platform,sys.platform,sys.byteorder,maxsize,sys.maxunicode,sys.hexversion)
+        print(version_info.major,sys.version_info.minor,version_info.micro)
+        print(version_info.releaselevel,version_info.serial,version_info[-2])
+        a,b,c,d,e=sys.version_info
+        print(a,b,c,d,e,len(version_info))
+    """,
+    "sys-passed": """
+        from sys import version_info
+        def get(v):
+            return v.minor,v[1],v[3],v.releaselevel
+        a,b,c,d=get(version_info)
+        print(a,b,c,d)
+    """,
     "float-compensation": """
         print(sum([1e16,1.0,-1e16]))
         print(sum([1.0,-1e16],10000000000000000))
@@ -1561,6 +1606,12 @@ CASES = {
     ),
 }
 ERRORS = {
+    "tuple-cross-order": (
+        """
+        print((1,3)<(1,'hi'))
+    """,
+        "TypeError",
+    ),
     "invalid-sum-positional": (
         """
         sum(iterable=[1,2])

@@ -67,6 +67,7 @@ pub enum Action {
     NotCallable(&'static str),
     Parameter,
     Token,
+    Constant(imre_ir::Constant),
     Flag(bool),
     Integer(Symbol),
     Float(Symbol),
@@ -620,6 +621,12 @@ impl Selector<'_> {
                     _ => unreachable!(),
                 }
             }
+            Op::Get(_) | Op::From(_) if let Some(projection) = self.a.projections.get(&site) => {
+                match projection {
+                    imre_analysis::Projection::Constant(c) => Action::Constant(*c),
+                    imre_analysis::Projection::Element(i) => Action::Project(*i),
+                }
+            }
             Op::Get(n) | Op::From(n) => match fact.kind() {
                 Some(Kind::Member(_) | Kind::Method(..)) => Action::Receiver,
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
@@ -665,10 +672,12 @@ impl Selector<'_> {
             }
             Op::Unary(u) => Action::Unary(u),
             Op::Compare(_)
-                if args
-                    .iter()
-                    .all(|&v| frame.fact(v).kind().is_some_and(Kind::singleton))
-                    && fact.truth().is_some() =>
+                if args.iter().all(|&v| {
+                    frame
+                        .fact(v)
+                        .kind()
+                        .is_some_and(|k| k.singleton() || matches!(k, Kind::Tuple(_) | Kind::Str))
+                }) && fact.truth().is_some() =>
             {
                 Action::Flag(fact.truth().unwrap())
             }

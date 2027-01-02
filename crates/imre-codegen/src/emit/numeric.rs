@@ -164,6 +164,34 @@ impl Emit<'_> {
         self.each(l, |x| self.each(r, |y| self.cmp_pair(op, x, y)))
     }
 
+    /// All tuple elements have already been evaluated. Compare members
+    /// left to right, evaluating an ordering only on the first mismatch.
+    fn tuple_compare(
+        &self,
+        op: Compare,
+        (x, xs): (&View, &[Ty]),
+        (y, ys): (&View, &[Ty]),
+    ) -> ResultC<String> {
+        let mut expr = format!("({}{}{})", xs.len(), op_symbol(op)?, ys.len());
+        for (i, (&t, &u)) in xs.iter().zip(ys).enumerate().rev() {
+            if t == Ty::FLOAT && u == Ty::FLOAT {
+                return Err("tuple comparison of floats needs NaN identity".into());
+            }
+            let l = View::new(t, format!("({}).a{i}", x.code));
+            let r = View::new(u, format!("({}).a{i}", y.code));
+            let eq = self.compare(Compare::Eq, &l, &r)?;
+            let different = match op {
+                Compare::Eq => "false".to_owned(),
+                Compare::Ne => "true".to_owned(),
+                _ if (t.numeric() && u == Ty::TEXT) || (u.numeric() && t == Ty::TEXT) => {
+                    "(fail(\"TypeError\",\"incomparable tuple items\"),false)".to_owned()
+                }
+                _ => self.compare(op, &l, &r)?,
+            };
+            expr = format!("(({eq})?({expr}):({different}))");
+        }
+        Ok(expr)
+    }
     fn cmp_pair(&self, op: Compare, x: &View, y: &View) -> ResultC<String> {
         use Compare::*;
         use Layout as L;
@@ -182,6 +210,11 @@ impl Emit<'_> {
         let equal = matches!(op, Eq | Is);
         let left = self.layout(x.ty);
         let right = self.layout(y.ty);
+        if !matches!(op, Is | IsNot)
+            && let (L::Tuple(xs), L::Tuple(ys)) = (left, right)
+        {
+            return self.tuple_compare(op, (x, xs), (y, ys));
+        }
         if equality && let (L::Target(l, _), L::Target(r, _)) = (left, right) {
             if l != r {
                 return Ok((!equal).to_string());

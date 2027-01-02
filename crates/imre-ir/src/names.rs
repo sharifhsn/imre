@@ -18,7 +18,9 @@ macro_rules! index {
     )+}
 }
 
-index!(File, Symbol, Func, Class, Keywords, BlockId, Value, EdgeId);
+index!(
+    File, Symbol, Func, Class, Keywords, BlockId, Value, EdgeId, DataId
+);
 
 #[derive(Default, Clone, Debug)]
 pub struct Names {

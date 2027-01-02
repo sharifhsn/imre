@@ -356,3 +356,52 @@ pub(super) fn translate(
         _ => None,
     }
 }
+
+/// Full-size reservation is safe only if construction cannot filter,
+/// stop, call user code, publish the list or raise half way through.
+/// Later list updates are immaterial. This uses the cursor proof even
+/// when post-construction writes prevent a permanent length invariant.
+pub fn dense_builders(body: &Body, a: &Analysis, f: Func) -> Result<BTreeSet<Value>, String> {
+    let mut result = BTreeSet::new();
+    if !body.values().any(|v| body.op(v) == Op::ListBuilder) {
+        return Ok(result);
+    }
+    let g = imre_ir::verify_body(body)?;
+    let frame = a.frame(f);
+    for header in body.blocks().filter(|&b| frame.live(b)) {
+        let Some(r) = CursorLoop::discover(body, &g, a, f, header) else {
+            continue;
+        };
+        if r.source != Kind::Range || r.steps.is_none() {
+            continue;
+        }
+        let [turn] = r.order.as_slice() else { continue };
+        let [.., list, cursor] = body.ops(g.source(r.enter)) else {
+            continue;
+        };
+        if body.op(*list) != Op::ListBuilder
+            || body.args(r.advance) != [*cursor]
+            || body.args(*cursor) != body.args(*list)
+            || !matches!(body.ops(header), [step,ready] if *step==r.advance && body.op(*ready)==Op::Ready)
+        {
+            continue;
+        }
+        let [work @ .., lookup, push] = body.ops(*turn) else {
+            continue;
+        };
+        if !matches!(body.op(*lookup), Op::Get(_))
+            || frame.fact(*lookup).kind() != Some(Kind::Member(crate::Member::Append))
+            || body.args(*lookup) != [*list]
+            || body.op(*push) != Op::Call
+            || !matches!(body.args(*push),[target,_] if target==lookup)
+        {
+            continue;
+        }
+        if work.iter().all(|&v| {
+            (body.op(v) == Op::Item && body.args(v) == [r.advance]) || frame.discardable(body, v)
+        }) {
+            result.insert(*list);
+        }
+    }
+    Ok(result)
+}

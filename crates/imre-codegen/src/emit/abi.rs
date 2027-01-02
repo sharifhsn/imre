@@ -498,9 +498,12 @@ impl Modules {
                     let element = t(*item);
                     writeln!(out, "struct obj_{id} {{ {element} data[{n}]; }};").unwrap();
                 }
-                List(item, Extent::Resizable) => {
-                    list(out, &id, &t(*item), pointer_free(&p.types, *item))
-                }
+                List(item, extent) => list(
+                    out,
+                    &id,
+                    &element_type(*item, *extent),
+                    pointer_free(&p.types, *item),
+                ),
                 layout @ (Set(_) | Dict(..)) => table(out, &id, layout)?,
                 _ => (),
             }

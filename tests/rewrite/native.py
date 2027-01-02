@@ -87,6 +87,75 @@ def widened_calls():
 
 
 SAME = {
+    "compact-aliases": """
+        def fill(values,x):
+            alias=values
+            alias[30]=x
+            alias.append(-x)
+            values[40:41]=[x+1,1]
+            print(values.pop(), values[30], values[40], len(alias))
+        a=[n for n in range(200)]
+        b=[n for n in range(-100,100)]
+        fill(a,70000)
+        fill(b,2**37)
+        print(a[29:32], b[29:32])
+    """,
+    "compact-widths": """
+        def show():
+            u8=[i for i in range(256)]
+            i8=[i-128 for i in range(256)]
+            u16=[i+65280 for i in range(256)]
+            i16=[i-32768 for i in range(256)]
+            u32=[i+4294967040 for i in range(256)]
+            i32=[i-2147483648 for i in range(256)]
+            print(u8[0],u8[-1],i8[0],i8[-1],u16[0],u16[-1],i16[0],i16[-1])
+            print(u32[0],u32[-1],i32[0],i32[-1])
+            print(sum(u8),sum(i8),sum(u16),sum(i16),sum(u32),sum(i32))
+            print(i8[::63],u16[-1::-57],i32[:3],u32[:3])
+            print(u32[255] + i8[0], i32[0] - u16[0])
+            print((u8+u16)[252:260],(i16+u32)[250:260],(i8*2)[252:260])
+            print(i8.pop(0),u16.pop(),i16.pop(),i32.pop(),u32.pop())
+        show()
+    """,
+    "compact-slice-mutation": """
+        a=[n for n in range(200)]
+        rev=a[::-1]
+        rev[30]=65535
+        print(a[168:171],rev[29:32])
+        more=[x+900 for x in range(8)]
+        more[2:6]=a[1:9]
+        print(more)
+        a[0:1]=[233]
+        a[0:5]=a[2:7]
+        a[:]=a
+        del a[1::3]
+        print(len(a),sum(a))
+        a.extend(a)
+        print(a.pop(0),len(a),sum(a))
+    """,
+    "compact-order": """
+        a=[(255-i)%251 for i in range(256)]
+        b=[-i for i in range(128)]
+        c=list(range(1000))
+        a.sort()
+        b.sort(reverse=True)
+        c.sort(reverse=True)
+        print(a[:10],a[-1],b[:5],b[-1],c[0],c[-1])
+        print(sorted(a,reverse=True)[0],sorted(b)[0],sorted(c)[0])
+    """,
+    "compact-outlier": """
+        xs=[n for n in range(0,100)]
+        ys=xs*2
+        q=ys
+        q[100]=2**40
+        print(xs[0],ys[99:102])
+        zs=xs[:]
+        zs.append(-1)
+        zs[5::50]=[100000,200000]
+        print(zs[5],zs[55],zs[-1])
+        ys.extend(xs)
+        print(ys[199:205])
+    """,
     "magnitude-bounds": """
         from math import inf,nan
         def check(z,r):

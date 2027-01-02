@@ -67,9 +67,16 @@ impl Emit<'_> {
                 let suggested = match hint {
                     Hint::None => "0".to_string(),
                     Hint::Length => self.length(src())?,
-                    Hint::WordRange => format!("range_count({s}.start,{s}.stop,{s}.step)"),
+                    Hint::WordRange | Hint::DenseRange => {
+                        format!("range_count({s}.start,{s}.stop,{s}.step)")
+                    }
                 };
-                format!("new_{id}(list_hint((bits)({suggested}),sizeof(*{v}->data)))")
+                let reserve = if *hint == Hint::DenseRange {
+                    "dense_hint"
+                } else {
+                    "list_hint"
+                };
+                format!("new_{id}({reserve}((bits)({suggested}),sizeof(*{v}->data)))")
             }
             List | Set | Dict => {
                 match self.layout(dst.ty) {
@@ -84,7 +91,7 @@ impl Emit<'_> {
                                     };
                                     writeln!(out, " {v}=({id}){alloc}(sizeof(*{v}));").unwrap();
                                 }
-                                Extent::Resizable => {
+                                Extent::Resizable | Extent::Narrow(_) => {
                                     self.list_storage(dst, &args.len().to_string(), placement, out)?
                                 }
                             }
@@ -92,7 +99,7 @@ impl Emit<'_> {
                         for (i, x) in args.iter().enumerate() {
                             writeln!(out, " {v}->data[{i}]={};", self.convert(x, *item)?).unwrap();
                         }
-                        if *extent == Extent::Resizable {
+                        if !matches!(extent, Extent::Inline(_)) {
                             writeln!(out, " {v}->n={};", args.len()).unwrap();
                         }
                     }

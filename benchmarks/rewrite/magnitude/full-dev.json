@@ -1,0 +1,39 @@
+{
+  "source": "32f389d6ec0d9f79ae81d6b29562726201ad1e5a78702c3feb1835dac8004e77",
+  "cpu": 4,
+  "runs": [
+    {
+      "change": "native complex",
+      "compiler": "86db0c43644caceb131e0899962fb157ed43f5a8fa703afd26cb4145f346c61c",
+      "executable": "cdc1d556e50f1f7ccb54c954617a2a81f0aee876890407c88da25323c5a20794",
+      "stdout": "1189854432",
+      "wall_s": 97.66,
+      "inner_s": 96.03821921348572,
+      "user_s": 95.41,
+      "sys_s": 1.78,
+      "peak_kib": 526464
+    },
+    {
+      "change": "magnitude predicates, bounds and compact storage",
+      "compiler": "e757e4d07ef3148543bbc97482731869a0b66451b1e048af5622125213e10102",
+      "executable": "018f3d8e0205baad602f37f6cebce0a5080b889885829d633e58d41d5ea6b34f",
+      "stdout": "1189854432",
+      "wall_s": 78.39,
+      "inner_s": 78.20677256584167,
+      "user_s": 75.49,
+      "sys_s": 0.24,
+      "peak_kib": 33920
+    },
+    {
+      "change": "dense reservation and square specialization",
+      "compiler": "1d1a4190e89e3a0af16d6705dffff096d4983b07abc05c225180575a52016d50",
+      "executable": "fed8941530877f8c5ffda65436eebeabb28e65868dd809177654fcb9511def85",
+      "stdout": "1189854432",
+      "wall_s": 45.04,
+      "inner_s": 44.91361927986145,
+      "user_s": 44.14,
+      "sys_s": 0.17,
+      "peak_kib": 17664
+    }
+  ]
+}

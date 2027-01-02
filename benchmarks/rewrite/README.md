@@ -1887,3 +1887,13 @@ and exception. Shared results, local handlers and intervening effects
 block the rewrite. The same exact-conversion proof permits one rounded
 division when both integer inputs fit 53 bits. After widening, the
 solver recovers tighter machine-word bounds from every incoming edge.
+
+The [compact](magnitude/compact) and [dense](magnitude/dense) directories
+chain the next two comparisons with `--previous`. They show 49.54M
+then 42.22M default instructions and 50.70M then 43.34M in wrap64.
+Timings varied considerably between batches. [Single full-size
+checks](magnitude/full-dev.json) on CPU 4 with concurrent work on
+other cores matched 1189854432. Peak KiB went from 526,464 to 33,920
+to 17,664. Use these for attribution only. The last step reserves once
+and skips the final identity product for squares with two finite,
+nonzero components. Zero and exceptional results keep the original path.

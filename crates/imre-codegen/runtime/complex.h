@@ -76,6 +76,15 @@ static inline bool cx_test(im_complex z,double limit,
     return m<limit ? below : m>limit ? above : m==limit ? same : unordered;
 }
 static inline im_complex cx_power(im_complex a, im_complex b) {
+    // Repeated squaring first forms the square, then multiplies it by
+    // 1+0j. For two finite nonzero results that last product is exact.
+    // Preserve the complete product for signed zeros and Annex G cases.
+    if (b.real==2.0 && b.imag==0.0) {
+        double cross=a.real*a.imag;
+        double re=a.real*a.real-a.imag*a.imag, im=cross+cross;
+        if (isfinite(re) && isfinite(im) && re!=0.0 && im!=0.0)
+            return cx(re,im);
+    }
     im_complex p=cx(1,0);
     if (b.imag==0 && fabs(b.real)<=100 && b.real==trunc(b.real)) {
         // Multiplying by the identity is significant for signed zero.

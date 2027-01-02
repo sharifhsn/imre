@@ -30,3 +30,8 @@ static inline word list_hint(bits n,size_t width) {
     bits cap=4096/width;
     return (word)(n<cap ? n : cap);
 }
+static inline word dense_hint(bits n,size_t width) {
+    // The growth path retains the original failure behavior for a
+    // count that cannot be represented by an addressable allocation.
+    return n <= (bits)PTRDIFF_MAX/width ? (word)n : list_hint(n,width);
+}

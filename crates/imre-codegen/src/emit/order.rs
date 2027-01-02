@@ -31,7 +31,7 @@ fn compare(p: &Plan<'_>, ty: Ty, done: &mut BTreeSet<Ty>, out: &mut String) -> R
             compare(p, *field, done, out)?;
             let (a, b) = match extent {
                 Extent::Inline(n) => (n.to_string(), n.to_string()),
-                Extent::Resizable => ("a->n".to_owned(), "b->n".to_owned()),
+                Extent::Resizable | Extent::Narrow(_) => ("a->n".to_owned(), "b->n".to_owned()),
             };
             format!(
                 "if(a==b)return 0;
@@ -70,10 +70,11 @@ pub(super) fn declare(p: &Plan<'_>, out: &mut String) -> Result<(), Problem> {
                     Action::Member(Member::Sort) => plan.ty(code.args(v)[0]),
                     _ => continue,
                 };
-                let Layout::List(item, _) = p.types.get(ty) else {
+                let Layout::List(item, extent) = p.types.get(ty) else {
                     return Err(p.program.at(f, v, "sorting requires a typed list"));
                 };
-                if sorts.insert(*item) {
+                let storage = element_type(*item, *extent);
+                if sorts.insert(storage.clone()) {
                     compare(p, *item, &mut orders, out).map_err(|e| p.program.at(f, v, e))?;
                     let alloc = if abi::pointer_free(&p.types, *item) {
                         "atomic_heap"
@@ -82,7 +83,8 @@ pub(super) fn declare(p: &Plan<'_>, out: &mut String) -> Result<(), Problem> {
                     };
                     out.push_str(
                         &include_str!("../../runtime/order.h")
-                            .replace("ITEM", &t(*item))
+                            .replace("compare_ITEM", &format!("compare_{}", t(*item)))
+                            .replace("ITEM", &storage)
                             .replace("ALLOC", alloc),
                     );
                 }
@@ -100,7 +102,7 @@ impl Emit<'_> {
         keys: &[Symbol],
         out: &mut String,
     ) -> ResultC<()> {
-        let Layout::List(item, _) = self.layout(x.ty) else {
+        let Layout::List(item, extent) = self.layout(x.ty) else {
             return Err("expected list to sort".into());
         };
         let [key, reverse] = imre_ir::native::ORDER.bind(self.p.program, args, keys)?;
@@ -116,7 +118,7 @@ impl Emit<'_> {
         writeln!(
             out,
             " order_{}(({})->data,{},{});",
-            t(*item),
+            element_type(*item, *extent),
             x.code,
             self.length(x)?,
             reverse

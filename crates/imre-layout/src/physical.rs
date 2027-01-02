@@ -40,6 +40,7 @@ pub enum Hint {
     None,
     Length,
     WordRange,
+    DenseRange,
 }
 impl Hint {
     pub(crate) fn for_source(source: &Layout) -> Self {
@@ -429,11 +430,16 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             result
         };
         let budget = &mut budgets[index];
+        let dense = imre_analysis::loops::dense_builders(body, a, function).map_err(global)?;
         let mut values = vec![None; body.values().len()];
         for b in body.blocks().filter(|&b| frame.live(b)) {
             for &v in body.params(b).iter().chain(body.ops(b)) {
                 let site = Site::new(function, v);
                 let mut inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
+                if matches!(inst.action, Action::ListBuilder(Hint::WordRange)) && dense.contains(&v)
+                {
+                    inst.action = Action::ListBuilder(Hint::DenseRange);
+                }
                 inst.allocation = match inst.action {
                     Action::Function(f)
                         if select.types.lookup(&Layout::Environment(f)).is_some() =>

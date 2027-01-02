@@ -368,6 +368,12 @@ impl<'a> Selector<'a> {
                     self.groups.members(root),
                     self.types.list_width(item),
                 );
+                let extent = if item == Ty::WORD && extent == crate::Extent::Resizable {
+                    crate::WordStorage::select(self.p, self.a, self.groups.members(root))
+                        .map_or(extent, crate::Extent::Narrow)
+                } else {
+                    extent
+                };
                 Layout::List(item, extent)
             }
             Some(Kind::Set) => Layout::Set(self.slot_type(root, Place::Element)?),

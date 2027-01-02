@@ -2416,3 +2416,77 @@ fn stable_size_allows_escaping_lists_but_never_reallocation_of_interior_data() {
         );
     }
 }
+
+#[test]
+fn list_width_and_reservation_have_independent_proofs() {
+    use imre_layout::{Action, Extent, Hint, Layout, Ty, WordStorage::*};
+    for (src, width, hint) in [
+        (
+            "a=[i for i in range(256)]\na[0]=255",
+            Some(U8),
+            Hint::DenseRange,
+        ),
+        ("a=[i for i in range(-128,128)]", Some(I8), Hint::DenseRange),
+        (
+            "a=[i for i in range(128) if i%2]",
+            Some(U8),
+            Hint::WordRange,
+        ),
+        (
+            "a=[0 for i in range(80)]\nb=a\nb.append(256)",
+            Some(U16),
+            Hint::DenseRange,
+        ),
+        (
+            "a=[0 for i in range(80)]\nb=a\nb[1]=-129",
+            Some(I16),
+            Hint::DenseRange,
+        ),
+        (
+            "a=[0 for i in range(80)]\nb=a\nb[1]=2**32-1",
+            Some(U32),
+            Hint::DenseRange,
+        ),
+        (
+            "a=[0 for i in range(80)]\nb=a\nb[3]=-2**31",
+            Some(I32),
+            Hint::DenseRange,
+        ),
+        (
+            "a=[0 for i in range(80)]\nb=a\nb.append(2**32)",
+            None,
+            Hint::DenseRange,
+        ),
+    ] {
+        let p = program(src);
+        let a = solve(&p, Integers::Python);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let inst = plan.bodies[0]
+            .as_mut()
+            .unwrap()
+            .values
+            .iter_mut()
+            .flatten()
+            .find(|inst| matches!(inst.action, Action::ListBuilder(_)))
+            .unwrap();
+        assert_eq!(
+            *plan.types.get(inst.ty),
+            Layout::List(Ty::WORD, width.map_or(Extent::Resizable, Extent::Narrow)),
+            "{src}"
+        );
+        assert!(
+            matches!(inst.action,Action::ListBuilder(h) if h==hint),
+            "{src} {:?}",
+            inst.action
+        );
+        if hint == Hint::WordRange {
+            inst.action = Action::ListBuilder(Hint::DenseRange);
+            assert!(
+                imre_layout::check(&plan)
+                    .unwrap_err()
+                    .message
+                    .contains("hint")
+            );
+        }
+    }
+}

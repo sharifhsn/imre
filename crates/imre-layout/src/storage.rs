@@ -399,5 +399,83 @@ impl Layout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extent {
     Resizable,
+    /// Logical word reads, proven compact elements across all writes.
+    Narrow(WordStorage),
     Inline(u32),
+}
+
+/// Integer payloads of sufficiently large or runtime-built lists. No
+/// arithmetic is done in these narrow types. The load promotes to a
+/// signed machine word and the proof covers every value ever stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordStorage {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+}
+
+impl Extent {
+    pub fn word_storage(self) -> Option<WordStorage> {
+        match self {
+            Self::Narrow(width) => Some(width),
+            _ => None,
+        }
+    }
+}
+
+impl WordStorage {
+    pub(super) fn bytes(self) -> usize {
+        use WordStorage::*;
+        match self {
+            U8 | I8 => 1,
+            U16 | I16 => 2,
+            U32 | I32 => 4,
+        }
+    }
+
+    pub(super) fn permits(self, a: &imre_analysis::Analysis, s: imre_analysis::Site) -> bool {
+        use imre_analysis::{Kind, Place};
+        let Some(values) = a.memory.get(&Place::Element(s)) else {
+            return false;
+        };
+        if values.kind() != Some(Kind::Int) || !a.exposure.get(&s).is_some_and(|x| !x.unknown) {
+            return false;
+        }
+        let (Some(lo), Some(hi)) = (values.interval.min, values.interval.max) else {
+            return false;
+        };
+        let bits = self.bytes() * 8;
+        let signed = matches!(self, Self::I8 | Self::I16 | Self::I32);
+        let span = 1_i64 << (bits - usize::from(signed));
+        lo >= if signed { -span } else { 0 } && hi < span
+    }
+
+    pub(super) fn select(
+        p: &imre_ir::Program,
+        a: &imre_analysis::Analysis,
+        sites: &[imre_analysis::Site],
+    ) -> Option<Self> {
+        use WordStorage::*;
+        use imre_analysis::Place;
+        // Small literals already fit in the local buffer. Reserve distinct
+        // payload ABIs for bulk construction, or an observed large extent.
+        if !sites.iter().any(|&s| {
+            matches!(
+                p.function(s.function).body.op(s.value),
+                imre_ir::Op::ListBuilder
+            ) || a
+                .memory
+                .get(&Place::Length(s))
+                .and_then(|v| v.interval.max)
+                .is_some_and(|n| (64..i64::MAX).contains(&n))
+        }) {
+            return None;
+        }
+        [U8, I8, U16, I16, U32, I32]
+            .into_iter()
+            .find(|w| sites.iter().all(|&s| w.permits(a, s)))
+    }
 }

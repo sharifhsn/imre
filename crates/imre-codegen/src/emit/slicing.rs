@@ -199,7 +199,7 @@ impl Emit<'_> {
         placement: Allocation,
         out: &mut String,
     ) -> ResultC<()> {
-        let Layout::List(to, _) = self.layout(dst.ty) else {
+        let Layout::List(to, dest) = self.layout(dst.ty) else {
             return Err("expected list slice".into());
         };
         let (x, y) = (&src.code, &dst.code);
@@ -207,8 +207,8 @@ impl Emit<'_> {
         writeln!(out, " {y}->n=part.count;").unwrap();
         let element = match self.layout(src.ty) {
             Layout::Argv => View::new(Ty::TEXT, "argument(section_offset(part,i))"),
-            Layout::List(from, _) => {
-                if from == to {
+            Layout::List(from, source) => {
+                if from == to && source.word_storage() == dest.word_storage() {
                     writeln!(out," if(part.stride==1) {{ if(part.count) memcpy({y}->data,{x}->data+part.first,(size_t)part.count*sizeof(*{y}->data)); }} else").unwrap();
                 } else if *from == Ty::ERASED {
                     writeln!(

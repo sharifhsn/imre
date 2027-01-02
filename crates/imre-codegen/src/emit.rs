@@ -62,6 +62,24 @@ impl View {
     }
 }
 
+/// The element ABI is distinct from the logical result of indexing.
+/// Only lists use these compressed representations.
+fn element_type(item: Ty, extent: Extent) -> String {
+    use WordStorage::*;
+    match extent {
+        Extent::Narrow(w) => match w {
+            U8 => "uint8_t",
+            I8 => "int8_t",
+            U16 => "uint16_t",
+            I16 => "int16_t",
+            U32 => "uint32_t",
+            I32 => "int32_t",
+        }
+        .to_owned(),
+        _ => t(item),
+    }
+}
+
 fn t(ty: Ty) -> String {
     format!("t{}", ty.index())
 }
@@ -302,7 +320,7 @@ impl<'a> Emit<'a> {
             writeln!(
                 out,
                 " {} buf_{name}[{n}]; struct obj_{id} room_{name}={{0,{n},buf_{name}}};",
-                t(*item)
+                element_type(*item, *extent)
             )
             .unwrap();
         }

@@ -34,13 +34,13 @@ impl Emit<'_> {
         count: &str,
         out: &mut String,
     ) -> ResultC<()> {
-        let (Layout::List(item, _), Layout::List(result, _)) =
+        let (Layout::List(item, srce), Layout::List(result, dste)) =
             (self.layout(x.ty), self.layout(dst.ty))
         else {
             return Err("copy requires two lists".into());
         };
         let (r, s) = (&dst.code, &x.code);
-        if item == result {
+        if item == result && srce.word_storage() == dste.word_storage() {
             writeln!(out," if({count}) memcpy({r}->data+{offset},{s}->data,(size_t){count}*sizeof(*{r}->data));").unwrap();
         } else if *item == Ty::ERASED {
             // An empty list has no item conversion. An erased singleton

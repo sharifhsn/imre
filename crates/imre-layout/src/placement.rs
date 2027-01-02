@@ -148,7 +148,7 @@ impl crate::Plan<'_> {
         self.exact_list(root).is_some_and(|inst| {
             matches!(
                 self.types.get(inst.ty),
-                Layout::List(_, crate::Extent::Resizable)
+                Layout::List(_, crate::Extent::Resizable | crate::Extent::Narrow(_))
             )
         })
     }
@@ -160,7 +160,7 @@ impl crate::Plan<'_> {
         } else {
             x.destination?
         };
-        let Layout::List(item, _) = self.types.get(inst.ty) else {
+        let Layout::List(item, extent) = self.types.get(inst.ty) else {
             return None;
         };
         if root != owner {
@@ -172,7 +172,10 @@ impl crate::Plan<'_> {
                 return None;
             }
         }
-        let width = self.types.list_width(*item)?;
+        let width = match extent {
+            crate::Extent::Narrow(storage) => storage.bytes(),
+            _ => self.types.list_width(*item)?,
+        };
         let capacity = match inst.action {
             Action::List => self
                 .program

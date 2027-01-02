@@ -27,6 +27,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
         let plan = p.body(f);
         let generator = p.generators.get(&f);
         let invalid = |s: &str| Problem::new(fun.file, body.end_span(Body::ENTRY), s);
+        let dense = imre_analysis::loops::dense_builders(body, a, f).map_err(|s| invalid(&s))?;
         if body.is_generator() != generator.is_some() {
             return Err(invalid("generator execution kind differs from its plan"));
         }
@@ -173,6 +174,23 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         }
                     }
                     let site = imre_analysis::Site::new(f, v);
+                    if let Layout::List(item, crate::Extent::Narrow(storage)) = p.types.get(inst.ty)
+                    {
+                        let fact = frame.fact(v);
+                        if *item != Ty::WORD
+                            || (fact.has(Kind::List)
+                                && !fact.sites.as_slice().is_some_and(|sites| {
+                                    let mut lists = sites
+                                        .iter()
+                                        .copied()
+                                        .filter(|&s| a.value(s).kind() == Some(Kind::List))
+                                        .peekable();
+                                    lists.peek().is_some() && lists.all(|s| storage.permits(a, s))
+                                }))
+                        {
+                            return Err(err("unproved compact list storage".into()));
+                        }
+                    }
                     if let Layout::List(item, shape @ crate::Extent::Inline(n)) =
                         p.types.get(inst.ty)
                     {
@@ -1114,7 +1132,21 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::ListBuilder(hint) => {
                             if body.op(v) != Op::ListBuilder
                                 || !matches!(p.types.get(inst.ty), Layout::List(..))
-                                || *hint != crate::Hint::for_source(p.types.get(plan.ty(args[0])))
+                                || !match hint {
+                                    crate::Hint::DenseRange => {
+                                        dense.contains(&v)
+                                            && matches!(
+                                                p.types.get(plan.ty(args[0])),
+                                                Layout::Range(Ty::WORD)
+                                            )
+                                    }
+                                    _ => {
+                                        *hint
+                                            == crate::Hint::for_source(
+                                                p.types.get(plan.ty(args[0])),
+                                            )
+                                    }
+                                }
                             {
                                 return Err(err("invalid list construction hint".into()));
                             }

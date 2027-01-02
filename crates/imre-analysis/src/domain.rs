@@ -326,6 +326,13 @@ impl Literal {
         })
     }
 
+    // A reversed interval cannot denote one or two sorted interned
+    // values. Reserve it for a finite, schema-defined pool of names.
+    const SYNTAX_NAMES: Self = Self {
+        first: std::num::NonZeroU32::new(2).unwrap(),
+        last: 0,
+    };
+
     fn first(self) -> u32 {
         self.first.get() - 1
     }
@@ -335,6 +342,9 @@ impl Literal {
     }
 
     fn union(self, rhs: Self) -> Option<Self> {
+        if self == Self::SYNTAX_NAMES || rhs == Self::SYNTAX_NAMES {
+            return (self == rhs).then_some(self);
+        }
         let pair = Self {
             first: self.first.min(rhs.first),
             last: self.last.max(rhs.last),
@@ -371,6 +381,15 @@ impl Fact {
                     && self.interval.max.is_some_and(|x| x <= 1 << 53)
             }
             _ => false,
+        }
+    }
+    pub fn is_syntax_name(&self) -> bool {
+        self.kind() == Some(Kind::Str) && self.literal == Some(Literal::SYNTAX_NAMES)
+    }
+    pub(crate) fn syntax_name() -> Self {
+        Self {
+            literal: Some(Literal::SYNTAX_NAMES),
+            ..Self::of(Kind::Str)
         }
     }
     pub fn string(id: Symbol) -> Self {
@@ -422,6 +441,9 @@ impl Fact {
         // UTF-8 byte order preserves Unicode scalar ordering.
         let compare = |i, j| project(values(i).cmp(values(j)));
         let (a, b) = (self.literal?, other.literal?);
+        if a == Literal::SYNTAX_NAMES || b == Literal::SYNTAX_NAMES {
+            return None;
+        }
         let result = compare(a.first(), b.first())?;
         if a.only().is_none() && compare(a.last, b.first())? != result {
             return None;

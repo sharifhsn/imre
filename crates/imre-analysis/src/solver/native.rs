@@ -67,3 +67,25 @@ impl Solver<'_> {
         Fact::object(Kind::Handle(handle), site)
     }
 }
+
+impl Solver<'_> {
+    pub(super) fn field_result(
+        &mut self,
+        site: Site,
+        object: &Fact,
+        domain: syntax::Domain,
+    ) -> Fact {
+        self.effect(Obs::Raise);
+        let Some(base) = self.p.syntax_class(syntax::Kind::Ast) else {
+            return self.unknown(site, "missing native AST class");
+        };
+        let result = object.syntax_values(base, domain, self.out.policy.wrap());
+        if result.bottom() {
+            // An empty schema has no successful lookup. Use the same
+            // unreachable normal placeholder as other raising calls.
+            Fact::of(Kind::None)
+        } else {
+            result
+        }
+    }
+}

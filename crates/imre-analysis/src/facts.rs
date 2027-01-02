@@ -472,9 +472,11 @@ impl Fact {
                     sites: self.sites.clone(),
                     ..Fact::of(Kind::Handle(imre_ir::native::Handle::Family(c)))
                 },
-                Kind::Handle(imre_ir::native::Handle::Names) | Kind::Argv | Kind::Str => {
-                    Fact::of(Kind::Str)
+                Kind::Handle(imre_ir::native::Handle::Items(c)) => {
+                    self.syntax_values(c, imre_ir::syntax::Domain::list_item(), wrap)
                 }
+                Kind::Handle(imre_ir::native::Handle::Names) => Fact::syntax_name(),
+                Kind::Argv | Kind::Str => Fact::of(Kind::Str),
                 Kind::Bytes => Fact::octet(),
                 Kind::Dict => read_sites(&self.sites, wrap, |s| read(Place::Key(s))),
                 _ if stored => continue,
@@ -511,5 +513,38 @@ pub fn may_unwind(op: imre_ir::Op, first: Option<&Fact>) -> bool {
         }),
         Op::StoreGlobal(_) => false,
         _ => op.fallible(),
+    }
+}
+
+impl Fact {
+    /// Projection results share the arena's lifetime. The scalar arms
+    /// are native values. No allocation site is created for a field.
+    pub fn syntax_values(&self, base: Class, domain: imre_ir::syntax::Domain, wrap: bool) -> Self {
+        use imre_ir::{native::Handle, syntax::Tag};
+        let mut result = Self::default();
+        for tag in domain.tags() {
+            let item = match tag {
+                Tag::Missing => continue,
+                Tag::None => Self::of(Kind::None),
+                Tag::Ellipsis => Self::of(Kind::Ellipsis),
+                Tag::Bool => Self::boolean(None),
+                Tag::Float => Self::of(Kind::Float),
+                Tag::Imaginary => Self::of(Kind::Complex),
+                Tag::Integer => Self::int(crate::Interval::WORD),
+                Tag::Wide => Self::int(crate::Interval::full(wrap)),
+                Tag::Text => Self::of(Kind::Str),
+                Tag::Bytes => Self::of(Kind::Bytes),
+                Tag::Node | Tag::List => Self {
+                    sites: self.sites.clone(),
+                    ..Self::of(Kind::Handle(if tag == Tag::List {
+                        Handle::Items(base)
+                    } else {
+                        Handle::Family(base)
+                    }))
+                },
+            };
+            result.join(&item, false, wrap);
+        }
+        result
     }
 }

@@ -194,6 +194,16 @@ impl<'a> Selector<'a> {
                         .syntax
                         .insert(c, self.p.syntax_kind(c).ok_or("missing native class")?);
                 }
+                if let imre_ir::native::Handle::Items(c) = h
+                    && self.types.syntax_items.is_none()
+                {
+                    let items = fact.syntax_values(
+                        c,
+                        imre_ir::syntax::Domain::list_item(),
+                        self.a.policy.wrap(),
+                    );
+                    self.types.syntax_items = Some(self.choose(&items)?);
+                }
                 self.types.insert(Layout::Handle(h))
             }
             Kind::Str => Ty::TEXT,

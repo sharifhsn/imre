@@ -803,7 +803,19 @@ impl Solver<'_> {
             }
             Zip => self.adapt(site, crate::Adapter::Zip(args.len() as u32), args),
             GetAttr | HasAttr if args.len() >= 2 => {
-                if let Some(n) = args[1].text() {
+                if args[1].is_syntax_name()
+                    && let Some(domain) = args[0].syntax_fields(self.p)
+                    && (args.len() == 2 || (b == GetAttr && args.len() == 3))
+                {
+                    if b == HasAttr {
+                        return Fact::boolean(None);
+                    }
+                    let mut field = self.field_result(site, &args[0], domain);
+                    if let Some(default) = args.get(2) {
+                        field.join(default, false, wrap);
+                    }
+                    field
+                } else if let Some(n) = args[1].text() {
                     let mut member = self.get(site, &args[0], n);
                     if b == HasAttr {
                         return Fact::boolean(None);

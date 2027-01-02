@@ -1040,12 +1040,28 @@ a managed file token. The Rust owner is released by a finalizer. Each
 borrow keeps the token live through its last use. A node or child-list
 view occupies 16 bytes on LP64. Metadata alone links no parser code.
 
-Checked modes include exec, eval and single. Current limits include
-dynamic modes without a finite context split, optional and scalar field
-projections, reflective traversal, mutation, and full syntax-error detail.
-No executable Python code objects are produced. The corpus check compares
-root type, statement and type-ignore counts, top-level statement types
-and their four source coordinates. It cannot establish tree equivalence.
+Checked modes include exec, eval and single. CPython's `iter_fields` and
+`iter_child_nodes` run directly, including from a recursive visitor. Names
+from `_fields` and `_attributes` retain a schema proof across iteration and
+sorting. Mixing in arbitrary strings discards the proof. Dynamic reads use
+the union of the field domains of reachable classes, then one checked
+projection into the same layouts as ordinary Python branches. Missing
+fields can raise, return a default or make `hasattr` false. Reflected list
+items can be nodes, text or None. Escaping text and bytes are copied.
+A wide integer exports its low word and count. Only an arbitrary-precision
+consumer requests the limbs.
+
+Scalar writes to compatible declared fields share one sparse overlay
+allocated on first edit. A deleted optional field reveals its class
+default. Another deletion raises. The compiler rejects incompatible
+writes, arbitrary extra attributes, location edits and child list edits.
+Other limits include dynamic modes without a finite context split,
+full syntax-error detail and executable Python code objects.
+
+The corpus driver compares root and statement counts, top-level source
+positions, recursive child order, field names, scalar representations and
+list lengths and elements. This exercises reflection separately from
+Black's normalization and equivalence checks.
 
 A successful instance or exact-type guard narrows an arena row on the
 corresponding SSA edge. Re-reading a mutable source cannot reuse that

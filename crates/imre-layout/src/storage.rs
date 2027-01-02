@@ -168,6 +168,7 @@ pub struct Types {
     intern: HashMap<Layout, Ty>,
     pub(crate) direct_env: HashMap<Func, Ty>,
     pub(crate) syntax: HashMap<Class, imre_ir::syntax::Kind>,
+    pub(crate) syntax_items: Option<Ty>,
     pub(crate) properties: HashMap<imre_analysis::Property, crate::PropertyShape>,
 }
 
@@ -178,6 +179,7 @@ impl Default for Types {
             intern: HashMap::new(),
             direct_env: HashMap::new(),
             syntax: HashMap::new(),
+            syntax_items: None,
             properties: HashMap::new(),
         };
         for layout in [
@@ -201,6 +203,9 @@ impl Default for Types {
 }
 
 impl Types {
+    pub fn syntax_items(&self) -> Option<Ty> {
+        self.syntax_items
+    }
     pub fn get(&self, id: Ty) -> &Layout {
         &self.rows[id.index()]
     }

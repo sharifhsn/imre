@@ -55,6 +55,17 @@ impl Implicit {
     }
 }
 
+impl crate::Fact {
+    /// Join the schema domains of all incoming rows. Recursive visitors can
+    /// see e.g. an exact root and descendants from a whole family here.
+    pub fn syntax_fields(&self, p: &Program) -> Option<imre_ir::syntax::Domain> {
+        let (head, rest) = self.kinds.as_slice()?.split_first()?;
+        rest.iter().try_fold(head.syntax_fields(p)?, |domain, k| {
+            Some(domain.union(k.syntax_fields(p)?))
+        })
+    }
+}
+
 impl Kind {
     pub fn builtin(b: Builtin) -> Self {
         match b {
@@ -62,6 +73,46 @@ impl Kind {
             Builtin::NotImplemented => Self::NotImplemented,
             _ => Self::Native(b),
         }
+    }
+
+    pub fn syntax_fields(self, p: &Program) -> Option<imre_ir::syntax::Domain> {
+        use imre_ir::native::Handle;
+        match self {
+            Self::Handle(Handle::Node(c) | Handle::Family(c)) => {
+                Some(p.syntax_kind(c)?.reflected())
+            }
+            _ => None,
+        }
+    }
+
+    /// A replacement must preserve every reader's schema proof. Optional
+    /// fields can also reveal their class default through deletion.
+    pub fn syntax_edit(
+        self,
+        p: &Program,
+        name: &str,
+        value: Option<&crate::Fact>,
+        wrap: bool,
+    ) -> bool {
+        use imre_ir::native::Handle;
+        use imre_ir::syntax::Layout;
+        let Self::Handle(Handle::Node(c) | Handle::Family(c)) = self else {
+            return false;
+        };
+        let Some((_, field)) = p.syntax_kind(c).and_then(|k| k.field_projection(name)) else {
+            return false;
+        };
+        let Some(value) = value else {
+            return field.optional;
+        };
+        value.kinds.as_slice().is_some_and(|tags| {
+            tags.iter().all(|k| match k {
+                Kind::None => field.optional,
+                Kind::Str => field.layout == Layout::Text,
+                Kind::Int => field.layout == Layout::Integer && (wrap || value.interval.word()),
+                _ => false,
+            })
+        })
     }
 
     pub fn native_projection(self, p: &Program, name: &str) -> Option<imre_ir::native::Projection> {
@@ -98,7 +149,9 @@ impl Kind {
             Self::Dict | Self::ModuleRegistry => Self::Native(B::Dict),
             Self::DictView(k) => Self::Implicit(I::View(k)),
             Self::Record(c) | Self::Handle(imre_ir::native::Handle::Node(c)) => Self::Class(c),
-            Self::Handle(imre_ir::native::Handle::Children(_)) => Self::Native(B::List),
+            Self::Handle(
+                imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Items(_),
+            ) => Self::Native(B::List),
             Self::Handle(imre_ir::native::Handle::Family(c)) => Self::SyntaxType(c),
             Self::SyntaxType(_) => Self::Native(B::Type),
             Self::Exception => Self::ExceptionType,

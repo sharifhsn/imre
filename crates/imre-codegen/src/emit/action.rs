@@ -675,6 +675,7 @@ impl Emit<'_> {
             PropertyAccess { owner, slot, field } => {
                 self.property_access(out, *owner, *slot, *field, dst)?
             }
+            EditField(key) => self.edit_field(&args[0], text(*key), args.get(1))?,
             HandleField(field) => {
                 use imre_ir::native::Projection;
                 let s = &args[0].code;
@@ -693,6 +694,13 @@ impl Emit<'_> {
                         };
                         format!("{}[{tag}]", super::schema::table(meta))
                     }
+                    Projection::Field(slot, domain) => self.field_value(
+                        s,
+                        format!("im_field_at({s},{slot},-1)"),
+                        domain,
+                        dst,
+                        None,
+                    )?,
                     Projection::Children(slot, _) => format!("im_children({s},{slot})"),
                     Projection::Node(slot, _) => format!("im_child({s},{slot},-1)"),
                     Projection::Position(slot) => self.convert(

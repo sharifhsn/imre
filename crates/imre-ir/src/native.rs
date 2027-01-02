@@ -11,6 +11,9 @@ pub enum Handle {
     Family(Class),
     /// Node sequence borrowed from its parent, with this element base.
     Children(Class),
+    /// An indirectly selected list can contain nodes, absent elements
+    /// (Dict.keys, arguments.kw_defaults) or identifiers (Global.names).
+    Items(Class),
     /// A borrowed tuple of static text entries, no node lifetime required.
     Names,
 }
@@ -119,6 +122,7 @@ pub enum Projection {
     Children(u32, Handle),
     Node(u32, Handle),
     Position(u32),
+    Field(u32, syntax::Domain),
     Names(syntax::Metadata),
 }
 
@@ -143,7 +147,7 @@ impl Program {
                 syntax::Layout::Node(k) if !field.optional => {
                     Some(Projection::Node(slot, self.syntax_node(k)?))
                 }
-                _ => None,
+                _ => Some(Projection::Field(slot, field.domain())),
             };
         }
         if base.schema().located {

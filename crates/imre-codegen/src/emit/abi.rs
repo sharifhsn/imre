@@ -280,6 +280,9 @@ impl Modules {
             out.push_str(include_str!("../../runtime/integer.h"));
             libraries.push("-lgmp");
         }
+        if self.syntax {
+            out.push_str(include_str!("../../runtime/syntax_fields.h"));
+        }
         if self.math {
             out.push_str(include_str!("../../runtime/math.h"));
         }

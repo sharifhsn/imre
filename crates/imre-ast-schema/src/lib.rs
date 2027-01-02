@@ -2,6 +2,8 @@
 //! code generator and runtime. Node kind discriminants index the same
 //! table in compiler declarations and in the native arena.
 #![forbid(unsafe_code)]
+mod domain;
+pub use domain::{Domain, Tag};
 
 /// Layouts of CPython fields. The only polymorphic scalar is a literal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

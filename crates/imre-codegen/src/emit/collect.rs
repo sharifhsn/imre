@@ -16,7 +16,9 @@ impl Emit<'_> {
             | Layout::Tuple(_)
             | Layout::Bytes
             | Layout::Handle(
-                imre_ir::native::Handle::Names | imre_ir::native::Handle::Children(_),
+                imre_ir::native::Handle::Names
+                | imre_ir::native::Handle::Children(_)
+                | imre_ir::native::Handle::Items(_),
             )
             | Layout::Argv => self.length(x).map(Some),
             _ => Ok(None),
@@ -44,7 +46,9 @@ impl Emit<'_> {
                 writeln!(out," {} current={s}; for(word i=0;i<{};i++) {{ {apply} if(i+1<{}) current.start={step}(current.start,current.step); }}",t(x.ty),limit()?,limit()?).unwrap();
             }
             Layout::Handle(
-                imre_ir::native::Handle::Names | imre_ir::native::Handle::Children(_),
+                imre_ir::native::Handle::Names
+                | imre_ir::native::Handle::Children(_)
+                | imre_ir::native::Handle::Items(_),
             ) => {
                 let field = self.sequence_item(x, "i")?;
                 let apply = emit(field.ty, field.code)?;

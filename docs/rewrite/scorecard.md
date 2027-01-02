@@ -19,8 +19,11 @@ Imre. No end-to-end speed comparison is available. A separate native
 metadata probe matched 131 lines of CPython output at O0 and O3.
 The [native parser](native.md#python-syntax) ran `ast.parse` on 24 Black and 81
 pytest sources. All 741 and 2,855 lines of root counts and top-level
-statement types and positions matched CPython. Nested traversal and
-formatting remain separate milestones.
+statement types and positions matched CPython. The expanded corpus check
+matched all 644,321 lines including recursive visits, field values and child
+order (O0 with ASan and UBSan). Sparse edits, wide literals, missing fields
+and nested traversal passed focused O3 tests in both integer policies.
+The wrap64 reference explicitly reduces materialized integer literals.
 Black and pytest reach five native providers (`_ast`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
 platform and threading imports. Class creation accounts for 178 and

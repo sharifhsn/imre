@@ -1,6 +1,7 @@
 //! Versioned native syntax boundary. One opaque owner per parse. No
 //! callback or exception crosses the ABI. The host keeps the owner alive
 //! through the last use of every row ID, child sequence and borrowed span.
+mod fields;
 use imre_ast::python_ast::{self as ast, Arena, Mode, Options, Sequence, Value};
 
 /// The representation is private. Only a pointer crosses the boundary.
@@ -246,6 +247,51 @@ mod tests {
             assert_eq!(imre_syntax_v1_kind(file, 0), u32::MAX);
             assert_eq!(imre_syntax_v1_len(file, u32::MAX, 0), -1);
             assert_eq!(imre_syntax_v1_location(file, p.root, 0), -1);
+        });
+    }
+
+    #[test]
+    fn borrowed_fields_validate_names_and_wide_limb_counts() {
+        use ast::Tag;
+        use fields::*;
+        with_file("18446744073709551616\n", |file, p| {
+            let expr = imre_syntax_v1_node(file, p.root, 0, 0);
+            let c = imre_syntax_v1_node(file, expr, 0, -1);
+            assert_ne!(c, 0);
+            let key = Bytes::from("value");
+            // SAFETY: All name literals and the invalid UTF-8 byte outlive the calls.
+            let invalid = [0xff];
+            let bad = Bytes {
+                data: invalid.as_ptr(),
+                len: 1,
+            };
+            let x = unsafe { imre_syntax_v1_find(file, c, key) };
+            assert_eq!(x.tag, Tag::Wide);
+            assert_eq!((x.bits, x.span.len), (0, 2));
+            assert_eq!(
+                unsafe { imre_syntax_v1_find(file, c, bad) }.tag,
+                Tag::Missing
+            );
+            assert_eq!(imre_syntax_v1_field(file, c, x.slot, -2).tag, Tag::Missing);
+            assert_eq!(imre_syntax_v1_field(file, p.root, 0, 1).tag, Tag::Missing);
+            let mut limbs = [4, 5];
+            // SAFETY: Each non-null destination has sufficient aligned storage.
+            unsafe {
+                assert_eq!(
+                    imre_syntax_v1_limbs(file, c, x.slot, std::ptr::null_mut(), 2),
+                    0
+                );
+                assert_eq!(
+                    imre_syntax_v1_limbs(file, c, x.slot, limbs.as_mut_ptr(), 1),
+                    0
+                );
+                assert_eq!(limbs, [4, 5]);
+                assert_eq!(
+                    imre_syntax_v1_limbs(file, c, x.slot, limbs.as_mut_ptr(), 2),
+                    1
+                );
+            }
+            assert_eq!(limbs, [0, 1]);
         });
     }
 

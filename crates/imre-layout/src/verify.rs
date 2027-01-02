@@ -148,6 +148,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             Action::FunctionAttribute(view) => matches!(body.op(v), Op::Get(n)
                                 if imre_analysis::FunctionView::attribute(kind, p.program.name(n)) == Some(*view)),
                             Action::FunctionField(f) => kind.definition() == Some(*f),
+                            Action::EditField(_) => matches!(kind, Kind::Handle(_)),
+                            Action::HandleField(field) => matches!(body.op(v), Op::Get(n)
+                                if kind.native_projection(p.program,p.program.name(n))==Some(*field)),
                             Action::Member(m) => kind == Kind::Member(*m),
                             Action::StopValue => kind == Kind::Exception,
                             Action::Load(Place::Field(c, _))
@@ -299,6 +302,23 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("unpacking lacks an exact size".into()));
                             }
                         }
+                        Action::EditField(key) => {
+                            let value = match (body.op(v), args) {
+                                (Op::Set(n), [_, x]) if *key == n => Some(frame.fact(*x)),
+                                (Op::Delete(n), [_]) if *key == n => None,
+                                _ => return Err(err("malformed native field write".into())),
+                            };
+                            if !p.types.get(input_type()).exact_kind().is_some_and(|k| {
+                                k.syntax_edit(
+                                    p.program,
+                                    p.program.name(*key),
+                                    value,
+                                    a.policy.wrap(),
+                                )
+                            }) {
+                                return Err(err("unproven native field replacement".into()));
+                            }
+                        }
                         Action::HandleField(projection) => {
                             let Op::Get(n) = body.op(v) else {
                                 return Err(err("native field without an attribute".into()));
@@ -322,6 +342,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || !m.covers(a, source, frame.fact(v))
                             {
                                 return Err(err("inconsistent intrinsic class metadata".into()));
+                            }
+                        }
+                        Action::Native(
+                            b @ (imre_ir::Builtin::GetAttr | imre_ir::Builtin::HasAttr),
+                        ) => {
+                            if !(args.len() == 3
+                                || args.len() == 4 && *b == imre_ir::Builtin::GetAttr)
+                                || !frame.fact(args[2]).is_syntax_name()
+                                || frame.fact(args[1]).syntax_fields(p.program).is_none()
+                            {
+                                return Err(err(
+                                    "attribute lookup needs a bounded receiver and schema key"
+                                        .into(),
+                                ));
                             }
                         }
                         Action::Native(imre_ir::Builtin::Sorted) if !p.types.sortable(inst.ty) => {

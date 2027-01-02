@@ -160,6 +160,7 @@ impl Emit<'_> {
         }
         let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
         Ok(match (b, args) {
+            (GetAttr | HasAttr, [x,key,..])=> self.each(x,|node|self.syntax_lookup(b,node,key,args.get(2),ty))?,
             (Type, [x]) => self.type_of(x, ty)?,
             (Object, []) if self.p.types.payload(ty).empty() => "0".into(),
             (Object, []) => "fresh_object()".into(),

@@ -403,7 +403,9 @@ impl Emit<'_> {
                 .unwrap();
             }
             Layout::Handle(
-                imre_ir::native::Handle::Names | imre_ir::native::Handle::Children(_),
+                imre_ir::native::Handle::Names
+                | imre_ir::native::Handle::Children(_)
+                | imre_ir::native::Handle::Items(_),
             ) => {
                 let base = View::new(input, &s);
                 let field = self.sequence_item(&base, &i)?;

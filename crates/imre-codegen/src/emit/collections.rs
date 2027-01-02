@@ -8,7 +8,9 @@ impl Emit<'_> {
             Layout::DictView { .. } => format!("({})->n", self.view_table(x)),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
             Layout::Handle(imre_ir::native::Handle::Names) => format!("({}).n", x.code),
-            Layout::Handle(imre_ir::native::Handle::Children(_)) => {
+            Layout::Handle(
+                imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Items(_),
+            ) => {
                 format!("im_children_len({})", x.code)
             }
             Layout::Argv => "((word)im_argc)".into(),
@@ -146,6 +148,12 @@ impl Emit<'_> {
                             ),
                             dst.ty,
                         )?,
+                    Layout::Handle(imre_ir::native::Handle::Items(_)) if args.len() == 2 => {
+                        let at = self.as_index(&args[1])?;
+                        let item =
+                            self.sequence_item(src(), &format!("im_field_index({s},{at})"))?;
+                        self.convert(&item, dst.ty)?
+                    }
                     Layout::Handle(imre_ir::native::Handle::Children(c)) if args.len() == 2 => {
                         let ty = self
                             .p

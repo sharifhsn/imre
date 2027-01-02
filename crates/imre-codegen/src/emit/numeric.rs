@@ -314,7 +314,7 @@ impl Emit<'_> {
             }
         }
         if equality && let (L::Handle(l), L::Handle(r)) = (left, right) {
-            use imre_ir::native::Handle::{Children, Names};
+            use imre_ir::native::Handle::{Children, Items, Names};
             if matches!(l, Names) || matches!(r, Names) {
                 if !matches!((l, r), (Names, Names)) {
                     return Ok((!equal).to_string());
@@ -326,8 +326,8 @@ impl Emit<'_> {
                 };
                 return Ok(if equal { same } else { format!("!{same}") });
             }
-            let left_list = matches!(l, Children(_));
-            if left_list != matches!(r, Children(_)) {
+            let left_list = matches!(l, Children(_) | Items(_));
+            if left_list != matches!(r, Children(_) | Items(_)) {
                 return Ok((!equal).to_string());
             }
             if left_list && !matches!(op, Is | IsNot) {

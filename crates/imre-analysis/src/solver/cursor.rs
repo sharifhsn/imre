@@ -443,9 +443,11 @@ impl Solver<'_> {
         let source = self.read(Place::IteratorSource(root));
         let fixed = match source.kind()? {
             Kind::Bytes => I::BytesIterator,
-            Kind::List | Kind::Argv | Kind::Handle(imre_ir::native::Handle::Children(_)) => {
-                I::ListIterator
-            }
+            Kind::List
+            | Kind::Argv
+            | Kind::Handle(
+                imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Items(_),
+            ) => I::ListIterator,
             Kind::Tuple(_) | Kind::Handle(imre_ir::native::Handle::Names) => I::TupleIterator,
             Kind::Set => I::SetIterator,
             Kind::Dict => I::DictIterator(crate::ProjectionKind::Keys),

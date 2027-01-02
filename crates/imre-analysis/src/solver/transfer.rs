@@ -380,7 +380,9 @@ impl Solver<'_> {
                         self.read(Place::Registered(key))
                     }
                     Some(Kind::Handle(
-                        imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Names,
+                        imre_ir::native::Handle::Children(_)
+                        | imre_ir::native::Handle::Items(_)
+                        | imre_ir::native::Handle::Names,
                     )) => self.items(obj),
                     Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
                     Some(Kind::Bytes) => Fact::octet(),
@@ -595,7 +597,12 @@ impl Solver<'_> {
                     slot
                 }
                 Kind::Handle(_) => {
-                    return self.unknown(site, "mutation of a borrowed native field");
+                    if !k.syntax_edit(self.p, self.p.name(n), value, self.out.policy.wrap()) {
+                        return self.unknown(site, "write outside the native field domain");
+                    }
+                    self.observe_roots(object, Obs::DynamicWrite);
+                    self.effect(Obs::Raise);
+                    continue;
                 }
                 Kind::Record(class) => Place::Field(class, n),
                 Kind::Class(class) => Place::ClassMember(class, n),
@@ -665,6 +672,7 @@ impl Solver<'_> {
                         Projection::Names(_) => {
                             Fact::of(Kind::Handle(imre_ir::native::Handle::Names))
                         }
+                        Projection::Field(_, domain) => self.field_result(site, object, domain),
                         Projection::Position(_) => {
                             Fact::int(crate::Interval::new(0, u32::MAX.into()))
                         }

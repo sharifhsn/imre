@@ -84,6 +84,7 @@ pub enum Action {
     Loaded(Symbol),
     DefineClass(Class),
     HandleField(imre_ir::native::Projection),
+    EditField(Symbol),
     FunctionAttribute(imre_analysis::FunctionView),
     /// Dictionary key or mutable docstring on a resolved function.
     FunctionField(Func),
@@ -710,6 +711,7 @@ impl Selector<'_> {
                         .find_map(|name| self.p.names.find(name))
                         .ok_or("missing special name")?,
                 ),
+                (Op::Set(n) | Op::Delete(n), Kind::Handle(_)) => Action::EditField(n),
                 (Op::Get(n), kind)
                     if let Some(projection) = kind.native_projection(self.p, self.p.name(n)) =>
                 {
@@ -891,6 +893,11 @@ impl Selector<'_> {
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Set(n) | Op::Delete(n)
+                if matches!(frame.fact(args[0]).kind(), Some(Kind::Handle(_))) =>
+            {
+                Action::EditField(n)
+            }
             Op::Get(n)
                 if let Some(kind) = frame.fact(args[0]).kind()
                     && let Some(field) = kind.native_projection(self.p, self.p.name(n)) =>

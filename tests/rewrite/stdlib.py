@@ -92,6 +92,87 @@ inherit("x=1\ny\nz=0")
 '''.splitlines()
 
 
+def ast_walk():
+    yield from r'''
+import ast
+def visit(node):
+    print(type(node).__name__)
+    for k,v in ast.iter_fields(node):
+        if isinstance(v,ast.AST):
+            print(k,type(v).__name__)
+        elif isinstance(v,list):
+            print(k,len(v))
+            for item in v:
+                if not isinstance(item,ast.AST): print(item)
+        else:
+            print(k,type(v).__name__,repr(v))
+    for sub in ast.iter_child_nodes(node):
+        visit(sub)
+tree = ast.parse("x={**other,'a':True}\nif 1: pass\nimport os\nclass X(A):\n def f(self, arg=1, *, y: int):\n  global a,b\n  return (yield from x)\na=1j\nx = b'ab'\n...\n'🐾'\nif True:v=1 # type: int",type_comments=True)
+visit(tree)
+import ast
+tree=ast.parse("pass\nx=1")
+for name in tree.body[1]._fields:
+    print(name,hasattr(tree.body[0],name),type(getattr(tree.body[0],name,"missing")).__name__)
+    try:
+        print(type(getattr(tree.body[0],name)).__name__)
+    except AttributeError as e:
+        print(str(e))
+import ast
+for node in ast.parse("x=1\nimport os\npass\nif x: y=1\nraise X").body:
+    for name in sorted(node._fields):
+        value=getattr(node,name)
+        print(name,type(value).__name__)
+'''.splitlines()
+
+
+def ast_edits():
+    yield from r'''
+import ast
+node=ast.parse("u'hi'\nx = 1 # type: int\npass", type_comments=True)
+for s in node.body:
+    if isinstance(s,ast.Expr):
+        c=s.value
+        if isinstance(c,ast.Constant):
+            alias=c
+            old=c.kind
+            c.kind=None
+            print(alias.kind, old)
+            alias.kind='🐍'
+            print(c.kind,old)
+            del c.kind
+            print(alias.kind)
+            try:
+                del c.kind
+            except AttributeError:
+                print("already deleted")
+            c.kind=old
+            print(alias.kind)
+    if isinstance(s,ast.Assign):
+        print(s.type_comment)
+        setattr(s,"type_comment",None)
+        print(s.type_comment)
+        for k,v in ast.iter_fields(s):
+            if isinstance(v,str) or v is None:
+                print(k, v)
+for x in ast.parse("y=1 # type: ignore[call-arg]",type_comments=True).type_ignores:
+    x.lineno=31
+    print(x.lineno, x.tag)
+'''.splitlines()
+
+
+def ast_literals():
+    yield from r'''
+import ast
+for node in ast.parse('1\n2j\nTrue\nNone\n...\n"á"\nb"\\x00"\n18446744073709551615\n18446744073709551616\n1234567890123456789012345678901234567890').body:
+    if isinstance(node,ast.Expr):
+        x=node.value
+        if isinstance(x,ast.Constant):
+            v=x.value
+            print(v,type(v).__name__,x.kind)
+'''.splitlines()
+
+
 def ast_flags():
     yield from r'''
 import ast
@@ -130,12 +211,28 @@ for i, stmt in enumerate(first):
 
 def ast_corpus(paths):
     """Whole files as data keep filesystem traversal out of the parser check."""
-    yield "import ast"
+    yield from r'''
+import ast
+def visit(node):
+    print(type(node).__name__)
+    for k,v in ast.iter_fields(node):
+        if isinstance(v,ast.AST):
+            print(k,type(v).__name__)
+        elif isinstance(v,list):
+            print(k,len(v))
+            for item in v:
+                if not isinstance(item,ast.AST): print(item)
+        else:
+            print(k,type(v).__name__,repr(v))
+    for sub in ast.iter_child_nodes(node):
+        visit(sub)
+'''.splitlines()
     yield "def inspect(source):"
     yield "    tree = ast.parse(source, type_comments=True)"
     yield "    print(type(tree).__name__, len(tree.body), len(tree.type_ignores))"
     yield "    for x in tree.body:"
     yield "        print(type(x).__name__, x.lineno, x.col_offset, x.end_lineno, x.end_col_offset)"
+    yield "    visit(tree)"
     for path in sorted(paths):
         yield f"inspect({path.read_text(encoding='utf-8')!r})"
 
@@ -145,6 +242,9 @@ CASES = {
     "ast-parse": ast_parse,
     "ast-flags": ast_flags,
     "ast-fields": ast_fields,
+    "ast-walk": ast_walk,
+    "ast-literals": ast_literals,
+    "ast-edits": ast_edits,
     "ast-ownership": ast_ownership,
 }
 
@@ -172,6 +272,16 @@ def main():
             expected = subprocess.check_output(
                 [sys.executable, "-IBS", source], timeout=20
             )
+            if name == "ast-literals" and opts.int_overflow == "wrap64":
+                # Parsing the source still sees the original decimal digits.
+                # The opt-in policy narrows only the materialized integer.
+                def reference(line):
+                    if line.endswith(b" int None"):
+                        n = int(line.split()[0])
+                        return b"%d int None" % ((n + 2**63) % 2**64 - 2**63)
+                    return line
+
+                expected = b"".join(reference(row) + b"\n" for row in expected.splitlines())
             cmd = [
                 opts.compiler.resolve(),
                 "build",

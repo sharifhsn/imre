@@ -8,7 +8,7 @@ mod attributes;
 mod edits;
 pub use edits::{Edit, EditError};
 pub use imre_ast_schema::{
-    Attribute, Field, Kind, LOCATION_NAMES, Layout, Metadata, Schema, location_index,
+    Attribute, Domain, Field, Kind, LOCATION_NAMES, Layout, Metadata, Schema, Tag, location_index,
 };
 mod lower;
 mod operations;

@@ -423,3 +423,67 @@ older source over a newer checkout can defeat a timestamp-based freshness
 check. Verify the rebuilt package and archive digest before using a snapshot.
 Keep generated compiler and target runtime artifacts isolated when editing
 the ABI.
+
+## Editing Imre and the flat Ruff checkout together
+
+Use Python 3.11 or newer and the workspace Rust toolchain. Start with
+the revision in `Cargo.toml` checked out in a sibling Ruff working tree.
+The helper reads the exact source from `Cargo.lock` and provides a
+Cargo patch and a temporary lockfile using `resolver.lockfile-path`.
+It leaves the tracked manifest and lock untouched. The patch covers all
+26 currently linked packages, including ty. Cargo runs with `--locked`
+so dependency changes requiring resolution fail explicitly. Make and
+review those changes in the normal pin update.
+
+```sh
+python3 tools/test_ruff_dev.py
+python3 tools/ruff_dev.py ../ruff tree -p imre-compiler --prefix none
+python3 tools/ruff_dev.py ../ruff build -p imre-compiler --profile edit \
+  --config 'profile.edit.package.ty_python_core.opt-level=0'
+python3 tools/ruff_dev.py ../ruff test -p imre-frontend --test whole_program \
+  --profile edit --config 'profile.edit.package.ty_python_core.opt-level=0'
+```
+
+Use the same target directory, toolchain, paths and profile throughout
+the edit. Inspect `tree` when changing the setup. All Ruff and ty
+packages must originate from the checkout. Cargo's older `paths`
+override gave warnings about changes to dependency edges. Using
+`--config` before the subcommand also lost the overlay when a second
+configuration was passed after the command. Keep both configurations
+after the subcommand. At publication run Cargo directly with the new
+public git pin, normal profile and `--locked`. Preserve the resulting
+compiler separately if experiments will overwrite the target binary.
+
+On this Linux host a full git revision change to `6886333cd` took
+289 s for an edit-profile Imre build with two Cargo jobs. The first
+local path build reused registry dependencies and took 242.65 s.
+Changing the binding API in ty core under the normal dependency
+optimization level took 162.51 s. Other concurrent tests and compilation
+affected these times. An initial opt-level zero integration attempt
+hit a partially edited frontend, so its time is excluded from the
+successful warm measurements below.
+
+The following is one short edit sequence with two Cargo jobs on CPUs
+0 and 1. Only ty core had the optimization override. Run the build
+command above through GNU time with `-f '%e %M'` and use the same
+checkout each time. The predicate change exchanged the two side-effect
+free terms of the first disjunction in `runtime_binding` at Ruff
+`6b8fe8362`. The restoration was checked against Git.
+
+| Warm change | Seconds | Peak KiB |
+| --- | ---: | ---: |
+| Imre class-local lookup shortcut | 4.55 | 267,004 |
+| ty lookup predicate | 10.16 | 584,596 |
+| Restore that predicate | 9.11 | 587,920 |
+| No change | 0.74 | 59,568 |
+
+The two ty edits rebuilt ty core, Imre frontend and the binary. The
+parser and other dependencies stayed fresh. These small edits and the
+earlier API change are different experiments. This profile is for
+reduced tests. Its slower type indexing makes it unsuitable for
+reporting compiler speeds.
+
+Publishing the complete revision `6b8fe8362` and repinning without
+overrides took 139.65 s at 757,224 KiB with the same two Cargo jobs
+and less contention. Plan on paying the revision change at integration
+boundaries even when normal edit builds stay fast.

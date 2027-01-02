@@ -102,6 +102,7 @@ pub enum Kind {
     Set,
     Tuple(u32),
     Dict,
+    Cell,
     Argv,
     Class(Class),
     Record(Class),

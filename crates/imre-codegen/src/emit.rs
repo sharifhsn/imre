@@ -56,6 +56,7 @@ fn slot(key: Place) -> String {
         Place::ClassMember(c, n) => format!("c{}_{}", c.index(), n.index()),
         Place::Registered(n) => format!("m{}", n.index()),
         Place::Field(_, n) => format!("f{}", n.index()),
+        Place::Capture(_, n) => format!("capture_{}", n.index()),
         Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),
         _ => unreachable!("not a standalone slot"),
     }
@@ -137,15 +138,19 @@ impl<'a> Emit<'a> {
     }
     fn signature(&self) -> String {
         let params = self.code().params(Body::ENTRY);
-        let args = if params.is_empty() {
-            "void".to_string()
-        } else {
+        let mut args = Vec::new();
+        if let Some(env) = self.p.environment(self.f) {
+            args.push(format!("{} env", t(env)));
+        }
+        args.extend(
             params
                 .iter()
-                .map(|&v| format!("{} {}", t(self.plan().ty(v)), local(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+                .map(|&v| format!("{} {}", t(self.plan().ty(v)), local(v))),
+        );
+        if args.is_empty() {
+            args.push("void".into())
+        }
+        let args = args.join(", ");
         format!("static {} {}({args})", t(self.plan().result), name(self.f))
     }
 

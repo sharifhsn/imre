@@ -1,9 +1,10 @@
 use crate::{Database, span, ssa::Ssa};
 use imre_ir::*;
 use ruff_python_ast as ast;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use ty_python_core::{FileScopeId, SemanticIndex, scope::NodeWithScopeRef};
 
+mod cells;
 mod expr;
 mod stmt;
 
@@ -36,6 +37,7 @@ struct Unit<'ast, 'db> {
     index: &'db SemanticIndex<'db>,
     definitions: Vec<(Code<'ast>, Symbol)>,
     shared: Option<HashSet<Symbol>>,
+    lexical: HashMap<FileScopeId, cells::Lexical>,
 }
 
 /// Straight-line class statements execute in a fresh ordered namespace.
@@ -65,6 +67,7 @@ struct Lower<'a, 'ast, 'db> {
     ssa: Ssa,
     scope: FileScopeId,
     locals: HashSet<Symbol>,
+    cells: HashMap<Symbol, Value>,
     namespace: Option<Namespace>,
     loops: Vec<(BlockId, Option<BlockId>)>,
 }
@@ -82,7 +85,9 @@ pub(super) fn translate<'ast, 'db>(
     // Only a private script can exclude names proven local to its initializer.
     // A source module may be observed by other modules at any import boundary.
     let shared = nested.map(|names| names.iter().map(|n| ir.names.intern(n.as_str())).collect());
+    let lexical = cells::collect(index, &mut ir.names);
     let mut unit = Unit {
+        lexical,
         ir,
         index,
         file,
@@ -141,6 +146,22 @@ impl<'ast> Unit<'ast, '_> {
                 ssa.put(key, v);
             }
         }
+        let mut cells = HashMap::new();
+        let mut captures = Vec::new();
+        if let Some(lexical) = self.lexical.get(&scope) {
+            for &n in &lexical.free {
+                captures.push(n);
+                cells.insert(n, ssa.emit(Op::Capture(n), &[], loc));
+            }
+            for &n in &lexical.owned {
+                let cell = ssa.emit(Op::Cell(n), &[], loc);
+                cells.insert(n, cell);
+                if params.iter().any(|p| p.name == n) {
+                    let value = ssa.read(n, loc);
+                    ssa.emit(Op::StoreCell, &[cell, value], loc);
+                }
+            }
+        }
         let mut locals = HashSet::new();
         for symbol in self.index.place_table(scope).symbols() {
             if !symbol.is_local() {
@@ -148,6 +169,9 @@ impl<'ast> Unit<'ast, '_> {
             }
             let key = self.ir.names.intern(symbol.name().as_str());
             if module && self.shared.as_ref().is_none_or(|s| s.contains(&key)) {
+                continue;
+            }
+            if cells.contains_key(&key) {
                 continue;
             }
             locals.insert(key);
@@ -173,6 +197,7 @@ impl<'ast> Unit<'ast, '_> {
             ssa,
             scope,
             locals,
+            cells,
             namespace: None,
             loops: vec![],
         };
@@ -200,6 +225,7 @@ impl<'ast> Unit<'ast, '_> {
             name,
             params,
             defaults,
+            captures,
             body: body.into(),
         });
         Ok(())
@@ -244,6 +270,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let id = self.intern(name);
         if let Some(namespace) = &mut self.namespace {
             namespace.bind(id, value);
+        } else if let Some(&cell) = self.cells.get(&id) {
+            self.ssa.emit(Op::StoreCell, &[cell, value], at);
         } else if self.locals.contains(&id) {
             self.ssa.put(id, value);
         } else {
@@ -255,6 +283,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let key = self.intern(name);
         if let Some(value) = self.namespace.as_ref().and_then(|ns| ns.get(key)) {
             return value;
+        }
+        if let Some(&cell) = self.cells.get(&key) {
+            return self.ssa.emit(Op::ReadCell, &[cell], at);
         }
         if self.locals.contains(&key) {
             let binding = self.ssa.read(key, at);
@@ -309,6 +340,18 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 + self.unit.definitions.len()
                 + 1,
         );
+        let owner = match code {
+            Code::Function(f) => NodeWithScopeRef::Function(f),
+            Code::Lambda(f) => NodeWithScopeRef::Lambda(f),
+            Code::Module(_) => unreachable!(),
+        };
+        if let Some(scope) = self.unit.index.try_node_scope(owner)
+            && let Some(lexical) = self.unit.lexical.get(&scope)
+        {
+            for name in &lexical.free {
+                defaults.push(self.cells[name]);
+            }
+        }
         self.unit.definitions.push((code, name));
         (id, self.ssa.emit(Op::Function(id), &defaults, at))
     }

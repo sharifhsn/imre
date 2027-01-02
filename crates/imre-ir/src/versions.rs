@@ -48,6 +48,7 @@ impl Versions {
                 || v.file != d.file
                 || v.params != d.params
                 || v.defaults != d.defaults
+                || v.captures != d.captures
             {
                 return Err("version and source signatures differ".into());
             }

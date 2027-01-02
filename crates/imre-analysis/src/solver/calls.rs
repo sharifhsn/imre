@@ -293,6 +293,7 @@ impl Solver<'_> {
                     && let Some(arg) = args.first()
                 {
                     self.observe_roots(arg, Obs::Identity);
+                    self.observe_functions(arg);
                 }
                 Fact::int(Interval::WORD)
             }

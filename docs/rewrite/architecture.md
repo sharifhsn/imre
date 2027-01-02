@@ -304,3 +304,29 @@ environment. Measure fresh, repeat and changed inputs separately. Keep
 failure status next to timings. Preserve historical measurements and
 release comparisons with their revisions. Keep a storage budget for
 rebuildable artifacts. Never evict the only copy of a source or result.
+
+### Lexical storage and environments
+
+ty provides a direct use-to-owner relation for ordinary lexical bindings.
+A closure receives cell references for its own uses and for enclosed
+functions it constructs. An inlined eager comprehension can read enclosing
+SSA values directly. Its own captured loop bindings live for one evaluation
+of that comprehension. A new evaluation allocates fresh bindings.
+
+`Cell` creates an empty binding. `Capture` projects a hidden environment
+field. Neither operation reads the binding. `ReadCell`, `StoreCell` and
+`DeleteCell` carry the specific reference as an operand. The verifier
+checks reference use, dominance, lexical interface and capture order. A
+definition consumes evaluated defaults followed by cell handles. Analysis
+tracks content by allocation site and environment fields by declaration.
+A sibling function can write through a cell shared by both environments.
+A closure can recursively reference itself through its own cell.
+
+Native environments and cell contents have statically selected layouts.
+The declaration determines the environment interface of every version.
+A repeated definition with defaults has fresh default storage. A normal
+top-level function usually has no environment. An implicit call selects
+the environment of its verified class slot. A bound method preserves the
+environment it obtained at attribute lookup, even if a later statement
+replaces the method. An attempted read or deletion of an empty cell raises
+`UnboundLocalError` in its owner and `NameError` in the nested scope.

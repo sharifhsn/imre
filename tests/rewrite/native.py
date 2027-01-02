@@ -22,6 +22,203 @@ def lines(*rows):
 
 
 SAME = {
+    "capture-comprehension": """
+        def values(x):
+            f=lambda: x
+            seq=[x+1 for x in range(2)]
+            first=[lambda: x for x in range(4)]
+            second=[lambda: x for x in range(2)]
+            return f,seq,first,second
+        f,s,a,b=values(7)
+        print(f(),s[0],s[1],a[0](),a[2](),b[1]())
+    """,
+    "capture-loop-comprehension": """
+        def create():
+            rows=[]
+            for x in range(4):
+                row=[lambda: (x,y) for y in range(x+1)]
+                rows.append(row[0])
+            return rows
+        for f in create():
+            x,y=f()
+            print(x,y)
+    """,
+    "capture-comprehension-default": """
+        fs=[lambda z=i:z+i for i in range(3)]
+        for f in fs:
+            print(f(),f(9))
+    """,
+    "closure-default-factory": """
+        def factory(n):
+            def report(x=n):
+                return x
+            return report
+        one=factory(1)
+        two=factory(2)
+        print(one(),two(),one(7),two())
+    """,
+    "closure-mutable-default": """
+        def factory():
+            def add(x,data=[]):
+                data.append(x)
+                return len(data)
+            return add
+        a=factory()
+        b=factory()
+        print(a(2),a(3),b(4),a(5))
+    """,
+    "closure-deleted-rebind": """
+        def maker():
+            def read():
+                return n
+            def later(x):
+                nonlocal n
+                n = x
+            n = 4
+            del n
+            return read,later
+        a,b=maker()
+        b(9)
+        print(a())
+    """,
+    "closure-method-snapshot": """
+        def add(n):
+            return lambda obj: obj.x+n
+        class C:
+            read=add(3)
+        a=C()
+        a.x=4
+        b=a.read
+        C.read=add(6)
+        print(b(),a.read(),b==a.read,b==b)
+    """,
+    "closure-varargs": """
+        def capture(*xs,**ys):
+            return lambda n:xs[0]+ys["y"]+n
+        f=capture(9,y=5)
+        g=capture(7,y=2)
+        print(f(7),g(4))
+    """,
+    "closure-wide": """
+        def factory(n):
+            def inc():
+                nonlocal n
+                n=n+1
+                return n
+            return inc
+        f=factory(10**12)
+        print(f(),f())
+    """,
+    "closure-counters": """
+        def counter(value):
+            def add(delta=1):
+                nonlocal value
+                value += delta
+                return value
+            def read():
+                return value
+            return add, read
+        a, ra = counter(5)
+        b, rb = counter(9)
+        print(ra(), rb(), a(), a(4), b(2), ra(), rb(), a is b)
+    """,
+    "closure-relay": """
+        def outer(x):
+            def relay():
+                def writer(y):
+                    nonlocal x
+                    x = y
+                return writer, lambda: x
+            before = relay()
+            x = x + 10
+            return relay, before
+        mk, pair = outer(3)
+        update, get = pair
+        set2, get2 = mk()
+        print(get(),get2())
+        set2(7)
+        print(get())
+        update(2)
+        print(get2())
+    """,
+    "closure-loop": """
+        def make():
+            fs = []
+            for i in range(4):
+                fs.append(lambda: i)
+            return fs
+        fs = make()
+        for f in fs:
+            print(f(),f is fs[0])
+    """,
+    "closure-defaults": """
+        def factory(n):
+            def report(value=n):
+                return value+n
+            n = n * 2
+            return report
+        f = factory(4)
+        g = factory(6)
+        print(f(),g(),g(8),f(1),f is g, f == f)
+    """,
+    "closure-decorator": """
+        def add(n):
+            def decorate(fn):
+                def wrapped(x):
+                    return n+fn(x)
+                return wrapped
+            return decorate
+        @add(7)
+        def inc(x):
+            return x+1
+        @add(4)
+        def square(x):
+            return x*x
+        print(inc(2), square(3), inc(7))
+    """,
+    "closure-recursion": """
+        def fibs(n):
+            def fib(x):
+                if x < 2:
+                    return x
+                return fib(x-1)+fib(x-2)
+            return fib(n)
+        print(fibs(8), fibs(12))
+    """,
+    "closure-identity": """
+        def make():
+            return lambda: 1
+        a=make()
+        b=make()
+        print(a==b,a is b,a is a,a(),b())
+    """,
+    "closure-method": """
+        def factory(base):
+            class Scale:
+                def __init__(self, n=3):
+                    self.n=n+base
+                def __call__(self,x):
+                    return self.n*x + base
+                def value(self):
+                    return self.n-base
+            return Scale
+        T=factory(4)
+        s=T()
+        t=T(2)
+        f=s.value
+        print(s(2),f(),t.value(),f==s.value,f==t.value)
+    """,
+    "closure-shadow": """
+        def foo(x):
+            class C:
+                x=47
+                def read(self):
+                    return x
+            a=C()
+            return a.read
+        f=foo(7)
+        print(f())
+    """,
     "packed-calls": """
         def ordered(x, /, y=2, *args, z=3, **kw):
             print(x, y, len(args), z, len(kw))
@@ -600,6 +797,49 @@ CASES = {
     ),
 }
 ERRORS = {
+    "closure-deleted": (
+        """
+        def run(x):
+            def get():return x
+            del x
+            return get
+        print(run(1)())
+    """,
+        "NameError",
+    ),
+    "closure-owner-empty": (
+        """
+        def run():
+            def get():return x
+            print(x)
+            x=4
+            return get
+        run()
+    """,
+        "UnboundLocalError",
+    ),
+    "closure-never-bound": (
+        """
+        def run():
+            def get():return x
+            if False: x=4
+            return get
+        print(run()())
+    """,
+        "NameError",
+    ),
+    "closure-delete-twice": (
+        """
+        def run(x):
+            def remove():
+                nonlocal x
+                del x
+            remove()
+            remove()
+        run(1)
+    """,
+        "NameError",
+    ),
     "choice-none": (
         """
         def f():return 1

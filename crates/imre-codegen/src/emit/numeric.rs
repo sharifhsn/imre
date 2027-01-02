@@ -182,11 +182,21 @@ impl Emit<'_> {
             if self.p.analysis.singleton(*l) {
                 return Ok(equal.to_string());
             }
-            if let imre_analysis::Kind::Method(f, _) = *l
-                && self.p.analysis.unique_functions.contains(&f)
-                && matches!(op, Eq | Ne)
+            if let imre_analysis::Kind::Function(f) = *l
+                && self.p.environment(f).is_some()
             {
                 return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            if let imre_analysis::Kind::Method(f, _) = *l
+                && matches!(op, Eq | Ne)
+            {
+                if self.p.environment(f).is_some() {
+                    let same = format!("(({a}).receiver==({b}).receiver && ({a}).env==({b}).env)");
+                    return Ok(if equal { same } else { format!("!{same}") });
+                }
+                if self.p.analysis.unique_functions.contains(&f) {
+                    return Ok(format!("(({a}){symbol}({b}))"));
+                }
             }
             return Err("comparison requires per-creation callable identity".into());
         }

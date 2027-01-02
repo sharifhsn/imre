@@ -11,6 +11,13 @@ pub enum Op {
     Float(Symbol),
     Str(Symbol),
     Function(Func),
+    /// Internal lexical references are SSA values. Reading one is a
+    /// separate memory operation. Capturing an empty cell is legal.
+    Cell(Symbol),
+    Capture(Symbol),
+    ReadCell,
+    StoreCell,
+    DeleteCell,
     Class(Class),
     Builtin(Builtin),
     Import(Symbol),
@@ -150,6 +157,9 @@ impl Op {
                 | Float(_)
                 | Str(_)
                 | Function(_)
+                | Capture(_)
+                | Cell(_)
+                | StoreCell
                 | Builtin(_)
                 | Unbound(_)
                 | Ready
@@ -165,14 +175,25 @@ impl Op {
         match self {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
             | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
-            | Unsupported(_) => arity == 0,
+            | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_) | Unary(_) | Truth
-            | Unpack(_) | Iter | Advance | Ready | Item | Project(_) => arity == 1,
-            Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex => arity == 2,
+            | Unpack(_) | Iter | Advance | Ready | Item | Project(_) | ReadCell | DeleteCell => {
+                arity == 1
+            }
+            Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex | StoreCell => {
+                arity == 2
+            }
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),
             Tuple | List | SetLiteral | Function(_) | Class(_) => true,
+        }
+    }
+
+    pub fn cell(self) -> Option<Symbol> {
+        match self {
+            Op::Cell(n) | Op::Capture(n) => Some(n),
+            _ => None,
         }
     }
 
@@ -181,7 +202,7 @@ impl Op {
         match self {
             Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n) | Import(n)
             | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | From(n) | ImportChild(n) | Set(n)
-            | Delete(n) | Unsupported(n) => Some(n),
+            | Delete(n) | Unsupported(n) | Cell(n) | Capture(n) => Some(n),
             _ => Option::None,
         }
     }

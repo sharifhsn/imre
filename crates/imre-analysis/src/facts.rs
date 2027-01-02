@@ -10,6 +10,8 @@ pub enum Place {
     Global(imre_ir::File, Symbol),
     Registered(Symbol),
     Default(Func, Symbol),
+    Capture(Func, Symbol),
+    Cell(Site),
     Field(Class, Symbol),
     ClassMember(Class, Symbol),
     Element(Site),
@@ -142,6 +144,8 @@ pub struct Analysis {
     pub initialized: BTreeSet<Place>,
     /// Definitions proved to execute at most once in this revision.
     pub unique_functions: BTreeSet<Func>,
+    /// A reachable operation may distinguish two evaluations of this definition.
+    pub observed_functions: BTreeSet<Func>,
     pub issues: Vec<Problem>,
     pub stats: Statistics,
 }
@@ -159,9 +163,20 @@ impl Analysis {
             exposure: BTreeMap::new(),
             initialized: BTreeSet::new(),
             unique_functions: BTreeSet::new(),
+            observed_functions: BTreeSet::new(),
             issues: vec![],
             stats: Statistics::default(),
         }
+    }
+
+    /// Unique defaults have static storage. Reentrant definitions need
+    /// object identity only when observed, or storage when they carry data.
+    pub fn needs_environment(&self, p: &Program, function: Func) -> bool {
+        let f = p.versions.definition(function);
+        let def = p.function(f);
+        !def.captures.is_empty()
+            || !self.unique_functions.contains(&f)
+                && (!def.defaults.is_empty() || self.observed_functions.contains(&f))
     }
 
     pub fn singleton(&self, kind: Kind) -> bool {

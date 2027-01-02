@@ -1,5 +1,5 @@
 use imre_analysis::Kind;
-use imre_ir::Class;
+use imre_ir::{Class, Func};
 use std::collections::HashMap;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,6 +40,15 @@ pub enum Layout {
     /// The identity is static. Only the payload crosses the ABI. A
     /// tagged union of distinct targets supplies any needed selector.
     Target(Kind, Ty),
+    Cell(Ty),
+    /// An opaque pointer breaks cycles between recursive closures and
+    /// their own bindings. Fields use the solved per-declaration slots.
+    Environment(Func),
+    /// Only a method backed by an environment needs both words.
+    Bound {
+        receiver: Ty,
+        env: Ty,
+    },
     None,
     Bool,
     Word,
@@ -100,6 +109,13 @@ impl Types {
         match self.get(ty) {
             Layout::Target(_, payload) => *payload,
             _ => ty,
+        }
+    }
+    pub fn receiver(&self, ty: Ty) -> Ty {
+        let payload = self.payload(ty);
+        match self.get(payload) {
+            Layout::Bound { receiver, .. } => *receiver,
+            _ => payload,
         }
     }
     pub fn lookup(&self, key: &Layout) -> Option<Ty> {

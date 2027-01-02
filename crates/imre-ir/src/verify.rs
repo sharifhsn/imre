@@ -115,10 +115,12 @@ pub fn verify(program: &Program) -> Result<(), String> {
     for (&name, m) in &program.modules {
         let valid = names.contains(name)
             && seen.insert(m.file)
-            && program
-                .functions
-                .get(m.init.index())
-                .is_some_and(|fun| fun.file == m.file && fun.name == name && fun.params.is_empty())
+            && program.functions.get(m.init.index()).is_some_and(|fun| {
+                fun.file == m.file
+                    && fun.name == name
+                    && fun.params.is_empty()
+                    && fun.captures.is_empty()
+            })
             && m.parent.is_none_or(|(parent, child)| {
                 names.contains(child)
                     && program
@@ -191,27 +193,47 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
     {
         return Err("invalid function signature".into());
     }
+    if fun.captures.iter().enumerate().any(|(i, n)| {
+        !names.contains(*n)
+            || fun.captures[..i].contains(n)
+            || fun.params.iter().any(|p| p.name == *n)
+    }) {
+        return Err("invalid lexical interface".into());
+    }
     if body.blocks().any(|b| !span_ok(body.end_span(b))) {
         return Err("invalid terminator span".into());
     }
+    verify_body(body).map_err(|e| format!("{}: {e}", program.name(fun.name)))?;
+    let mut captures = std::collections::HashSet::new();
+    let mut references = false;
     for v in body.values() {
         let op = body.op(v);
         if !span_ok(body.span(v)) || op.symbol().is_some_and(|s| !names.contains(s)) {
             return Err(format!("invalid source span or symbol at {v:?}"));
         }
         match op {
+            Op::Capture(n) => {
+                if !fun.captures.contains(&n)
+                    || !captures.insert(n)
+                    || !body.ops(Body::ENTRY).contains(&v)
+                {
+                    return Err("invalid capture declaration".into());
+                }
+                references = true;
+            }
+            Op::Cell(_) | Op::ReadCell | Op::StoreCell | Op::DeleteCell => references = true,
             Op::ImportChild(n) if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) => {
                 return Err("missing parent for conditional import".into());
             }
             Op::Function(f)
                 if program.versions.definition(f) != f
-                    || program
-                        .functions
-                        .get(f.index())
-                        .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
+                    || program.functions.get(f.index()).is_none_or(|fun| {
+                        fun.defaults.len() + fun.captures.len() != body.args(v).len()
+                    }) =>
             {
                 return Err("invalid callee".into());
             }
+            Op::Function(f) => references |= !program.function(f).captures.is_empty(),
             Op::Class(c)
                 if program.classes.get(c.index()).is_none_or(|class| {
                     class.file != fun.file
@@ -232,7 +254,39 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
             _ => (),
         }
     }
-    verify_body(body).map_err(|e| format!("{}: {e}", program.name(fun.name)))?;
+    if captures.len() != fun.captures.len() {
+        return Err("missing capture declaration".into());
+    }
+    if references {
+        for v in body.values() {
+            for (i, &arg) in body.args(v).iter().enumerate() {
+                let handle = body.op(arg).cell();
+                match body.op(v) {
+                    Op::Function(f) if i >= program.function(f).defaults.len() => {
+                        let def = program.function(f);
+                        if handle != Some(def.captures[i - def.defaults.len()]) {
+                            return Err("wrong capture on function definition".into());
+                        }
+                    }
+                    Op::ReadCell | Op::DeleteCell | Op::StoreCell if i == 0 => {
+                        if handle.is_none() {
+                            return Err("expected a cell reference".into());
+                        }
+                    }
+                    _ if handle.is_some() => return Err("cell used as Python value".into()),
+                    _ => (),
+                }
+            }
+        }
+        if body
+            .blocks()
+            .filter_map(|b| body.term(b).operand())
+            .chain(body.edges().flat_map(|e| body.inputs(e).iter().copied()))
+            .any(|v| body.op(v).cell().is_some())
+        {
+            return Err("cell reference escapes lexical interface".into());
+        }
+    }
     Ok(())
 }
 

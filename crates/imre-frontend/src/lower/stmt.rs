@@ -61,7 +61,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
         match self.address(target) {
             Some(Place::Name(n)) => {
                 let key = self.intern(n);
-                if self.locals.contains(&key) {
+                if let Some(&cell) = self.cells.get(&key) {
+                    self.ssa.emit(Op::DeleteCell, &[cell], at);
+                } else if self.locals.contains(&key) {
                     // Deleting an already unbound local must still fail.
                     self.load(n, at);
                     let absent = self.ssa.emit(Op::Unbound(key), &[], at);
@@ -122,7 +124,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
             S::Expr(expr) => {
                 self.expr(expr.value());
             }
-            S::Pass(_) | S::Global(_) => (),
+            S::Pass(_) | S::Global(_) | S::Nonlocal(_) => (),
             S::Delete(d) => {
                 for target in d.targets() {
                     self.delete(target);

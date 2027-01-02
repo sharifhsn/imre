@@ -107,7 +107,15 @@ impl Emit<'_> {
                     };
                     let s = slot(key);
                     let rhs = if let Some(bound) = step.bound {
-                        self.convert(&View::new(bound, &receiver.code), dst)?
+                        let value = if matches!(
+                            self.layout(self.p.types.payload(bound)),
+                            Layout::Bound { .. }
+                        ) {
+                            format!("({}){{{}, {s}}}", t(bound), receiver.code)
+                        } else {
+                            receiver.code.clone()
+                        };
+                        self.convert(&View::new(bound, value), dst)?
                     } else {
                         self.convert(&View::new(self.p.slot(key), format!("{prefix}{s}")), dst)?
                     };
@@ -299,15 +307,69 @@ impl Emit<'_> {
                 }
             }
             Receiver => self.convert(&args[0], dst)?,
+            Cell => return Ok(()),
+            Capture(key) => format!("env->{}", slot(*key)),
+            ReadCell | DeleteCell | StoreCell => {
+                let cell = &args[0];
+                let s = &cell.code;
+                let Layout::Cell(value) = self.layout(cell.ty) else {
+                    return Err("invalid lexical cell".into());
+                };
+                if matches!(inst.action, StoreCell) {
+                    writeln!(
+                        out,
+                        " {s}->value={}; {s}->ready=true;",
+                        self.convert(&args[1], *value)?
+                    )
+                    .unwrap();
+                    "0".into()
+                } else {
+                    let kind = if matches!(self.code().op(self.code().args(v)[0]), Op::Cell(_)) {
+                        "UnboundLocalError"
+                    } else {
+                        "NameError"
+                    };
+                    writeln!(
+                        out,
+                        " if (!{s}->ready) fail(\"{kind}\",\"empty lexical binding\");"
+                    )
+                    .unwrap();
+                    if matches!(inst.action, DeleteCell) {
+                        writeln!(
+                            out,
+                            " {s}->ready=false; memset(&{s}->value,0,sizeof({s}->value));"
+                        )
+                        .unwrap();
+                        "0".into()
+                    } else if *value == Ty::ERASED && dst == Ty::NONE {
+                        "0".into()
+                    } else {
+                        self.convert(&View::new(*value, format!("{s}->value")), dst)?
+                    }
+                }
+            }
             Function(f) => {
-                for (&n, value) in self.p.program.function(*f).defaults.iter().zip(args) {
-                    let key = Place::Default(*f, n);
+                let environment = self.p.environment(*f).is_some();
+                let def = self.p.program.function(*f);
+                let fields = def
+                    .defaults
+                    .iter()
+                    .map(|&n| Place::Default(*f, n))
+                    .chain(def.captures.iter().map(|&n| Place::Capture(*f, n)));
+                for (key, value) in fields.zip(args) {
                     let s = slot(key);
                     let expr = self.convert(value, self.p.slot(key))?;
-                    writeln!(out, " {s}={expr};").unwrap();
-                    if self.p.needs_flag(key) {
-                        writeln!(out, " has_{s}=true;").unwrap();
+                    if environment {
+                        writeln!(out, " {dest}->{s}={expr};").unwrap();
+                    } else {
+                        writeln!(out, " {s}={expr};").unwrap();
+                        if self.p.needs_flag(key) {
+                            writeln!(out, " has_{s}=true;").unwrap();
+                        }
                     }
+                }
+                if environment {
+                    return Ok(());
                 }
                 "0".into()
             }
@@ -376,6 +438,15 @@ impl Emit<'_> {
         out: &mut String,
     ) -> ResultC<String> {
         let mut args = vec![];
+        let context = self.p.context(binding, receiver.ty)?;
+        let env = context.map(|source| match source {
+            Context::Function => receiver.code.clone(),
+            Context::Bound => format!("({}).env", receiver.code),
+            Context::Protocol(key) => slot(key),
+        });
+        if let Some(s) = &env {
+            args.push(s.clone());
+        }
         let params = self
             .p
             .program
@@ -385,7 +456,11 @@ impl Emit<'_> {
         let actual = |arg| match arg {
             Input::Value(v) => self.view(v),
             Input::Instance => instance.clone(),
-            Input::Receiver => View::new(self.p.types.payload(receiver.ty), &receiver.code),
+            Input::Receiver if context == Some(Context::Bound) => View::new(
+                self.p.types.receiver(receiver.ty),
+                format!("({}).receiver", receiver.code),
+            ),
+            Input::Receiver => View::new(self.p.types.receiver(receiver.ty), &receiver.code),
             _ => unreachable!("verified positional argument"),
         };
         for (&formal, &input) in params.iter().zip(&binding.inputs) {
@@ -424,14 +499,18 @@ impl Emit<'_> {
                 Input::Default(n) => {
                     let key = Place::Default(self.p.program.versions.definition(binding.callee), n);
                     let s = slot(key);
-                    if self.p.needs_flag(key) {
+                    if env.is_none() && self.p.needs_flag(key) {
                         writeln!(
                             out,
                             " if (!has_{s}) fail(\"TypeError\",\"uninitialized default\");"
                         )
                         .unwrap();
                     }
-                    View::new(self.p.slot(key), s)
+                    View::new(
+                        self.p.slot(key),
+                        env.as_ref()
+                            .map_or_else(|| s.clone(), |e| format!("({e})->{s}")),
+                    )
                 }
             };
             args.push(self.convert(&view, ty)?);

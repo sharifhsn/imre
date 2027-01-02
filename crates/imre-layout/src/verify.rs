@@ -81,7 +81,10 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         function: f,
                         value: v,
                     };
-                    let allocates = matches!(inst.action, Action::Iterator | Action::New(..));
+                    let allocates = matches!(
+                        inst.action,
+                        Action::Iterator | Action::New(..) | Action::Cell
+                    ) || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target));
                     if allocates == (inst.allocation == crate::Allocation::None) {
                         return Err(err("inconsistent allocation operation".into()));
                     }
@@ -119,13 +122,56 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("conditional import needs a package".into()));
                             }
                         }
-                        Action::Function(target)
-                            if !p.program.function(*target).defaults.is_empty()
-                                && !a.unique_functions.contains(target) =>
-                        {
-                            return Err(err(
-                                "repeated function creation requires per-instance defaults".into(),
-                            ));
+                        Action::Cell => {
+                            if !matches!(p.types.get(inst.ty), Layout::Cell(_))
+                                || !matches!(body.op(v), Op::Cell(_))
+                            {
+                                return Err(err("expected allocation of a lexical cell".into()));
+                            }
+                        }
+                        Action::Capture(slot) => {
+                            if !matches!((*slot,body.op(v)),(Place::Capture(d,n),Op::Capture(key)) if d==p.program.versions.definition(f) && n==key)
+                                || p.environment(f).is_none()
+                                || p.slots.get(slot) != Some(&inst.ty)
+                                || !matches!(p.types.get(inst.ty), Layout::Cell(_))
+                            {
+                                return Err(err("invalid environment field".into()));
+                            }
+                        }
+                        Action::ReadCell | Action::StoreCell | Action::DeleteCell => {
+                            let Layout::Cell(value) = p.types.get(plan.ty(args[0])) else {
+                                return Err(err("expected cell handle".into()));
+                            };
+                            match inst.action {
+                                Action::ReadCell if *value != Ty::ERASED => {
+                                    conversion(p, *value, inst.ty).map_err(err)?
+                                }
+                                Action::StoreCell => {
+                                    conversion(p, plan.ty(args[1]), *value).map_err(err)?
+                                }
+                                _ => (),
+                            }
+                        }
+                        Action::Function(target) => {
+                            let ty = p.environment(*target).unwrap_or(Ty::ERASED);
+                            if *p.types.get(inst.ty) != Layout::Target(Kind::Function(*target), ty)
+                                || a.needs_environment(p.program, *target) != (ty != Ty::ERASED)
+                            {
+                                return Err(err("invalid function environment".into()));
+                            }
+                            let def = p.program.function(*target);
+                            let fields = def
+                                .defaults
+                                .iter()
+                                .map(|&n| Place::Default(*target, n))
+                                .chain(def.captures.iter().map(|&n| Place::Capture(*target, n)));
+                            for (&v, slot) in args.iter().zip(fields) {
+                                let dst = p
+                                    .slots
+                                    .get(&slot)
+                                    .ok_or_else(|| err("missing function field".into()))?;
+                                conversion(p, plan.ty(v), *dst).map_err(err)?;
+                            }
                         }
                         Action::DefineClass(c) => {
                             if !frame.single_visit(b) {
@@ -156,18 +202,23 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     return Err(err("unallocated lookup candidate".into()));
                                 };
                                 if let Some(bound) = step.bound {
-                                    let Layout::Target(Kind::Method(function, c), receiver) =
+                                    let Layout::Target(Kind::Method(function, c), payload) =
                                         p.types.get(bound)
                                     else {
                                         return Err(err("invalid bound method".into()));
                                     };
+                                    let receiver = p.types.receiver(bound);
+                                    let env = match p.types.get(*payload) {
+                                        Layout::Bound { env, .. } => *env,
+                                        _ => Ty::ERASED,
+                                    };
                                     if p.types.get(ty)
-                                        != &Layout::Target(Kind::Function(*function), Ty::ERASED)
-                                        || p.types.get(*receiver) != &Layout::Record(*c)
+                                        != &Layout::Target(Kind::Function(*function), env)
+                                        || p.types.get(receiver) != &Layout::Record(*c)
                                     {
                                         return Err(err("incompatible descriptor binding".into()));
                                     }
-                                    conversion(p, input_type(), *receiver).map_err(err)?;
+                                    conversion(p, input_type(), receiver).map_err(err)?;
                                 }
                                 let source = step.bound.unwrap_or(ty);
                                 conversion(p, source, inst.ty).map_err(err)?;
@@ -206,6 +257,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             let Some(target) = p.bodies[call.callee.index()].as_ref() else {
                                 return Err(err("missing callee body".into()));
                             };
+                            p.context(call, input_type()).map_err(err)?;
                             let params = p.program.function(call.callee).body.params(Body::ENTRY);
                             if params.len() != call.inputs.len() {
                                 return Err(err("unbound call parameters".into()));
@@ -213,7 +265,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             let source_ty = |input| match input {
                                 Input::Value(value) => Ok(plan.ty(value)),
                                 Input::Instance => Ok(inst.ty),
-                                Input::Receiver => Ok(p.types.payload(input_type())),
+                                Input::Receiver => Ok(p.types.receiver(input_type())),
                                 _ => Err(err("invalid positional argument".into())),
                             };
                             for (&input, &param) in call.inputs.iter().zip(params) {

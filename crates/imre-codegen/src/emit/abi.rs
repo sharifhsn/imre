@@ -24,7 +24,7 @@ impl Modules {
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
                 Tuple(ts) => ts.contains(&Ty::INTEGER),
-                List(t) | Set(t) | Range(t) | Step(t) | Iterator { item: t, .. } => {
+                Cell(t) | List(t) | Set(t) | Range(t) | Step(t) | Iterator { item: t, .. } => {
                     *t == Ty::INTEGER
                 }
                 Dict(k, v) => *k == Ty::INTEGER || *v == Ty::INTEGER,
@@ -84,6 +84,10 @@ impl Modules {
                 Float => "double".into(),
                 Text => "text".into(),
                 Bool => "bool".into(),
+                Environment(_) | Cell(_) => format!("struct obj_{id} *"),
+                Bound { receiver, env } => {
+                    format!("struct {{ {} receiver; {} env; }}", t(*receiver), t(*env))
+                }
                 Record(class) | Nullable(class) => format!("struct record{} *", class.index()),
                 Tuple(parts) => {
                     let mut fields = String::new();
@@ -136,6 +140,28 @@ impl Modules {
                     out.push_str(&flags);
                     out.push_str("};\n");
                 }
+                Cell(item) => writeln!(
+                    out,
+                    "struct obj_{id} {{ {} value; bool ready; }};",
+                    t(*item)
+                )
+                .unwrap(),
+                Environment(f) => {
+                    let def = p.program.function(*f);
+                    let fields = def
+                        .defaults
+                        .iter()
+                        .map(|&n| Place::Default(*f, n))
+                        .chain(def.captures.iter().map(|&n| Place::Capture(*f, n)));
+                    writeln!(out, "struct obj_{id} {{").unwrap();
+                    for field in fields {
+                        writeln!(out, " {} {};", t(p.slot(field)), slot(field)).unwrap();
+                    }
+                    if def.defaults.is_empty() && def.captures.is_empty() {
+                        out.push_str(" uint8_t identity;\n");
+                    }
+                    out.push_str("};\n");
+                }
                 Iterator { source, .. } => {
                     writeln!(
                         out,
@@ -151,7 +177,9 @@ impl Modules {
             }
         }
         for (&key, &ty) in &p.slots {
-            if !matches!(key, Place::Field(..)) {
+            if !matches!(key, Place::Field(..) | Place::Capture(..))
+                && !matches!(key,Place::Default(f,_) if p.environment(f).is_some())
+            {
                 let s = slot(key);
                 writeln!(out, "static {} {s};", t(ty)).unwrap();
                 if p.needs_flag(key) {

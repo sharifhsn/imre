@@ -108,6 +108,9 @@ pub struct Function {
     pub name: Symbol,
     pub params: Vec<Param>,
     pub defaults: Vec<Symbol>,
+    /// The cells following the evaluated defaults on each Function
+    /// instruction. Versions share this lexical interface.
+    pub captures: Vec<Symbol>,
     pub body: std::sync::Arc<Body>,
 }
 

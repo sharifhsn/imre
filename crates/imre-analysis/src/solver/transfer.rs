@@ -22,10 +22,43 @@ impl Solver<'_> {
             },
             Op::Builtin(b) => Fact::of(Kind::Native(b)),
             Op::Function(f) => {
-                for (&n, arg) in self.p.function(f).defaults.iter().zip(args) {
+                let def = self.p.function(f);
+                let (defaults, cells) = args.split_at(def.defaults.len());
+                for (&n, arg) in def.defaults.iter().zip(defaults) {
                     self.write(Place::Default(f, n), arg);
                 }
+                for (&n, arg) in def.captures.iter().zip(cells) {
+                    self.write(Place::Capture(f, n), arg);
+                }
+                self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Function(f))
+            }
+            Op::Cell(_) => {
+                self.effect(Obs::Allocate(site));
+                Fact::object(Kind::Cell, site)
+            }
+            Op::Capture(n) => {
+                self.read(Place::Capture(self.p.versions.definition(site.function), n))
+            }
+            Op::ReadCell => {
+                let value = self.each(&args[0], Place::Cell);
+                if value.bottom() && self.out.value(site).bottom() {
+                    self.unresolved.insert(site, super::Pending::Cell);
+                }
+                value
+            }
+            Op::StoreCell | Op::DeleteCell => {
+                let Some(roots) = args[0].sites.as_slice() else {
+                    return self.unknown(site, "unbounded lexical cell roots");
+                };
+                for &root in roots {
+                    if op == Op::StoreCell {
+                        self.write(Place::Cell(root), &args[1]);
+                    } else {
+                        self.effect(Obs::Delete(Place::Cell(root)));
+                    }
+                }
+                none()
             }
             Op::Class(c) => {
                 let info = self.p.class(c);
@@ -84,7 +117,7 @@ impl Solver<'_> {
                 }
                 let result = self.read(Place::Registered(n));
                 if result.bottom() && self.out.value(site).bottom() {
-                    self.unresolved.insert(site, n);
+                    self.unresolved.insert(site, super::Pending::Import(n));
                 }
                 result
             }
@@ -115,6 +148,11 @@ impl Solver<'_> {
             Op::Unary(_) => self.unknown(site, "unresolved unary operator"),
             Op::Binary(bin) | Op::Augment(bin) => self.binary(site, bin, &args[0], &args[1]),
             Op::Compare(c) => {
+                if matches!(c, Compare::Is | Compare::IsNot | Compare::Eq | Compare::Ne) {
+                    for arg in args {
+                        self.observe_functions(arg);
+                    }
+                }
                 if matches!(c, Compare::Is | Compare::IsNot) {
                     for arg in args {
                         self.observe_roots(arg, Obs::Identity);

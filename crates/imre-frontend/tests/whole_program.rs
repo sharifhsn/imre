@@ -570,8 +570,11 @@ fn repeated_definitions_cannot_alias_a_single_default_cell() {
         "def factory(n):\n def report(x=n):return x\n return report\none=factory(1)\ntwo=factory(2)\nprint(one(),two())",
     );
     let a = solve(&p, Integers::Python);
-    let error = imre_layout::lower(&p, &a).unwrap_err();
-    assert!(error.message.contains("per-instance defaults"), "{error:?}");
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let report = Func::new(2);
+    assert!(plan.environment(report).is_some());
+    assert!(plan.environment(Func::new(1)).is_none());
+    assert!(!a.unique_functions.contains(&report));
 }
 
 #[test]
@@ -643,4 +646,61 @@ fn packs_do_not_hide_binding_errors() {
             a.issues
         );
     }
+}
+
+#[test]
+fn shared_cells_flow_through_intervening_environments() {
+    let mut p = program(
+        "def make(a,b):\n def middle():\n  def put(x):\n   nonlocal a\n   a=x\n  def read():return a+b\n  return put,read\n return middle\np,r=make(4,5)()\np(9)\nprint(r())",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let make = Func::new(1);
+    let middle = Func::new(2);
+    let put = Func::new(3);
+    let read = Func::new(4);
+    let first = p.names.find("a").unwrap();
+    assert_eq!(p.function(middle).captures.len(), 2);
+    let target = a.slot(Place::Capture(middle, first)).sites.only().unwrap();
+    assert_eq!(target.function, make);
+    assert_eq!(
+        a.slot(Place::Capture(read, first)).sites.only(),
+        Some(target)
+    );
+    assert!(a.frame(put).may_write(Place::Cell(target)));
+    assert!(
+        a.frame(read)
+            .effects
+            .contains(&Observation::Read(Place::Cell(target)))
+    );
+    assert!(!a.frame(read).may_write(Place::Cell(target)));
+    assert!(plan.environment(make).is_none());
+    assert!(plan.environment(middle).is_some());
+    p.functions[middle.index()].captures.reverse();
+    assert!(verify(&p).unwrap_err().contains("wrong capture"));
+}
+
+#[test]
+fn repeated_identity_is_free_without_an_observer() {
+    for (result, expected) in [("a()+b()", false), ("a is b", true)] {
+        let p = program(&format!(
+            "def f():return lambda: 3\na=f()\nb=f()\nprint({result})"
+        ));
+        let a = solve(&p, Integers::Python);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert_eq!(plan.environment(Func::new(2)).is_some(), expected);
+    }
+}
+
+#[test]
+fn eager_scopes_only_require_cells_if_a_callable_crosses_the_boundary() {
+    let p = program("def f(x):return [x+i for i in range(3)]\nprint(f(4)[1])");
+    let body = &p.functions[1].body;
+    assert!(body.values().all(|v| body.op(v).cell().is_none()));
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    assert!(!plan.types.rows().any(|(_, ty)| matches!(
+        ty,
+        imre_layout::Layout::Environment(_) | imre_layout::Layout::Cell(_)
+    )));
 }

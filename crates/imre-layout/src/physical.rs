@@ -61,6 +61,11 @@ pub enum Action {
     Delete(Place),
     Receiver,
     Function(Func),
+    Cell,
+    Capture(Place),
+    ReadCell,
+    StoreCell,
+    DeleteCell,
     New(Class, Option<Call>),
     Direct(Call),
     Native(Builtin),
@@ -128,7 +133,60 @@ pub struct Plan<'a> {
     pub slots: BTreeMap<Place, Ty>,
 }
 
+/// The hidden environment argument is independent of Python call binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Context {
+    Function,
+    Bound,
+    Protocol(Place),
+}
+
 impl Plan<'_> {
+    pub fn environment(&self, f: Func) -> Option<Ty> {
+        self.types
+            .lookup(&Layout::Environment(self.program.versions.definition(f)))
+    }
+
+    pub fn context(&self, call: &Call, receiver: Ty) -> Result<Option<Context>, String> {
+        let Some(env) = self.environment(call.callee) else {
+            return Ok(None);
+        };
+        let f = self.program.versions.definition(call.callee);
+        let expected = Layout::Target(Kind::Function(f), env);
+        match call.target {
+            Kind::Function(_) if self.types.get(receiver) == &expected => {
+                Ok(Some(Context::Function))
+            }
+            Kind::Method(source, _)
+                if source == f
+                    && matches!(self.types.get(self.types.payload(receiver)),Layout::Bound{env: actual,..} if env==*actual) =>
+            {
+                Ok(Some(Context::Bound))
+            }
+            Kind::Record(c) | Kind::Class(c) => {
+                let name = if matches!(call.target, Kind::Record(_)) {
+                    "__call__"
+                } else {
+                    "__init__"
+                };
+                let imre_analysis::Resolution::Fixed(slot) =
+                    self.analysis.special(self.program, c, name)
+                else {
+                    return Err(format!("unstable environment for {name}"));
+                };
+                if self
+                    .slots
+                    .get(&slot)
+                    .is_some_and(|&ty| *self.types.get(ty) == expected)
+                {
+                    Ok(Some(Context::Protocol(slot)))
+                } else {
+                    Err(format!("missing environment for {name}"))
+                }
+            }
+            _ => Err("call target has no matching environment".into()),
+        }
+    }
     pub fn body(&self, f: Func) -> &BodyPlan {
         self.bodies[f.index()].as_ref().expect("unreachable body")
     }
@@ -162,6 +220,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             Place::Global(..)
                 | Place::ClassMember(..)
                 | Place::Field(_, _)
+                | Place::Capture(..)
                 | Place::Default(..)
                 | Place::Registered(_)
         ) {
@@ -187,7 +246,11 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             for &v in body.params(b).iter().chain(body.ops(b)) {
                 let site = Site { function, value: v };
                 let mut inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
-                inst.allocation = budget.select(&inst.action, site, a, &select.types, &slots);
+                inst.allocation = match inst.action {
+                    Action::Function(f) if a.needs_environment(p, f) => crate::Allocation::Managed,
+                    Action::Cell => crate::Allocation::Managed,
+                    _ => budget.select(&inst.action, site, a, &select.types, &slots),
+                };
                 values[v.index()] = Some(inst);
             }
         }
@@ -228,13 +291,7 @@ impl Selector<'_> {
                 return Err("class member requires descriptor dispatch".into());
             }
             let bound = match (instance, binding.kind()) {
-                (true, Some(Kind::Function(f))) => {
-                    let receiver = self.types.insert(Layout::Record(c));
-                    Some(
-                        self.types
-                            .insert(Layout::Target(Kind::Method(f, c), receiver)),
-                    )
-                }
+                (true, Some(Kind::Function(f))) => Some(self.method(f, c)),
                 _ => None,
             };
             if instance
@@ -428,6 +485,13 @@ impl Selector<'_> {
             Op::Str(n) => Action::Text(n),
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
+            Op::Cell(_) => Action::Cell,
+            Op::Capture(n) => {
+                Action::Capture(Place::Capture(self.p.versions.definition(site.function), n))
+            }
+            Op::StoreCell => Action::StoreCell,
+            Op::ReadCell => Action::ReadCell,
+            Op::DeleteCell => Action::DeleteCell,
             Op::Class(c) => {
                 self.definition(c)?;
                 Action::DefineClass(c)

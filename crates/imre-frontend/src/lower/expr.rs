@@ -209,13 +209,29 @@ impl<'ast> Lower<'_, 'ast, '_> {
             } else {
                 Some(self.ssa.read(key, at))
             };
-            saved.push((key, old));
-            let missing = self.ssa.emit(Op::Unbound(key), &[], at);
-            self.ssa.put(key, missing);
+            saved.push((key, old, self.cells.remove(&key)));
+            if self
+                .unit
+                .lexical
+                .get(&scope)
+                .is_some_and(|l| l.owned.contains(&key))
+            {
+                // One shared binding per comprehension evaluation. All
+                // iterations update that binding, even inside another loop.
+                let cell = self.ssa.emit(Op::Cell(key), &[], at);
+                self.cells.insert(key, cell);
+            } else {
+                let missing = self.ssa.emit(Op::Unbound(key), &[], at);
+                self.ssa.put(key, missing);
+            }
         }
         let list = self.ssa.emit(Op::List, &[], at);
         self.comp_loop(c, 0, first, list);
-        for (key, old) in saved {
+        for (key, old, previous) in saved {
+            self.cells.remove(&key);
+            if let Some(cell) = previous {
+                self.cells.insert(key, cell);
+            }
             if let Some(value) = old {
                 self.ssa.put(key, value);
             } else {

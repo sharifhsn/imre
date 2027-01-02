@@ -21,6 +21,11 @@ struct Task {
     block: BlockId,
 }
 
+enum Pending {
+    Import(Symbol),
+    Cell,
+}
+
 struct Solver<'a> {
     p: &'a Program,
     limits: crate::induction::Limits,
@@ -28,7 +33,7 @@ struct Solver<'a> {
     current: Task,
     queue: Queue,
     subscriptions: Dependencies,
-    unresolved: std::collections::BTreeMap<Site, Symbol>,
+    unresolved: std::collections::BTreeMap<Site, Pending>,
     local_effects: Vec<std::collections::BTreeSet<Obs>>,
 }
 
@@ -104,11 +109,18 @@ fn propagate(
         if s.unresolved.is_empty() {
             break;
         }
-        for (site, name) in std::mem::take(&mut s.unresolved) {
+        for (site, pending) in std::mem::take(&mut s.unresolved) {
             if s.out.value(site).bottom() {
-                s.issue(site, format!("unresolved import {}", p.name(name)));
-                s.local_effects[site.function.index()].insert(Obs::Opaque);
-                s.publish(Key::Value(site), &Fact::unknown());
+                match pending {
+                    Pending::Import(name) => {
+                        s.issue(site, format!("unresolved import {}", p.name(name)));
+                        s.local_effects[site.function.index()].insert(Obs::Opaque);
+                        s.publish(Key::Value(site), &Fact::unknown());
+                    }
+                    // A read with no possible store fails before producing a
+                    // value. Keep a unit result on its unreachable normal edge.
+                    Pending::Cell => s.publish(Key::Value(site), &Fact::of(Kind::None)),
+                }
             }
         }
     }
@@ -382,6 +394,14 @@ impl<'a> Solver<'a> {
                 } else {
                     *fact = fact.without(Kind::None);
                 }
+            }
+        }
+    }
+
+    fn observe_functions(&mut self, fact: &Fact) {
+        for &k in crate::alternatives(fact) {
+            if let Kind::Function(f) | Kind::Method(f, _) = k {
+                self.out.observed_functions.insert(f);
             }
         }
     }

@@ -35,7 +35,8 @@ impl Groups {
                 };
                 if !matches!(
                     k,
-                    Kind::Tuple(_)
+                    Kind::Cell
+                        | Kind::Tuple(_)
                         | Kind::List
                         | Kind::Set
                         | Kind::Dict
@@ -111,6 +112,25 @@ impl<'a> Selector<'a> {
         }
     }
 
+    fn environment(&mut self, f: imre_ir::Func) -> Ty {
+        if self.a.needs_environment(self.p, f) {
+            self.types.insert(Layout::Environment(f))
+        } else {
+            Ty::ERASED
+        }
+    }
+    pub(super) fn method(&mut self, f: imre_ir::Func, c: imre_ir::Class) -> Ty {
+        let receiver = self.types.insert(Layout::Record(c));
+        let env = self.environment(f);
+        let payload = if env.empty() {
+            receiver
+        } else {
+            self.types.insert(Layout::Bound { receiver, env })
+        };
+        self.types
+            .insert(Layout::Target(Kind::Method(f, c), payload))
+    }
+
     fn single(&mut self, fact: &Fact, k: Kind) -> Result<Ty, String> {
         let ty = match k {
             Kind::None => Ty::NONE,
@@ -127,15 +147,15 @@ impl<'a> Selector<'a> {
             Kind::Str => Ty::TEXT,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
-            Kind::Method(_, c) => {
-                let receiver = self.types.insert(Layout::Record(c));
-                self.types.insert(Layout::Target(k, receiver))
+            Kind::Method(f, c) => self.method(f, c),
+            Kind::Function(f) => {
+                let env = self.environment(f);
+                self.types.insert(Layout::Target(k, env))
             }
             Kind::Module(_) | Kind::ModuleRegistry => Ty::ERASED,
-            Kind::Native(_) | Kind::Class(_) | Kind::Function(_) => {
-                self.types.insert(Layout::Target(k, Ty::ERASED))
-            }
+            Kind::Native(_) | Kind::Class(_) => self.types.insert(Layout::Target(k, Ty::ERASED)),
             Kind::Range
+            | Kind::Cell
             | Kind::Iterator
             | Kind::Tuple(_)
             | Kind::List
@@ -199,6 +219,7 @@ impl<'a> Selector<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Layout::Tuple(parts)
             }
+            Some(Kind::Cell) => Layout::Cell(self.slot_type(root, Place::Cell)?),
             Some(Kind::List) => Layout::List(self.slot_type(root, Place::Element)?),
             Some(Kind::Set) => Layout::Set(self.slot_type(root, Place::Element)?),
             Some(Kind::Dict) => Layout::Dict(

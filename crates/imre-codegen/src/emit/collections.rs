@@ -30,7 +30,7 @@ impl Emit<'_> {
                     .exact_kind()
                     .and_then(imre_analysis::Kind::noncallable) =>
             {
-                format!(r#"(fail("TypeError","object of type '{name}' has no len()"),(word)0)"#)
+                format!(r#"(fail(&IM_TypeError,"object of type '{name}' has no len()"),(word)0)"#)
             }
             _ => return Err(format!("unsupported length for {:?}", self.layout(x.ty))),
         })
@@ -183,7 +183,7 @@ impl Emit<'_> {
                             }
                         }
                         out.push_str(
-                            " default: fail(\"IndexError\",\"tuple index out of range\"); }\n",
+                            " default: fail(&IM_IndexError,\"tuple index out of range\"); }\n",
                         );
                         return Ok(());
                     }
@@ -221,7 +221,7 @@ impl Emit<'_> {
                         } else {
                             let loc = format!("ix_{v}");
                             let lookup = self.probe(src(), *k, &args[1])?;
-                            writeln!(out," word {loc}={lookup}; if ({loc}<0) fail(\"KeyError\",\"missing key\");").unwrap();
+                            writeln!(out," word {loc}={lookup}; if ({loc}<0) fail(&IM_KeyError,\"missing key\");").unwrap();
                             self.convert(
                                 &View::new(*val, format!("{s}->entries[{loc}].value")),
                                 dst.ty,
@@ -512,7 +512,7 @@ impl Emit<'_> {
                 } else {
                     format!("'in <string>' requires string as left operand, not {kind}")
                 };
-                Ok(format!(r#"(fail("TypeError","{message}"),false)"#))
+                Ok(format!(r#"(fail(&IM_TypeError,"{message}"),false)"#))
             }
             Layout::DictView {
                 table, projection, ..

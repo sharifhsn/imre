@@ -25,7 +25,7 @@ _Static_assert(sizeof(struct im_region_{id}) <= 24, "region header size");
 static inline struct record{id} *im_take_{id}(struct im_region_{id} *a) {{
     if (!a->left) {{
         struct im_slab_{id} *b = (struct im_slab_{id} *)malloc(sizeof(*b));
-        if (!b) fail("MemoryError", "record allocation failed");
+        if (!b) fail(&IM_MemoryError, "record allocation failed");
         b->prev = a->last;
         a->last = b;
         a->next = b->cells;

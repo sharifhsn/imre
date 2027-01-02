@@ -116,9 +116,9 @@ static inline text span_join(text sep,const text *parts,word count) {
     if (!count) return (text){"",0};
     if (count==1) return parts[0];
     word total;
-    if (__builtin_mul_overflow(count-1,sep.n,&total)) fail("OverflowError","join result too long");
+    if (__builtin_mul_overflow(count-1,sep.n,&total)) fail(&IM_OverflowError,"join result too long");
     for(word i=0;i<count;i++)
-        if (__builtin_add_overflow(total,parts[i].n,&total)) fail("OverflowError","join result too long");
+        if (__builtin_add_overflow(total,parts[i].n,&total)) fail(&IM_OverflowError,"join result too long");
     if (!total) return (text){"",0};
     char *p=(char*)atomic_heap((size_t)total),*q=p;
     for(word i=0;i<count;i++) {
@@ -132,7 +132,7 @@ static inline text span_join(text sep,const text *parts,word count) {
 // empty separator raises even if the first pull would be unreachable.
 typedef struct {text source; span_set sep; word pos, option;} span_parts;
 static inline span_parts span_start(text s,span_set sep,word option) {
-    if (sep.explicit_chars && !sep.chars.n) fail("ValueError","empty separator");
+    if (sep.explicit_chars && !sep.chars.n) fail(&IM_ValueError,"empty separator");
     return (span_parts){s,sep,0,option};
 }
 static inline bool span_pull(span_parts *x,bool binary,bool lines,text *item) {

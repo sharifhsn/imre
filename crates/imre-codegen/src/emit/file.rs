@@ -90,13 +90,13 @@ impl Emit<'_> {
                     "cannot fit 'int' into an index-sized integer"
                 };
                 let limit = match args.get(1) {
-                    Some(View{ty:Ty::NONE,..}) if text_line=>"(fail(\"TypeError\",\"'NoneType' object cannot be interpreted as an integer\"),0)".into(),
+                    Some(View{ty:Ty::NONE,..}) if text_line=>"(fail(&IM_TypeError,\"'NoneType' object cannot be interpreted as an integer\"),0)".into(),
                     None | Some(View { ty: Ty::NONE, .. }) => "-1".into(),
                     Some(View {
                         ty: Ty::INTEGER,
                         code,
                     }) => format!(
-                        "(({code}).z?(fail(\"OverflowError\",\"{msg}\"),0):({code}).w)"
+                        "(({code}).z?(fail(&IM_OverflowError,\"{msg}\"),0):({code}).w)"
                     ),
                     Some(v) => self.as_index(v)?,
                 };

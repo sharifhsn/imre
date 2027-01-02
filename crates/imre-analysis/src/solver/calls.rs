@@ -113,6 +113,21 @@ impl Solver<'_> {
                     }
                     self.make_property(site, kind, &args[1..], keywords)
                 }
+                Kind::Class(_) if self.out.hierarchy.is_exception(kind) => {
+                    if !keywords.is_empty() || operands.len() > 1 {
+                        return self.unknown(site, "custom exception argument binding");
+                    }
+                    if self.out.hierarchy.exception_matches(
+                        kind,
+                        Kind::Native(Builtin::Error(imre_ir::ErrorClass::StopIteration)),
+                    ) && let [value] = &args[1..]
+                        && self.observes_stop()
+                    {
+                        self.stop_value(value);
+                    }
+                    self.effect(Obs::Allocate(site));
+                    Fact::of(Kind::Exception)
+                }
                 Kind::Class(c) => {
                     if self
                         .out

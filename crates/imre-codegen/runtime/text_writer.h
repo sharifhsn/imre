@@ -5,7 +5,7 @@ static inline void write_span(text_writer *w, text part) {
     if (!part.n) return;
     word end;
     if (__builtin_add_overflow(w->used,part.n,&end))
-        fail("OverflowError","representation is too long");
+        fail(&IM_OverflowError,"representation is too long");
     if (end>w->capacity) {
         word next=w->capacity ? w->capacity : 32;
         if (next<end && next<=INT64_MAX/2) next*=2;

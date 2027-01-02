@@ -116,12 +116,9 @@ impl Modules {
                         Action::Output
                             | Action::Format(_)
                             | Action::Native(
-                                Builtin::Print
-                                    | Builtin::Str
-                                    | Builtin::Repr
-                                    | Builtin::Ascii
-                                    | Builtin::Error(_)
+                                Builtin::Print | Builtin::Str | Builtin::Repr | Builtin::Ascii
                             )
+                            | Action::MakeError(_)
                     ) {
                         for &v in body.args(Value::at(index)) {
                             sequence_format(
@@ -150,8 +147,12 @@ impl Modules {
                                 Sin | Cos | Acos | Lgamma | Exp | Sqrt | Log | Log2 | Log10
                             );
                         }
-                        Action::Native(Builtin::Error(k)) => {
-                            if k == ErrorClass::KeyError && inputs(Ty::TEXT) {
+                        Action::MakeError(k) => {
+                            if p.analysis.hierarchy.exception_matches(
+                                k,
+                                imre_analysis::Kind::Native(Builtin::Error(ErrorClass::KeyError)),
+                            ) && inputs(Ty::TEXT)
+                            {
                                 repr = true;
                                 strings = true;
                             }
@@ -159,7 +160,7 @@ impl Modules {
                                 .types
                                 .lookup(&Layout::Target(
                                     imre_analysis::Kind::ExceptionType,
-                                    Ty::TEXT,
+                                    Ty::ERROR_TOKEN,
                                 ))
                                 .is_some_and(inputs)
                                 || inputs(Ty::WORD)
@@ -295,6 +296,9 @@ impl Modules {
         if self.capture_stop {
             out.push_str("#define IM_CAPTURE_STOP 1\n");
         }
+        if self.heap {
+            out.push_str("#define IM_MANAGED 1\n");
+        }
         out.push_str(include_str!("../../runtime/core.h"));
         if self.complex {
             out.push_str(include_str!("../../runtime/complex.h"));
@@ -397,6 +401,7 @@ impl Modules {
                 Handle(_) => "im_syntax".into(),
                 Bool => "bool".into(),
                 Exception => "im_error".into(),
+                ErrorToken => "const im_error_class *".into(),
                 Environment(_) | Cell(_) => format!("struct obj_{id} *"),
                 Bound { receiver, env } => {
                     format!("struct {{ {} receiver; {} env; }}", t(*receiver), t(*env))
@@ -582,11 +587,11 @@ static inline im_error im_stop_error(im_error e, {id} value) {{
     return e;
 }}
 static inline {id} im_stop_value(im_error e) {{
-    if (strcmp(e.name,"StopIteration")) {{
-        size_t n=strlen(e.name)+64;
+    if (!e.kind->stop) {{
+        size_t n=strlen(e.kind->name)+64;
         char *msg=(char*)heap(n);
-        snprintf(msg,n,"'%s' object has no attribute 'value'",e.name);
-        fail("AttributeError",msg);
+        snprintf(msg,n,"'%s' object has no attribute 'value'",e.kind->name);
+        fail(&IM_AttributeError,msg);
     }}
     return e.payload?e.payload->value:({absent});
 }}"#
@@ -679,7 +684,7 @@ static inline {id} packed_{id}(word n) {{
     const size_t a=__alignof__({item});
     const size_t head=(sizeof(struct obj_{id}) + a-1) & ~(a-1);
     size_t bytes=bytes_for(n,sizeof({item}));
-    if (bytes>PTRDIFF_MAX-head) fail("MemoryError","list is too large");
+    if (bytes>PTRDIFF_MAX-head) fail(&IM_MemoryError,"list is too large");
     unsigned char *base=(unsigned char*){alloc}(head+bytes);
     {id} r=({id})base;
     r->n=0; r->capacity=-1;
@@ -696,7 +701,7 @@ static inline {id} new_{id}(word reserve) {{
 }}
 static inline void reserve_{id}({id} r, word n) {{
     if (n<=r->capacity) return;
-    if (r->capacity<0) fail("RuntimeError","invalid resize of fixed storage");
+    if (r->capacity<0) fail(&IM_RuntimeError,"invalid resize of fixed storage");
     word cap=r->capacity<4 ? 4 : r->capacity;
     if (cap<=(INT64_MAX/2) && cap<n) cap*=2;
     if (cap<n) cap=n;
@@ -705,12 +710,12 @@ static inline void reserve_{id}({id} r, word n) {{
     r->capacity=cap;
 }}
 static inline void append_{id}({id} r,{item} item) {{
-    if (r->n==INT64_MAX) fail("MemoryError","list is too large");
+    if (r->n==INT64_MAX) fail(&IM_MemoryError,"list is too large");
     reserve_{id}(r,r->n+1);
     r->data[r->n++]=item;
 }}
 static inline {item} pop_{id}({id} r,word i) {{
-    if (!r->n) fail("IndexError","pop from empty list");
+    if (!r->n) fail(&IM_IndexError,"pop from empty list");
     i=checked_index(i,r->n);
     {item} result=r->data[i];
     --r->n;
@@ -839,7 +844,7 @@ static inline word find_{id}({id} r, {k} key) {{
 }}
 static void grow_{id}({id} r) {{
     word old=r->cap;
-    if (old>INT64_MAX/2) fail("MemoryError","table too large");
+    if (old>INT64_MAX/2) fail(&IM_MemoryError,"table too large");
     struct entry_{id} *entries=r->entries;
     r->cap=old ? old*2 : 8;
     size_t bytes=bytes_for({count},sizeof(*entries));

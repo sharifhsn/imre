@@ -114,7 +114,7 @@ impl Emit<'_> {
             (Some(Kind::Property(id)), PropertyMember::Name) => {
                 View::new(ty, self.property_name(id,value,|label| match label {
                     Some(name) => format!("(text){{{},{}}}",quoted(name),name.len()),
-                    None => "(fail(\"AttributeError\",\"'property' object has no attribute '__name__'\"),(text){NULL,0})".into(),
+                    None => "(fail(&IM_AttributeError,\"'property' object has no attribute '__name__'\"),(text){NULL,0})".into(),
                 })?)
             }
             (_, PropertyMember::Edit(_) | PropertyMember::Owner) => View::new(ty, &value.code),
@@ -145,7 +145,7 @@ impl Emit<'_> {
                     field.editor()
                 ))
             })?;
-            writeln!(out, " fail(\"AttributeError\",{text});").unwrap();
+            writeln!(out, " fail(&IM_AttributeError,{text});").unwrap();
         }
         self.convert(&accessor, dst)
     }

@@ -6,11 +6,11 @@ static inline word replacement_length(word old, section r, word n) {
         snprintf(detail,160,
             "attempt to assign sequence of size %" PRId64 " to extended slice of size %" PRId64,
             n,r.count);
-        fail("ValueError",detail);
+        fail(&IM_ValueError,detail);
     }
     word length;
     if (__builtin_add_overflow(old-r.count,n,&length))
-        fail("MemoryError","list is too large");
+        fail(&IM_MemoryError,"list is too large");
     return length;
 }
 static inline void replace_items(void *data, size_t width, word old,

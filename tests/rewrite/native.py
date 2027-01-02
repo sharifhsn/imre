@@ -87,6 +87,135 @@ def widened_calls():
 
 
 SAME = {
+    "error-class-base": """
+        class A(Exception): pass
+        class B(A): pass
+        try:
+            raise B("boom")
+        except A as e:
+            print(type(e),type(e).__name__,type(e).__module__,type(e).__qualname__,str(e))
+            print(type(e) is B,type(e) is A, type(e) is Exception)
+            print(isinstance(e,A),isinstance(e,B),isinstance(e,Exception),isinstance(e,RuntimeError))
+            print(issubclass(type(e), A),issubclass(B,type(e)),issubclass(B,BaseException))
+    """,
+    "error-class-native": """
+        from _io import UnsupportedOperation
+        try:
+            raise TypeError("wrong")
+        except Exception as e:
+            print(e, type(e), type(e).__name__, type(e) is TypeError)
+            print(isinstance(e,ValueError), issubclass(type(e), Exception))
+            print(issubclass(UnsupportedOperation, ValueError))
+    """,
+    "error-class-mix": """
+        class Tag: pass
+        class Bad(Tag, ValueError, LookupError): pass
+        class Last(Bad): pass
+        try:
+            raise Last
+        except (IndexError, LookupError) as e:
+            print(type(e),isinstance(e,Tag),issubclass(type(e),LookupError),issubclass(type(e),ValueError))
+            print(issubclass(Last,Tag), isinstance(e,(KeyError, Bad)))
+    """,
+    "error-class-identity": """
+        class Trouble(Exception): pass
+        One=Trouble
+        class Trouble(Exception): pass
+        Two=Trouble
+        print(One is Two)
+        try:
+            raise Two("two")
+        except One:
+            print("wrong")
+        except Two as e:
+            print(type(e) is Two,type(e) is One, str(e))
+    """,
+    "error-class-gen": """
+        class MyStop(StopIteration): pass
+        def g():
+            yield 1
+            raise MyStop(99)
+        it=g()
+        print(next(it))
+        try:
+            print(next(it))
+        except RuntimeError as e:
+            print(str(e))
+    """,
+    "error-class-dynamic": """
+        def error(cls):
+            try:
+                raise cls("hello")
+            except Exception as e:
+                return type(e)
+        class A(Exception):pass
+        class B(A):pass
+        def check(first,second):
+            print(issubclass(first,second),issubclass(second,first))
+            print(first is second, first, second)
+            try:raise B
+            except first:print("caught")
+            except BaseException: print("passed")
+        check(error(A),error(B))
+        check(error(ValueError),error(A))
+    """,
+    "error-class-classes": """
+        class A(KeyError): pass
+        class B(Exception): pass
+        def fail(c):
+            raise c('oops')
+        def call(b):
+            try:
+                fail(A if b else B)
+            except B as e:print('B',str(e),type(e).__name__)
+            except KeyError as e:print('A',str(e),type(e).__name__)
+        call(False)
+        call(True)
+    """,
+    "error-class-nested": """
+        class Top:
+            class Inner(Exception): pass
+        def rethrow():
+            try:
+                raise Top.Inner("gone")
+            except Exception as e:
+                print(type(e), type(e).__name__,type(e).__qualname__,type(e).__module__)
+                raise
+        try: rethrow()
+        except Top.Inner as e:
+            print(e)
+    """,
+    "error-class-stop": """
+        class End(StopIteration): pass
+        def f(n):
+            if n == 1: raise End(42)
+            return n
+        it=map(f,[0,1,2])
+        print(next(it))
+        try:
+            next(it)
+        except StopIteration as e:
+            print(type(e), e.value)
+        print(next(it))
+    """,
+    "error-class-close": """
+        class End(GeneratorExit): pass
+        def gen():
+            try:
+                yield 1
+            except End as e:
+                print(type(e),str(e))
+                yield 3
+        it=gen()
+        print(next(it))
+        print(it.throw(End("bye")))
+    """,
+    "error-class-strong": """
+        class A(ValueError): pass
+        class B(OSError,A): pass
+        try: raise B("test")
+        except A as e: print(isinstance(e,OSError), type(e).__name__)
+    """,
     "pull_text": """
         def collect(s, n):
             found=[]

@@ -9,7 +9,7 @@ impl Emit<'_> {
     pub(super) fn demanded_item(&self, item: &View, dst: Ty) -> ResultC<String> {
         if item.ty == Ty::ERASED {
             Ok(format!(
-                r#"(fail("RuntimeError","missing iterator payload"),({}){{0}})"#,
+                r#"(fail(&IM_RuntimeError,"missing iterator payload"),({}){{0}})"#,
                 t(dst)
             ))
         } else {
@@ -77,7 +77,7 @@ impl Emit<'_> {
             {
                 writeln!(
                     out,
-                    r#" fail("TypeError","'{class}' object is not iterable");"#
+                    r#" fail(&IM_TypeError,"'{class}' object is not iterable");"#
                 )
                 .unwrap();
                 return Ok(());
@@ -87,7 +87,7 @@ impl Emit<'_> {
             {
                 writeln!(
                     out,
-                    " if ({}.tag=={tag}) fail(\"TypeError\",\"None is not iterable\");",
+                    " if ({}.tag=={tag}) fail(&IM_TypeError,\"None is not iterable\");",
                     lane.code
                 )
                 .unwrap();
@@ -314,7 +314,7 @@ impl Emit<'_> {
         if !frame.reachable() {
             writeln!(
                 out,
-                r#" fail("RuntimeError","unreachable map application");"#
+                r#" fail(&IM_RuntimeError,"unreachable map application");"#
             )
             .unwrap();
             return Ok(());
@@ -349,13 +349,13 @@ impl Emit<'_> {
                 let value = self.convert(&View::new(ty, "saved"), dest)?;
                 writeln!(
                     out,
-                    r#" if (strcmp(ex.name,"StopIteration")) throw;
+                    r#" if (!ex.kind->stop) throw;
  if (terminal) {{ {} saved=im_stop_value(ex); *terminal={value}; }}"#,
                     t(ty)
                 )
                 .unwrap();
             } else {
-                out.push_str(" if (propagate || strcmp(ex.name,\"StopIteration\")) throw;\n");
+                out.push_str(" if (propagate || !ex.kind->stop) throw;\n");
             }
             out.push_str(" return step;\n }\n");
         }
@@ -388,7 +388,7 @@ impl Emit<'_> {
             Layout::Set(key) => {
                 let next = value(*key, format!("key{lane}"))?;
                 writeln!(out,r#" if (!{s}) return step;
- if (x->size{lane}!={s}->n) {{ x->size{lane}=-1; fail("RuntimeError","Set changed size during iteration"); }}
+ if (x->size{lane}!={s}->n) {{ x->size{lane}=-1; fail(&IM_RuntimeError,"Set changed size during iteration"); }}
  {} key{lane};
  if (!next_key_{}({s},&{i},&key{lane})) {{ {s}=NULL; return step; }}
  {v}={next};"#,t(*key),t(input)).unwrap();
@@ -399,7 +399,7 @@ impl Emit<'_> {
                 let item = self.mapping_item(&source, &i)?;
                 let next = self.convert(&item, dst.ty)?;
                 writeln!(out,r#" if (!{s}) return step;
- if (x->size{lane}!={n}) {{ x->size{lane}=-1; fail("RuntimeError","dictionary changed size during iteration"); }}
+ if (x->size{lane}!={n}) {{ x->size{lane}=-1; fail(&IM_RuntimeError,"dictionary changed size during iteration"); }}
  if ({i}>=x->size{lane}) {{ {s}=NULL; return step; }}
  {v}={next}; ++{i};"#).unwrap();
             }
@@ -478,7 +478,7 @@ fn unequal(index: usize, relation: &str) -> String {
         format!("arguments 1-{index}")
     };
     format!(
-        r#"fail("ValueError","map() argument {} is {relation} than {previous}");"#,
+        r#"fail(&IM_ValueError,"map() argument {} is {relation} than {previous}");"#,
         index + 1
     )
 }

@@ -70,7 +70,7 @@ impl Emit<'_> {
             ("RuntimeError", "invalid narrowing")
         };
         Ok(format!(
-            "(fail(\"{error}\",\"{message}\"),({}){{0}})",
+            "(fail(&IM_{error},\"{message}\"),({}){{0}})",
             t(dst)
         ))
     }
@@ -81,15 +81,15 @@ impl Emit<'_> {
         Ok(match self.p.types.bridge(x.ty, dst) {
             Some(Same | Nullable) => s.clone(),
             Some(CheckedSyntax(tag)) => format!(
-                "(imre_syntax_v1_is_a(im_syntax_tag({s}),{tag}) ? ({s}) : (fail(\"RuntimeError\",\"invalid syntax narrowing\"),(im_syntax){{0}}))"
+                "(imre_syntax_v1_is_a(im_syntax_tag({s}),{tag}) ? ({s}) : (fail(&IM_RuntimeError,\"invalid syntax narrowing\"),(im_syntax){{0}}))"
             ),
             Some(Null) => format!("({})NULL", t(dst)),
             Some(CheckedPresent) => format!(
-                "(({s}) ? ({s}) : (fail(\"AttributeError\",\"unexpected None\"), ({})NULL))",
+                "(({s}) ? ({s}) : (fail(&IM_AttributeError,\"unexpected None\"), ({})NULL))",
                 t(dst)
             ),
             Some(CheckedAbsent) => {
-                format!("(({s}) ? (fail(\"RuntimeError\",\"expected None\"),0) : 0)")
+                format!("(({s}) ? (fail(&IM_RuntimeError,\"expected None\"),0) : 0)")
             }
             Some(Widen) => format!("small({s})"),
             Some(CheckedWord) => format!("exact_word({s})"),
@@ -134,7 +134,7 @@ impl Emit<'_> {
             Handle(imre_ir::native::Handle::Children(_) | imre_ir::native::Handle::Items(_))=>format!("(im_children_len({s})!=0)"),
             Handle(imre_ir::native::Handle::Names)=>format!("(({s}).n!=0)"),
             Handle(_)=>"true".into(),
-            Target(imre_analysis::Kind::NotImplemented,_)=>"(fail(\"TypeError\",\"NotImplemented should not be used in a boolean context\"),false)".into(),
+            Target(imre_analysis::Kind::NotImplemented,_)=>"(fail(&IM_TypeError,\"NotImplemented should not be used in a boolean context\"),false)".into(),
             Exception | Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => {
                 "true".into()
             }

@@ -2,7 +2,7 @@
 //! solver, branch refinements and native lowering consult this same relation.
 //! A class token has no payload unless the class itself is selected at run time.
 use crate::{Hierarchy, Kind, ProjectionKind};
-use imre_ir::{Builtin, ErrorClass, Program};
+use imre_ir::{Builtin, Program};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Implicit {
@@ -200,8 +200,8 @@ impl Kind {
 pub enum ClassTest {
     Known(bool),
     /// One or both operands are selected by a caught exception.
-    DerivedFrom(ErrorClass),
-    BaseOf(ErrorClass),
+    DerivedFrom(Kind),
+    BaseOf(Kind),
     Dynamic,
     /// One or both classes are selected by a parsed node.
     Syntax,
@@ -244,9 +244,9 @@ impl Hierarchy {
             (Kind::SyntaxType(_), Class(_) | Kind::SyntaxType(_))
             | (Class(_), Kind::SyntaxType(_)) => Syntax,
             (ExceptionType, ExceptionType) => Dynamic,
-            (ExceptionType, Native(Builtin::Error(e))) => DerivedFrom(e),
-            (Native(Builtin::Error(e)), ExceptionType) => BaseOf(e),
-            (Native(Builtin::Error(a)), Native(Builtin::Error(b))) => Known(a.is_a(b)),
+            (ExceptionType, k @ (Native(Builtin::Error(_)) | Class(_))) => DerivedFrom(k),
+            (k, ExceptionType) if self.is_exception(k) => BaseOf(k),
+            (a, b) if self.is_exception(a) => Known(self.exception_matches(a, b)),
             (Class(a), Class(_)) if self.order(a).is_empty() => Unknown,
             (Class(a), Class(b)) => Known(self.order(a).contains(&b)),
             (Native(Builtin::Bool), Native(Builtin::Int)) => Known(true),

@@ -46,7 +46,7 @@ static inline word clip_index(word index, word length, bool reverse) {
     return index;
 }
 static inline word slice_stride(word step) {
-    if (!step) fail("ValueError","slice step cannot be zero");
+    if (!step) fail(&IM_ValueError,"slice step cannot be zero");
     // No representable sequence can take a second step of this magnitude.
     return step == INT64_MIN ? -INT64_MAX : step;
 }

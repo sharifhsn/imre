@@ -12,7 +12,7 @@ extern void GC_free(void *);
 }
 #endif
 static inline void *nonnull(void *p) {
-    if (!p) fail("MemoryError","native allocation failed");
+    if (!p) fail(&IM_MemoryError,"native allocation failed");
     return p;
 }
 static inline void *heap(size_t n) { return nonnull(GC_malloc(n ? n : 1)); }
@@ -21,7 +21,7 @@ static inline void *resize(void *ptr, size_t n) { return nonnull(GC_realloc(ptr,
 static inline size_t bytes_for(word n, size_t stride) {
     size_t size;
     if (n<0 || __builtin_mul_overflow((size_t)n,stride,&size) || size>PTRDIFF_MAX)
-        fail("MemoryError","native allocation size overflow");
+        fail(&IM_MemoryError,"native allocation size overflow");
     return size;
 }
 // A comprehension may filter every item or mutate its input. Avoid

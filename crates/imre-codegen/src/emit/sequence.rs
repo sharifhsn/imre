@@ -47,7 +47,7 @@ impl Emit<'_> {
             // would need to reconstruct the corresponding logical value.
             writeln!(
                 out,
-                " if({count}) fail(\"RuntimeError\",\"missing payload layout\");"
+                " if({count}) fail(&IM_RuntimeError,\"missing payload layout\");"
             )
             .unwrap();
         } else {
@@ -75,10 +75,10 @@ impl Emit<'_> {
         let (r, s) = (&dst.code, &source.code);
         writeln!(out, " {{ word first={}, total;", self.length(source)?).unwrap();
         if op.both() {
-            writeln!(out," word second={}; if (__builtin_add_overflow(first,second,&total)) fail(\"MemoryError\",\"list is too large\");",self.length(other)?).unwrap();
+            writeln!(out," word second={}; if (__builtin_add_overflow(first,second,&total)) fail(&IM_MemoryError,\"list is too large\");",self.length(other)?).unwrap();
         } else {
             let count = self.as_int(other, Ty::WORD)?;
-            writeln!(out," word count={count}; if(count<0)count=0; if (__builtin_mul_overflow(first,count,&total)) fail(\"MemoryError\",\"list is too large\");").unwrap();
+            writeln!(out," word count={count}; if(count<0)count=0; if (__builtin_mul_overflow(first,count,&total)) fail(&IM_MemoryError,\"list is too large\");").unwrap();
         }
         if op.in_place() {
             writeln!(out, " {r}={s}; reserve_{id}({r},total);").unwrap();

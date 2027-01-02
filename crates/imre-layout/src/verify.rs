@@ -443,6 +443,16 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             conversion(p, input_type(), inst.ty).map_err(err)?;
                         }
+                        Action::MakeError(k) => {
+                            if body.op(v) != Op::Call
+                                || !(1..=2).contains(&args.len())
+                                || !a.hierarchy.is_exception(*k)
+                                || p.types.get(input_type()).exact_kind() != Some(*k)
+                                || inst.ty != Ty::EXCEPTION
+                            {
+                                return Err(err("invalid exception constructor".into()));
+                            }
+                        }
                         Action::Native(imre_ir::Builtin::Open) => {
                             let keys = match body.op(v) {
                                 Op::Call => &[][..],

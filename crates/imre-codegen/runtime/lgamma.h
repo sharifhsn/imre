@@ -58,7 +58,7 @@ static double im_lgamma(double x) {
         }
         r=1.144729885849400174143427351353058711647-log(fabs(s))-log(a)-r;
     }
-    if (isinf(r)) fail("OverflowError","math range error");
+    if (isinf(r)) fail(&IM_OverflowError,"math range error");
     return r;
 }
 #undef LANCZOS_N

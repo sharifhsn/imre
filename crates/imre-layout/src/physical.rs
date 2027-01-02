@@ -121,6 +121,7 @@ pub enum Action {
     New(Class, Option<Call>),
     Direct(Call),
     Native(Builtin),
+    MakeError(Kind),
     /// Finite binary64, truncated toward zero within the signed word domain.
     Truncate,
     Member(Member),
@@ -635,6 +636,21 @@ impl Selector<'_> {
             Kind::Function(_) | Kind::StaticMethod(_) | Kind::BoundClass(..) | Kind::Method(..) => {
                 Action::Direct(self.binding(site, kind)?.ok_or("missing call binding")?)
             }
+            Kind::Class(c) if self.a.hierarchy.is_exception(kind) => {
+                self.ordinary(
+                    c,
+                    &[
+                        "__new__",
+                        "__init__",
+                        "__del__",
+                        "__str__",
+                        "__getattribute__",
+                        "__eq__",
+                    ],
+                )?;
+                Action::MakeError(kind)
+            }
+            Kind::Native(Builtin::Error(_)) => Action::MakeError(kind),
             Kind::Class(c) => {
                 self.construct(c)?;
                 Action::New(c, self.binding(site, kind)?)
@@ -685,6 +701,10 @@ impl Selector<'_> {
                         }
                     };
                     Action::Member(m)
+                }
+                (Op::Call | Op::CallNamed(_), k) if self.a.hierarchy.is_exception(k) => {
+                    ty = Ty::EXCEPTION;
+                    self.call_action(site, k)?
                 }
                 (Op::Call | Op::CallNamed(_), Kind::Native(b)) => {
                     let result = self

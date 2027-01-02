@@ -57,7 +57,7 @@ impl Emit<'_> {
             Layout::List(elem, _) | Layout::Set(elem) if *elem == Ty::ERASED => {
                 writeln!(
                     out,
-                    " if({}) fail(\"RuntimeError\",\"missing source payload\");",
+                    " if({}) fail(&IM_RuntimeError,\"missing source payload\");",
                     self.length(x)?
                 )
                 .unwrap();
@@ -96,7 +96,7 @@ impl Emit<'_> {
             Layout::Iterator { item, .. } => {
                 let step = self.step_ty(*item)?;
                 let apply = if *item == Ty::ERASED {
-                    r#"fail("RuntimeError","missing iterator payload");"#.into()
+                    r#"fail(&IM_RuntimeError,"missing iterator payload");"#.into()
                 } else {
                     emit(*item, "step.item".into())?
                 };
@@ -161,7 +161,7 @@ impl Emit<'_> {
                 Layout::Integer=>format!("checked_octet(int_bound({s}))"),
                 other=>{
                     let kind=other.exact_kind().and_then(imre_analysis::Kind::noncallable).ok_or("unresolved __index__ protocol")?;
-                    format!(r#"(fail("TypeError","'{kind}' object cannot be interpreted as an integer"),0)"#)
+                    format!(r#"(fail(&IM_TypeError,"'{kind}' object cannot be interpreted as an integer"),0)"#)
                 }
             })
         })
@@ -184,20 +184,20 @@ impl Emit<'_> {
                 Layout::Bytes => return Ok(s.clone()),
                 Layout::Text => {
                     return Ok(
-                        r#"(fail("TypeError","string argument without an encoding"),(text){0})"#
+                        r#"(fail(&IM_TypeError,"string argument without an encoding"),(text){0})"#
                             .into(),
                     );
                 }
                 Layout::Bool | Layout::Word => return Ok(format!("zero_bytes({s})")),
                 Layout::Integer => {
                     return Ok(format!(
-                        r#"((!fits({s}))?(fail("OverflowError","cannot fit 'int' into an index-sized integer"),(text){{0}}):zero_bytes(({s}).w))"#
+                        r#"((!fits({s}))?(fail(&IM_OverflowError,"cannot fit 'int' into an index-sized integer"),(text){{0}}):zero_bytes(({s}).w))"#
                     ));
                 }
                 other @ (Layout::None | Layout::Float | Layout::Slice(_)) => {
                     let kind = other.exact_kind().unwrap().noncallable().unwrap();
                     return Ok(format!(
-                        r#"(fail("TypeError","cannot convert '{kind}' object to bytes"),(text){{0}})"#
+                        r#"(fail(&IM_TypeError,"cannot convert '{kind}' object to bytes"),(text){{0}})"#
                     ));
                 }
                 _ => (),

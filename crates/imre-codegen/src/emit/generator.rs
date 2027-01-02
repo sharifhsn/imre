@@ -131,10 +131,10 @@ impl Emit<'_> {
         }
         if g.sent != Ty::NONE {
             let actual = self.not_none(&View::new(g.sent, "sent"))?;
-            writeln!(out, r#" if (!x->state && ({actual})) fail("TypeError","can't send non-None value to a just-started generator");"#).unwrap();
+            writeln!(out, r#" if (!x->state && ({actual})) fail(&IM_TypeError,"can't send non-None value to a just-started generator");"#).unwrap();
         }
         out.push_str(
-            r#" if (x->state==UINT32_MAX-1) fail("ValueError","generator already executing");
+            r#" if (x->state==UINT32_MAX-1) fail(&IM_ValueError,"generator already executing");
  if (x->state==UINT32_MAX) {
     if (injected && !closing) raise_error(*injected);
     return result;
@@ -156,11 +156,12 @@ impl Emit<'_> {
     /// here must leave the suspended body and its handlers untouched.
     fn injected(&self, x: &View) -> ResultC<String> {
         self.each(x,|arm|match self.layout(arm.ty){
-            Layout::Exception | Layout::Target(imre_analysis::Kind::Native(Builtin::Error(_)),_) => self.as_error(arm),
+            Layout::Exception | Layout::Target(imre_analysis::Kind::ExceptionType,_) => self.as_error(arm),
+            Layout::Target(k,_) if self.p.analysis.hierarchy.is_exception(*k)=>self.as_error(arm),
             _=>self.class_of(arm,|k,_|{
                 let name=k.class_name(self.p.program).ok_or("throw argument with unknown class")?;
                 let message=quoted(&format!("exceptions must be classes or instances deriving from BaseException, not {name}"));
-                Ok(format!(r#"(fail("TypeError",{message}),(im_error){{}})"#))
+                Ok(format!(r#"(fail(&IM_TypeError,{message}),(im_error){{}})"#))
             })
         })
     }
@@ -215,7 +216,7 @@ impl Emit<'_> {
         if close {
             writeln!(
                 out,
-                r#" if ({result}.ready) fail("RuntimeError","generator ignored GeneratorExit");"#
+                r#" if ({result}.ready) fail(&IM_RuntimeError,"generator ignored GeneratorExit");"#
             )
             .unwrap();
         }
@@ -277,7 +278,11 @@ impl Emit<'_> {
                         .ok_or("missing iterator class")?;
                     Ok(quoted(&format!("'{name}' object has no attribute 'send'")))
                 })?;
-                writeln!(out, r#" if ({nonempty}) fail("AttributeError",{message});"#).unwrap();
+                writeln!(
+                    out,
+                    r#" if ({nonempty}) fail(&IM_AttributeError,{message});"#
+                )
+                .unwrap();
             }
             let Layout::Step {
                 completion: dest,
@@ -306,12 +311,7 @@ impl Emit<'_> {
         let action = match channel {
             Resume::Send => CursorOp::Send,
             Resume::Throw => {
-                writeln!(
-                    out,
-                    r#" if (!strcmp(({}).name,"GeneratorExit")) {{"#,
-                    payload.code
-                )
-                .unwrap();
+                writeln!(out, r#" if (({}).kind->closing) {{"#, payload.code).unwrap();
                 self.close_delegate(cursor, out)?;
                 writeln!(out, " raise_error({}); }}", payload.code).unwrap();
                 CursorOp::Throw
@@ -365,7 +365,7 @@ impl Emit<'_> {
         }
         writeln!(out, " if (!{result}.ready) {{").unwrap();
         self.raise_completion(&value, &completion, out)?;
-        out.push_str(" fail(\"StopIteration\",\"\"); }\n");
+        out.push_str(" fail(&IM_StopIteration,\"\"); }\n");
         self.demanded_item(&item, dst.ty)
     }
 
@@ -458,8 +458,8 @@ impl Emit<'_> {
         out.push_str(
             r#" } catch (const im_error& ex) {
     memset(&x->saved,0,sizeof(x->saved)); x->state=UINT32_MAX;
-    if (!strcmp(ex.name,"StopIteration")) fail("RuntimeError","generator raised StopIteration");
-    if (closing && !strcmp(ex.name,"GeneratorExit")) return result;
+    if (ex.kind->stop) fail(&IM_RuntimeError,"generator raised StopIteration");
+    if (closing && ex.kind->closing) return result;
     throw;
  }
 "#,

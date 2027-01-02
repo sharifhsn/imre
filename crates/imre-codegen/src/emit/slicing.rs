@@ -15,7 +15,7 @@ impl Emit<'_> {
                 Layout::Integer=>format!("int_bound({s})"),
                 Layout::Bool|Layout::Word=>s.clone(),
                 Layout::Record(_)|Layout::Nullable(_)=>return Err("custom slice bound requires __index__".into()),
-                _=>r#"(fail("TypeError","slice indices must be integers or None or have an __index__ method"),(word)0)"#.into()
+                _=>r#"(fail(&IM_TypeError,"slice indices must be integers or None or have an __index__ method"),(word)0)"#.into()
             })
         })
     }
@@ -95,7 +95,7 @@ impl Emit<'_> {
             } else {
                 format!("{method} first arg must be str or a tuple of str, not {kind}")
             };
-            Ok(format!(r#"(fail("TypeError","{msg}"),false)"#))
+            Ok(format!(r#"(fail(&IM_TypeError,"{msg}"),false)"#))
         })
     }
 }
@@ -143,7 +143,7 @@ impl Emit<'_> {
             return Ok(());
         }
         if *how == Section::InvalidStep {
-            out.push_str(" fail(\"ValueError\",\"slice step cannot be zero\");\n");
+            out.push_str(" fail(&IM_ValueError,\"slice step cannot be zero\");\n");
             return Ok(());
         }
         // Validate step before start or stop, after evaluation of all raw
@@ -213,7 +213,7 @@ impl Emit<'_> {
                 } else if *from == Ty::ERASED {
                     writeln!(
                         out,
-                        " if(part.count) fail(\"RuntimeError\",\"missing slice element\");"
+                        " if(part.count) fail(&IM_RuntimeError,\"missing slice element\");"
                     )
                     .unwrap();
                     return Ok(());
@@ -241,7 +241,7 @@ impl Emit<'_> {
             writeln!(out, " replacement={}; if(replacement=={x}) {{", values.code).unwrap();
             writeln!(out," replacement=new_{id}({x}->n); replacement->n={x}->n; if({x}->n) memcpy(replacement->data,{x}->data,(size_t){x}->n*sizeof(*{x}->data)); }}").unwrap();
         } else if matches!(self.layout(values.ty),Layout::List(item,_) if *item==Ty::ERASED) {
-            writeln!(out," if({}) fail(\"RuntimeError\",\"missing replacement payload\"); replacement=new_{id}(0);",self.length(values)?).unwrap();
+            writeln!(out," if({}) fail(&IM_RuntimeError,\"missing replacement payload\"); replacement=new_{id}(0);",self.length(values)?).unwrap();
         } else {
             self.construct(
                 std::slice::from_ref(values),

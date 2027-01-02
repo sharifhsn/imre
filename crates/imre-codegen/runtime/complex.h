@@ -23,7 +23,7 @@ static inline im_complex cx_scale(im_complex z, double c) {
     return cx(z.real*c,z.imag*c);
 }
 static inline im_complex cx_by_real(im_complex z, double c) {
-    if (c==0) fail("ZeroDivisionError","division by zero");
+    if (c==0) fail(&IM_ZeroDivisionError,"division by zero");
     return cx(z.real/c,z.imag/c);
 }
 static inline double cx_unit(double x) {
@@ -33,7 +33,7 @@ static inline im_complex cx_div(im_complex a, im_complex b, bool real_input) {
     // Divide through by the larger component before forming the
     // denominator. Keep the same rounding order as Python's quotient.
     double ar=a.real, ai=a.imag, br=b.real, bi=b.imag;
-    if (br==0 && bi==0) fail("ZeroDivisionError","division by zero");
+    if (br==0 && bi==0) fail(&IM_ZeroDivisionError,"division by zero");
     im_complex result=cx(NAN,NAN);
     if (fabs(br)>=fabs(bi)) {
         double r=bi/br, d=br+r*bi;
@@ -56,7 +56,7 @@ static inline im_complex cx_div(im_complex a, im_complex b, bool real_input) {
 static inline double cx_abs(im_complex z) {
     if (isinf(z.real)||isinf(z.imag)) return INFINITY;
     double r=hypot(z.real,z.imag);
-    if (isinf(r)) fail("OverflowError","absolute value too large");
+    if (isinf(r)) fail(&IM_OverflowError,"absolute value too large");
     return r;
 }
 // Conditional magnitude. The threshold square stays in the normal
@@ -96,12 +96,12 @@ static inline im_complex cx_power(im_complex a, im_complex b) {
         }
         if (b.real<0) {
             if (p.real==0 && p.imag==0)
-                fail("ZeroDivisionError","zero to a negative or complex power");
+                fail(&IM_ZeroDivisionError,"zero to a negative or complex power");
             p=cx_div(cx(1,0),p,false);
         }
     } else if (a.real==0 && a.imag==0) {
         if (b.imag!=0 || b.real<0)
-            fail("ZeroDivisionError","zero to a negative or complex power");
+            fail(&IM_ZeroDivisionError,"zero to a negative or complex power");
         return cx(0,0);
     } else {
         errno=0;
@@ -113,9 +113,9 @@ static inline im_complex cx_power(im_complex a, im_complex b) {
         }
         double co=cos(phase), si=sin(phase);
         p=cx(radius*co,radius*si);
-        if (errno==EDOM) fail("ZeroDivisionError","zero to a negative or complex power");
+        if (errno==EDOM) fail(&IM_ZeroDivisionError,"zero to a negative or complex power");
     }
-    if (isinf(p.real) || isinf(p.imag)) fail("OverflowError","complex exponentiation");
+    if (isinf(p.real) || isinf(p.imag)) fail(&IM_OverflowError,"complex exponentiation");
     return p;
 }
 static inline void cx_component(char buf[64], double x) {

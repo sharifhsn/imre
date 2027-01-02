@@ -146,7 +146,7 @@ impl Emit<'_> {
         let s = &x.code;
         let invalid = |message: String, result: &str| -> ResultC<String> {
             Ok(format!(
-                "(fail(\"TypeError\",{}),{result})",
+                "(fail(&IM_TypeError,{}),{result})",
                 quoted(&message)
             ))
         };
@@ -175,7 +175,7 @@ impl Emit<'_> {
             Contract::Length => {
                 let value = match x.ty {
                     Ty::INTEGER => format!(
-                        r#"(fits({s}) ? ({s}).w : (fail("OverflowError","cannot fit 'int' into an index-sized integer"),(word)0))"#
+                        r#"(fits({s}) ? ({s}).w : (fail(&IM_OverflowError,"cannot fit 'int' into an index-sized integer"),(word)0))"#
                     ),
                     Ty::WORD | Ty::BOOL => format!("(word)({s})"),
                     _ => {
@@ -187,7 +187,7 @@ impl Emit<'_> {
                     }
                 };
                 Ok(format!(
-                    r#"(({value})<0 ? (fail("ValueError","__len__() should return >= 0"),(word)0) : {value})"#
+                    r#"(({value})<0 ? (fail(&IM_ValueError,"__len__() should return >= 0"),(word)0) : {value})"#
                 ))
             }
             Contract::Text(mode) if x.ty == Ty::TEXT => Ok(if mode == Presentation::Ascii {

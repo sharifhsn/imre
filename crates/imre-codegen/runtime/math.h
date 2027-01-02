@@ -7,7 +7,7 @@ static _Noreturn __attribute__((cold)) void im_domain(const char *expected, doub
     size_t size=strlen(expected)+sizeof(", got ")+strlen(buf);
     char *p=(char *)atomic_heap(size);
     snprintf(p,size,"%s, got %s",expected,buf);
-    fail("ValueError",p);
+    fail(&IM_ValueError,p);
 #else
     fprintf(stderr,"ValueError: %s, got %s\n",expected,buf);
     exit(1);
@@ -27,7 +27,7 @@ static inline double im_acos(double x) {
 }
 static inline double im_exp(double x) {
     double y=exp(x);
-    if (isinf(y) && isfinite(x)) fail("OverflowError","math range error");
+    if (isinf(y) && isfinite(x)) fail(&IM_OverflowError,"math range error");
     return y;
 }
 static inline double im_log_input(double x) {
@@ -35,13 +35,13 @@ static inline double im_log_input(double x) {
     return x;
 }
 static inline double im_positive(word x) {
-    if (x<=0) fail("ValueError","expected a positive input");
+    if (x<=0) fail(&IM_ValueError,"expected a positive input");
     return (double)x;
 }
 #ifdef IM_WIDE
 static inline double im_log_integer(integer x, double (*f)(double)) {
     if (!x.z) return f(im_positive(x.w));
-    if (mpz_sgn(x.z)<0) fail("ValueError","expected a positive input");
+    if (mpz_sgn(x.z)<0) fail(&IM_ValueError,"expected a positive input");
     size_t n=mpz_sizeinbase(x.z,2);
     if (n<1024) return f(as_double(x));
     // Round once to a binary64 significand, including a possible carry.

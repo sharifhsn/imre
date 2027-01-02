@@ -16,14 +16,16 @@ impl Emit<'_> {
         }
     }
 
-    /// A bare exception class is instantiated at the raise, not at lookup.
+    /// A bare class is instantiated at the raise, not at lookup.
     pub(super) fn as_error(&self, value: &View) -> ResultC<String> {
         self.each(value, |x| {
             Ok(match self.layout(x.ty) {
                 Layout::Exception => x.code.clone(),
-                Layout::Target(Kind::Native(Builtin::Error(k)), _) => error(*k, "(text){\"\",0}"),
-                Layout::Record(_) | Layout::Target(Kind::Class(_), _) => {
-                    return Err("custom exception classes require a native payload layout".into());
+                Layout::Target(k, _) if self.p.analysis.hierarchy.is_exception(*k) => {
+                    self.construct_error(*k, &[])?
+                }
+                Layout::Target(Kind::ExceptionType, _) => {
+                    format!("make_error({},(text){{\"\",0}})", x.code)
                 }
                 _ => error(
                     ErrorClass::TypeError,
@@ -33,36 +35,108 @@ impl Emit<'_> {
         })
     }
 
-    /// All exception names come from the generated program. Flatten a
-    /// tuple only after evaluating the complete handler expression.
+    pub(super) fn construct_error(&self, k: Kind, args: &[View]) -> ResultC<String> {
+        if let Kind::Class(c) = k {
+            for name in [
+                "__init__",
+                "__new__",
+                "__del__",
+                "__str__",
+                "__getattribute__",
+                "__eq__",
+            ] {
+                if self.p.analysis.special(self.p.program, c, name)
+                    != imre_analysis::Resolution::Absent
+                {
+                    return Err(format!("exception requires dispatch through {name}"));
+                }
+            }
+        }
+        let derived = |base| {
+            self.p
+                .analysis
+                .hierarchy
+                .exception_matches(k, Kind::Native(Builtin::Error(base)))
+        };
+        let detail = match args {
+            [] => "(text){\"\",0}".to_string(),
+            [x] => self.formatted(
+                if derived(ErrorClass::KeyError) {
+                    Presentation::Repr
+                } else {
+                    Presentation::Str
+                },
+                x,
+            )?,
+            _ => return Err("unsupported exception arguments".into()),
+        };
+        let error = format!("make_error(&{},{detail})", symbol(k));
+        if let [x] = args
+            && derived(ErrorClass::StopIteration)
+        {
+            self.capture_stop(error, x)
+        } else {
+            Ok(error)
+        }
+    }
+
+    /// Validate all classes in the tuple, even after a matching element.
+    /// Targets of isinstance can also be mixins. except requires an
+    /// actual exception class.
     pub(super) fn handles(&self, ex: &View, ty: &View) -> ResultC<String> {
         self.each(ty,|target|{
             let mut names=Vec::new();
+            let mut tests=Vec::new();
+            let tuple=matches!(self.layout(target.ty),Layout::Tuple(_));
             let parts=match self.layout(target.ty){
                 Layout::Tuple(parts)=>parts.as_slice(),
                 _=>std::slice::from_ref(&target.ty),
             };
-            for &part in parts{
+            let h=&self.p.analysis.hierarchy;
+            let tag=format!("({}).kind",ex.code);
+            for (i,&part) in parts.iter().enumerate(){
                 match self.layout(part){
-                    Layout::Target(Kind::Native(Builtin::Error(k)),_)=>names.push(*k),
-                    Layout::Target(Kind::Class(_),_)|Layout::Variant(_)=>return Err("exception clause needs a resolved exception hierarchy".into()),
-                    _=>return Ok("(fail(\"TypeError\",\"catching classes that do not inherit from BaseException is not allowed\"),false)".into()),
+                    Layout::Target(k,_) if h.is_exception(*k)=>names.push(*k),
+                    Layout::Target(Kind::ExceptionType,_)=>{
+                        let name=if tuple{format!("({}).a{i}",target.code)}else{target.code.clone()};
+                        tests.push(format!("im_derives({tag},{name})"));
+                    }
+                    Layout::Variant(_)=>return Err("exception tuple needs class dispatch".into()),
+                    _=>return Ok("(fail(&IM_TypeError,\"catching classes that do not inherit from BaseException is not allowed\"),false)".into()),
                 }
             }
-            Ok(predicate(&format!("({}).name",ex.code),|kind|names.iter().any(|&k|kind.is_a(k))))
+            tests.push(predicate(h,&tag,|k|names.iter().any(|&base|h.exception_matches(k,base))));
+            Ok(format!("({})",tests.join(" || ")))
         })
     }
 }
 
-pub(super) fn error(kind: ErrorClass, message: &str) -> String {
-    format!("make_error({},{message})", quoted(kind.name()))
+fn symbol(k: Kind) -> String {
+    match k {
+        Kind::Native(Builtin::Error(e)) => format!("IM_{}", e.name()),
+        Kind::Class(c) => format!("IM_user_error_{}", c.index()),
+        _ => unreachable!("exception class expected"),
+    }
 }
 
-/// Compare the smaller side of a closed set. A broad check often needs
-/// only a few exclusions. Both handlers and class predicates use this.
-pub(super) fn predicate(name: &str, accepts: impl Fn(ErrorClass) -> bool) -> String {
-    let (matched, other): (Vec<_>, Vec<_>) =
-        ErrorClass::ALL.iter().copied().partition(|&k| accepts(k));
+pub(super) fn token(k: Kind) -> String {
+    format!("&{}", symbol(k))
+}
+
+pub(super) fn error(kind: ErrorClass, message: &str) -> String {
+    format!("make_error(&IM_{},{message})", kind.name())
+}
+
+/// Compare the smaller side of a closed set of nominal identities.
+pub(super) fn predicate(
+    h: &imre_analysis::Hierarchy,
+    token: &str,
+    accepts: impl Fn(Kind) -> bool,
+) -> String {
+    let (matched, other): (Vec<_>, Vec<_>) = h
+        .exception_classes()
+        .enumerate()
+        .partition(|&(_, k)| accepts(k));
     let invert = other.len() < matched.len();
     let keys = if invert { other } else { matched };
     if keys.is_empty() {
@@ -70,8 +144,59 @@ pub(super) fn predicate(name: &str, accepts: impl Fn(ErrorClass) -> bool) -> Str
     }
     let tests = keys
         .iter()
-        .map(|k| format!("!strcmp({name},{})", quoted(k.name())))
+        .map(|(id, _)| format!("({token})->tag=={id}"))
         .collect::<Vec<_>>()
         .join(" || ");
     format!("{}({tests})", if invert { "!" } else { "" })
+}
+
+/// A class does not need a runtime allocation or a registry search.
+/// Its descriptor has a private address, even when both names and
+/// modules coincide. Clang can discard every unreferenced descriptor.
+pub(super) fn declare(p: &Plan<'_>, out: &mut String) {
+    use imre_analysis::Metadata;
+    let h = &p.analysis.hierarchy;
+    out.push_str("typedef struct { unsigned tag; unsigned char stop, closing; const char *name, *qualname, *module, *label; } im_error_class;\n");
+    for (id, k) in h.exception_classes().enumerate() {
+        let class = symbol(k);
+        let name = Metadata::Name.text(k, p.program).expect("class name");
+        let qual = Metadata::QualifiedName
+            .text(k, p.program)
+            .expect("qualified name");
+        let module = Metadata::Module.text(k, p.program).unwrap_or("__main__");
+        let label = if module == "builtins" {
+            qual.to_owned()
+        } else {
+            format!("{module}.{qual}")
+        };
+        let special = |e| u8::from(h.exception_matches(k, Kind::Native(Builtin::Error(e))));
+        writeln!(
+            out,
+            "static const im_error_class {class}={{{id},{},{},{},{},{},{}}};",
+            special(ErrorClass::StopIteration),
+            special(ErrorClass::GeneratorExit),
+            quoted(name),
+            quoted(qual),
+            quoted(module),
+            quoted(&label)
+        )
+        .unwrap();
+    }
+    if !p
+        .types
+        .rows()
+        .any(|(_, t)| matches!(t, Layout::Target(Kind::ExceptionType, _)))
+    {
+        return;
+    }
+    // Dynamic vs dynamic is rare. It is the one case that needs the
+    // general relation at runtime. Known targets use inline predicates.
+    out.push_str("static inline int im_derives(const im_error_class *x,const im_error_class *base){if(x==base)return 1; switch(base->tag){\n");
+    for (id, k) in h.exception_classes().enumerate() {
+        let extra = predicate(h, "x", |e| e != k && h.exception_matches(e, k));
+        if extra != "false" {
+            writeln!(out, "case {id}:return {extra};").unwrap();
+        }
+    }
+    out.push_str("default:return 0;}}\n");
 }

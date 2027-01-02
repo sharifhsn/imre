@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. The application counts below use the native file implementation.
+tree. The application counts below use the native exception hierarchy.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 177 / 23 | 407 / 86 | 2,639 / 3,076 | 1,010 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 24 | 577 / 117 | 2,790 / 6,136 | 1,274 | 0 |
+| Black 26.12.0 safe format | 177 / 25 | 407 / 88 | 2,639 / 2,940 | 959 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 29 | 577 / 122 | 2,790 / 5,867 | 1,194 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
@@ -36,8 +36,8 @@ A smaller join check caught a missing length field on inline lists.
 
 Black and pytest reach six native providers (`_ast`, `_io`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
-platform and threading imports. Class creation accounts for 177 and
-233 reported sites respectively. Both resolve all 15 currently reached
+platform and threading imports. Class creation accounts for 121 and
+149 reported sites respectively. Both resolve all 15 currently reached
 math members. Full random.py still requires native dependencies.
 
 ## Demand discovery

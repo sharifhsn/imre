@@ -43,7 +43,7 @@ impl Emit<'_> {
                     "'method' object has no attribute '{name}' and no __dict__ for setting new attributes"
                 )
             };
-            writeln!(out, " fail(\"AttributeError\",{});", quoted(&error)).unwrap();
+            writeln!(out, " fail(&IM_AttributeError,{});", quoted(&error)).unwrap();
             return Ok("0".into());
         }
         let key = Place::FunctionField(f, n);
@@ -52,7 +52,7 @@ impl Emit<'_> {
             if doc {
                 return self.initial_doc(f, dst);
             }
-            writeln!(out, " fail(\"AttributeError\",{});", message()).unwrap();
+            writeln!(out, " fail(&IM_AttributeError,{});", message()).unwrap();
             return Ok(format!("({}){{0}}", t(dst)));
         };
         let prefix = if self.p.environment(f).is_none() {
@@ -66,7 +66,7 @@ impl Emit<'_> {
         let field = format!("{prefix}{member}");
         let flag = format!("{prefix}has_{member}");
         if !doc && !matches!(op, Op::Set(_)) {
-            writeln!(out, " if (!{flag}) fail(\"AttributeError\",{});", message()).unwrap();
+            writeln!(out, " if (!{flag}) fail(&IM_AttributeError,{});", message()).unwrap();
         }
         match op {
             Op::Get(_) => {

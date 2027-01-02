@@ -22,23 +22,24 @@ static char **im_argv;
 // Only translation units with live catch regions use the unwind ABI.
 // A detail is a length-bearing text span. Never capture a scratch array.
 typedef struct {
-    const char *name;
+    const im_error_class *kind;
     text detail;
     bits identity;
 #ifdef IM_CAPTURE_STOP
     struct im_stop *payload;
 #endif
 } im_error;
-static inline im_error make_error(const char *name,text detail) {
+static inline text im_error_text(const char *s) {return (text){s,(word)strlen(s)};}
+static inline im_error make_error(const im_error_class *kind,text detail) {
     static bits serial;
     im_error e={0};
-    e.name=name;
+    e.kind=kind;
     e.detail=detail;
     e.identity=++serial;
     return e;
 }
 static _Noreturn __attribute__((cold)) void uncaught(im_error error) {
-    fputs(error.name,stderr);
+    fputs(error.kind->name,stderr);
     if (error.detail.n) {
         fputs(": ",stderr);
         fwrite(error.detail.p,1,(size_t)error.detail.n,stderr);
@@ -53,11 +54,11 @@ static _Noreturn __attribute__((cold)) void raise_error(im_error error) {
     uncaught(error);
 #endif
 }
-static _Noreturn __attribute__((cold)) void fail(const char *name, const char *detail) {
+static _Noreturn __attribute__((cold)) void fail(const im_error_class *kind, const char *detail) {
 #ifdef IM_HANDLERS
-    raise_error(make_error(name,(text){detail,(word)strlen(detail)}));
+    raise_error(make_error(kind,(text){detail,(word)strlen(detail)}));
 #else
-    fprintf(stderr, "%s: %s\n", name, detail);
+    fprintf(stderr, "%s: %s\n", kind->name, detail);
     exit(1);
 #endif
 }
@@ -71,7 +72,7 @@ static inline word signed_bits(bits u) {
 // Allocate a distinct identity only in code using this constructor.
 static inline word fresh_object(void) {
     static bits serial;
-    if (serial==UINT64_MAX) fail("MemoryError","object identity space exhausted");
+    if (serial==UINT64_MAX) fail(&IM_MemoryError,"object identity space exhausted");
     return signed_bits(++serial);
 }
 static inline word add64(word a, word b) { return signed_bits((bits)a + (bits)b); }
@@ -84,7 +85,7 @@ static inline word abs64(word a) { return a < 0 ? neg64(a) : a; }
 // can each exceed INT64_MAX. An inclusive last index avoids wrapping
 // distance + stride - 1. range() has already rejected a zero step.
 static inline bits range_count(word start,word stop,word step) {
-    if (!step) fail("ValueError","range() arg 3 must not be zero");
+    if (!step) fail(&IM_ValueError,"range() arg 3 must not be zero");
     if (step>0 ? start>=stop : start<=stop) return 0;
     bits distance=step>0 ? (bits)stop-(bits)start : (bits)start-(bits)stop;
     bits stride=step>0 ? (bits)step : 0-(bits)step;
@@ -104,35 +105,35 @@ static inline bool ascii_text(text s) {
 }
 static inline word range_length(word start, word stop, word step) {
     bits n=range_count(start,stop,step);
-    if (n>INT64_MAX) fail("OverflowError","Python int too large to convert to C ssize_t");
+    if (n>INT64_MAX) fail(&IM_OverflowError,"Python int too large to convert to C ssize_t");
     return (word)n;
 }
 
 static inline word floor64(word a, word b) {
-    if (!b) fail("ZeroDivisionError", "division by zero");
+    if (!b) fail(&IM_ZeroDivisionError, "division by zero");
     if (b == -1) return neg64(a);
     word q = a / b;
     word r = a % b;
     return q - (r && ((r < 0) != (b < 0)));
 }
 static inline word rem64(word a, word b) {
-    if (!b) fail("ZeroDivisionError", "division by zero");
+    if (!b) fail(&IM_ZeroDivisionError, "division by zero");
     if (b == -1) return 0;
     word r = a % b;
     return r && ((r < 0) != (b < 0)) ? r + b : r;
 }
 static inline word shl64(word x, word shift) {
-    if (shift < 0) fail("ValueError", "negative shift count");
+    if (shift < 0) fail(&IM_ValueError, "negative shift count");
     return shift >= 64 ? 0 : signed_bits((bits)x << shift);
 }
 static inline word shr64(word x, word shift) {
-    if (shift < 0) fail("ValueError", "negative shift count");
+    if (shift < 0) fail(&IM_ValueError, "negative shift count");
     if (shift >= 64) return x < 0 ? -1 : 0;
     bits mask = x < 0 ? UINT64_MAX : 0;
     return signed_bits((((bits)x ^ mask) >> shift) ^ mask);
 }
 static inline word pow64(word x, word n) {
-    if (n < 0) fail("ValueError", "negative exponent in integer operation");
+    if (n < 0) fail(&IM_ValueError, "negative exponent in integer operation");
     word result = 1;
     while (n) {
         if (n & 1) result = mul64(result, x);
@@ -143,7 +144,7 @@ static inline word pow64(word x, word n) {
 }
 
 static inline double true_div(double x, double y) {
-    if (y == 0.0) fail("ZeroDivisionError", "division by zero");
+    if (y == 0.0) fail(&IM_ZeroDivisionError, "division by zero");
     return x / y;
 }
 // On the supported binary64 libm target a pole at either signed zero
@@ -151,9 +152,9 @@ static inline double true_div(double x, double y) {
 // 0.0 ** -inf == inf. Do not read errno (the compiler does not preserve it).
 static __attribute__((cold,noinline)) double power_nonfinite(double x, double y, double z) {
     if (!isfinite(x) || !isfinite(y)) return z;
-    if (x == 0 && y < 0) fail("ZeroDivisionError","zero to a negative power");
-    if (isnan(z)) fail("ValueError","complex result unavailable");
-    fail("OverflowError","(34, 'Numerical result out of range')");
+    if (x == 0 && y < 0) fail(&IM_ZeroDivisionError,"zero to a negative power");
+    if (isnan(z)) fail(&IM_ValueError,"complex result unavailable");
+    fail(&IM_OverflowError,"(34, 'Numerical result out of range')");
 }
 static inline double power_double(double x, double y) {
     double z = pow(x,y);
@@ -161,8 +162,8 @@ static inline double power_double(double x, double y) {
     return z;
 }
 static inline void finite_integer(double d) {
-    if (isnan(d)) fail("ValueError","cannot convert float NaN to integer");
-    if (isinf(d)) fail("OverflowError","cannot convert float infinity to integer");
+    if (isnan(d)) fail(&IM_ValueError,"cannot convert float NaN to integer");
+    if (isinf(d)) fail(&IM_OverflowError,"cannot convert float infinity to integer");
 }
 // Compute the low word of trunc(d) from binary64. No floating to integer
 // conversion is performed outside its representable domain.
@@ -184,7 +185,7 @@ static inline word hash64(word x) {
 }
 static inline word checked_index(word i, word n) {
     if (i < 0) i += n;
-    if ((bits)i >= (bits)n) fail("IndexError","list index out of range");
+    if ((bits)i >= (bits)n) fail(&IM_IndexError,"list index out of range");
     return i;
 }
 static inline text argument(word i) {
@@ -193,7 +194,7 @@ static inline text argument(word i) {
 }
 static inline double clock_seconds(clockid_t source) {
     struct timespec t;
-    if (clock_gettime(source, &t)) fail("OSError","clock_gettime");
+    if (clock_gettime(source, &t)) fail(&IM_OSError,"clock_gettime");
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 static inline void print_text(text s) {
@@ -224,7 +225,7 @@ static inline void print_float(double x) {
 // Exact integer division with a single rounding. Before scaling, the ratio
 // has exponent -63..63. Its scaled numerator fits in 117 unsigned bits.
 static inline double ratio64(word x, word y) {
-    if (!y) fail("ZeroDivisionError","division by zero");
+    if (!y) fail(&IM_ZeroDivisionError,"division by zero");
     bits a=x<0 ? 0-(bits)x : (bits)x, b=y<0 ? 0-(bits)y : (bits)y;
     if (!a || ((a|b) < (UINT64_C(1)<<53))) return (double)x/(double)y;
     __uint128_t u=a, v=b;
@@ -272,10 +273,11 @@ static inline word quote_octet(char *p, word n, unsigned char v, char q) {
     }
     return n;
 }
-#ifdef IM_HANDLERS
+#if defined(IM_HANDLERS) && defined(IM_MANAGED)
 static inline void *atomic_heap(size_t n);
 #endif
 
+#if !defined(IM_HANDLERS) || defined(IM_MANAGED)
 // A failing binding reports the count before dispatching any destination
 // stores. CPython 3.14 reports the excess count only for known sequences.
 static inline void check_unpack(word n,word expected,bool known) {
@@ -290,12 +292,13 @@ static inline void check_unpack(word n,word expected,bool known) {
     else
         snprintf(msg,128,"%s values to unpack (expected %" PRId64 ", got %" PRId64 ")",
                  n<expected?"not enough":"too many",expected,n);
-    fail("ValueError",msg);
+    fail(&IM_ValueError,msg);
 }
+#endif
 
 static _Noreturn void invalid_literal(text s, bool binary, const char *prefix) {
 #ifdef IM_CAUGHT_LITERALS
-    if(s.n>(INT64_MAX-64)/4) fail("MemoryError","numeric literal too large");
+    if(s.n>(INT64_MAX-64)/4) fail(&IM_MemoryError,"numeric literal too large");
     char *p=(char*)atomic_heap((size_t)s.n*4+64);
     word n=(word)strlen(prefix);
     memcpy(p,prefix,(size_t)n);
@@ -308,7 +311,7 @@ static _Noreturn void invalid_literal(text s, bool binary, const char *prefix) {
         else n=quote_octet(p,n,c,q);
     }
     p[n++]=q;
-    raise_error(make_error("ValueError",(text){p,n}));
+    raise_error(make_error(&IM_ValueError,(text){p,n}));
 #else
     fprintf(stderr,"ValueError: %s",prefix);
     if (binary) {
@@ -371,7 +374,7 @@ static inline int word_float_cmp(word x, double y) {
     return ((double)n>y)-((double)n<y);
 }
 static inline double float_divmod(double a,double b,bool quotient) {
-    if (!b) fail("ZeroDivisionError","division by zero");
+    if (!b) fail(&IM_ZeroDivisionError,"division by zero");
     double r=fmod(a,b), d=(a-r)/b;
     if (r) {
         if ((b<0)!=(r<0)) {r+=b;d-=1;}
@@ -407,7 +410,7 @@ static inline bool continuation(char c) {
 }
 static inline text text_next(text s, word *offset) {
     word first = *offset;
-    if (first >= s.n) fail("IndexError","string index out of range");
+    if (first >= s.n) fail(&IM_IndexError,"string index out of range");
     word end = first + 1;
     while (end < s.n && continuation(s.p[end])) end++;
     *offset = end;
@@ -416,7 +419,7 @@ static inline text text_next(text s, word *offset) {
 static uint32_t codepoint(text c) {
     const unsigned char *b=(const unsigned char *)c.p;
     if (c.n==1) return b[0];
-    if (c.n<2 || c.n>4) fail("UnicodeError","invalid code point");
+    if (c.n<2 || c.n>4) fail(&IM_UnicodeError,"invalid code point");
     uint32_t v=b[0] & (0x7fu>>c.n);
     for (word i=1;i<c.n;i++) v=(v<<6)|(b[i]&63u);
     return v;
@@ -426,7 +429,7 @@ static inline text text_at(text s, word index) {
         // Walk backwards without negating the minimum signed index.
         word pos = s.n, end;
         do {
-            if (!pos) fail("IndexError","string index out of range");
+            if (!pos) fail(&IM_IndexError,"string index out of range");
             end = pos;
             do { pos--; } while (pos && continuation(s.p[pos]));
         } while (++index < 0);
@@ -443,7 +446,7 @@ static inline text text_at(text s, word index) {
 // From 66! onward at least 64 factors of two divide the product.
 // The native path is also exact on the entire proven range [0,20].
 static inline word factorial64(word n) {
-    if (n<0) fail("ValueError","factorial() not defined for negative values");
+    if (n<0) fail(&IM_ValueError,"factorial() not defined for negative values");
     static const word exact[21]={
         INT64_C(1),INT64_C(1),INT64_C(2),
         INT64_C(6),INT64_C(24),INT64_C(120),
@@ -474,11 +477,11 @@ static inline bool span_contains(text s, text part) {
     return false;
 }
 static inline bool contains_byte(text s, word value) {
-    if ((bits)value>255) fail("ValueError","byte must be in range(0, 256)");
+    if ((bits)value>255) fail(&IM_ValueError,"byte must be in range(0, 256)");
     return s.n && memchr(s.p,(int)value,(size_t)s.n)!=NULL;
 }
 static inline word byte_at(text s, word i) {
     if (i<0) i+=s.n;
-    if ((bits)i>=(bits)s.n) fail("IndexError","index out of range");
+    if ((bits)i>=(bits)s.n) fail(&IM_IndexError,"index out of range");
     return (word)(unsigned char)s.p[i];
 }

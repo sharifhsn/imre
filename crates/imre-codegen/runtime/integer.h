@@ -13,7 +13,7 @@ static inline integer small(word x) { return (integer){x,NULL}; }
 static inline bool fits(integer x) { return x.z == NULL; }
 static inline bool int_truth(integer x) { return x.z || x.w; }
 static inline word exact_word(integer x) {
-    if (x.z) fail("OverflowError","Python int too large to convert to C long");
+    if (x.z) fail(&IM_OverflowError,"Python int too large to convert to C long");
     return x.w;
 }
 // Sequence bounds saturate, unlike indexing by a single integer.
@@ -21,7 +21,7 @@ static inline word int_bound(integer x) {
     return !x.z ? x.w : mpz_sgn(x.z) < 0 ? INT64_MIN : INT64_MAX;
 }
 static inline word int_index(integer x) {
-    if (x.z) fail("IndexError","cannot fit 'int' into an index-sized integer");
+    if (x.z) fail(&IM_IndexError,"cannot fit 'int' into an index-sized integer");
     return x.w;
 }
 static mpz_ptr fresh_z(void) {
@@ -62,13 +62,13 @@ static inline bool int_less(integer x, integer y) {
 }
 static inline word int_range_length(integer start, integer stop, integer step) {
     if (!start.z && !stop.z && !step.z) return range_length(start.w,stop.w,step.w);
-    if (!int_truth(step)) fail("ValueError","range() arg 3 must not be zero");
+    if (!int_truth(step)) fail(&IM_ValueError,"range() arg 3 must not be zero");
     int sign=int_cmp(step,small(0));
     if (sign>0 ? int_cmp(start,stop)>=0 : int_cmp(start,stop)<=0) return 0;
     mpz_ptr n=fresh_z();
     mpz_sub(n,as_z(stop),as_z(start));
     mpz_cdiv_q(n,n,as_z(step));
-    if (!mpz_fits_slong_p(n)) fail("OverflowError","Python int too large to convert to C ssize_t");
+    if (!mpz_fits_slong_p(n)) fail(&IM_OverflowError,"Python int too large to convert to C ssize_t");
     return mpz_get_si(n);
 }
 static inline integer int_neg(integer x) {
@@ -138,20 +138,20 @@ INT_BITS(int_or,|,mpz_ior)
 
 static inline integer int_floor(integer x, integer y) {
     if (!x.z && !y.z && !(x.w==INT64_MIN && y.w==-1)) return small(floor64(x.w,y.w));
-    if (!int_truth(y)) fail("ZeroDivisionError","division by zero");
+    if (!int_truth(y)) fail(&IM_ZeroDivisionError,"division by zero");
     mpz_ptr z=fresh_z();
     mpz_fdiv_q(z,as_z(x),as_z(y));
     return normalize(z);
 }
 static inline integer int_rem(integer x, integer y) {
     if (!x.z && !y.z) return small(rem64(x.w,y.w));
-    if (!int_truth(y)) fail("ZeroDivisionError","division by zero");
+    if (!int_truth(y)) fail(&IM_ZeroDivisionError,"division by zero");
     mpz_ptr z=fresh_z();
     mpz_fdiv_r(z,as_z(x),as_z(y));
     return normalize(z);
 }
 static inline integer int_shr(integer x, integer y) {
-    if (int_cmp(y,small(0)) < 0) fail("ValueError","negative shift count");
+    if (int_cmp(y,small(0)) < 0) fail(&IM_ValueError,"negative shift count");
     if (y.z) return small(int_cmp(x,small(0)) < 0 ? -1 : 0);
     if (!x.z) return small(shr64(x.w,y.w));
     mpz_ptr z=fresh_z();
@@ -159,9 +159,9 @@ static inline integer int_shr(integer x, integer y) {
     return normalize(z);
 }
 static inline integer int_shl(integer x, integer y) {
-    if (int_cmp(y,small(0)) < 0) fail("ValueError","negative shift count");
+    if (int_cmp(y,small(0)) < 0) fail(&IM_ValueError,"negative shift count");
     if (!int_truth(x)) return small(0);
-    if (y.z || (bits)y.w > (bits)INT_MAX * 64 - 128) fail("OverflowError","too many digits in integer");
+    if (y.z || (bits)y.w > (bits)INT_MAX * 64 - 128) fail(&IM_OverflowError,"too many digits in integer");
     if (!x.z && y.w<64) {
         word candidate = shl64(x.w,y.w);
         if (shr64(candidate,y.w)==x.w) return small(candidate);
@@ -171,11 +171,11 @@ static inline integer int_shl(integer x, integer y) {
     return normalize(z);
 }
 static inline integer int_pow(integer x, integer y) {
-    if (int_cmp(y,small(0))<0) fail("ValueError","negative exponent in integer operation");
+    if (int_cmp(y,small(0))<0) fail(&IM_ValueError,"negative exponent in integer operation");
     if (!int_truth(y)) return small(1);
     if (!x.z && (x.w==0 || x.w==1)) return x;
     if (!x.z && x.w==-1) return small((y.z ? mpz_odd_p(y.z) : y.w & 1) ? -1 : 1);
-    if (y.z || (bits)y.w > (bits)INT_MAX * 64 - 128) fail("OverflowError","too many digits in integer");
+    if (y.z || (bits)y.w > (bits)INT_MAX * 64 - 128) fail(&IM_OverflowError,"too many digits in integer");
     integer result=small(1);
     for (bits n=(bits)y.w; n; ) {
         if (n & 1) result=int_mul(result,x);
@@ -194,13 +194,13 @@ static inline void print_integer(integer x) {
 // Round the exact magnitude ratio to nearest, ties to even. The quotient
 // handed to ldexp has at most 53 significant bits, even at the subnormal edge.
 static double big_ratio(integer x, integer y) {
-    if (!int_truth(y)) fail("ZeroDivisionError","division by zero");
+    if (!int_truth(y)) fail(&IM_ZeroDivisionError,"division by zero");
     bool negative = (int_cmp(x,small(0))<0)!=(int_cmp(y,small(0))<0);
     if (!int_truth(x)) return negative ? -0.0 : 0.0;
     mpz_ptr a=fresh_z(), b=fresh_z(), scratch=fresh_z();
     mpz_abs(a,as_z(x)); mpz_abs(b,as_z(y));
     word e=(word)mpz_sizeinbase(a,2)-(word)mpz_sizeinbase(b,2);
-    if (e>1024) fail("OverflowError","integer division result too large for a float");
+    if (e>1024) fail(&IM_OverflowError,"integer division result too large for a float");
     if (e < -1075) return negative ? -0.0 : 0.0;
     if (e>=0) {
         mpz_mul_2exp(scratch,b,(bits)e);
@@ -217,14 +217,14 @@ static double big_ratio(integer x, integer y) {
     int cmp=mpz_cmp(r,b);
     if (cmp>0 || (cmp==0 && mpz_odd_p(q))) mpz_add_ui(q,q,1);
     double result=ldexp(mpz_get_d(q),k);
-    if (isinf(result)) fail("OverflowError","integer division result too large for a float");
+    if (isinf(result)) fail(&IM_OverflowError,"integer division result too large for a float");
     return negative ? -result : result;
 }
 static inline double int_div(integer a, integer b) {
     return !a.z && !b.z ? ratio64(a.w,b.w) : big_ratio(a,b);
 }
 static __attribute__((cold,noinline)) double wide_double(integer x) {
-    if (mpz_sizeinbase(x.z,2)>1024) fail("OverflowError","int too large to convert to float");
+    if (mpz_sizeinbase(x.z,2)>1024) fail(&IM_OverflowError,"int too large to convert to float");
     return big_ratio(x,small(1));
 }
 static inline double as_double(integer x) {
@@ -246,7 +246,7 @@ static inline integer parse_integer(text s, bool binary) {
 }
 static inline integer literal_integer(const char *s) {
     mpz_ptr z=fresh_z();
-    if (mpz_set_str(z,s,0)) fail("ValueError","invalid integer literal");
+    if (mpz_set_str(z,s,0)) fail(&IM_ValueError,"invalid integer literal");
     return normalize(z);
 }
 
@@ -258,12 +258,12 @@ static inline int int_float_cmp(integer x, double y) {
 }
 
 static inline integer int_factorial(integer n) {
-    if (int_cmp(n,small(0))<0) fail("ValueError","factorial() not defined for negative values");
-    if (n.z) fail("OverflowError","factorial() argument exceeds the native limit");
+    if (int_cmp(n,small(0))<0) fail(&IM_ValueError,"factorial() not defined for negative values");
+    if (n.z) fail(&IM_OverflowError,"factorial() argument exceeds the native limit");
     if (n.w<=20) return small(factorial64(n.w));
     // At least n-1 bits are needed. Avoid passing an impossible
     // limb count into a library whose size field is a signed int.
-    if ((bits)n.w>(bits)INT_MAX * GMP_NUMB_BITS) fail("OverflowError","too many digits in integer");
+    if ((bits)n.w>(bits)INT_MAX * GMP_NUMB_BITS) fail(&IM_OverflowError,"too many digits in integer");
     mpz_ptr result=fresh_z();
     mpz_fac_ui(result,(unsigned long)n.w);
     return normalize(result);

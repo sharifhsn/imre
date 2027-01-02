@@ -19,7 +19,7 @@ pub(super) fn names(p: &Plan<'_>, out: &mut String) {
 typedef struct { const text *data; word n; } im_names;
 static inline text im_name_at(im_names xs,word i) {
     if (i<0) i+=xs.n;
-    if (i<0 || i>=xs.n) fail("IndexError","tuple index out of range");
+    if (i<0 || i>=xs.n) fail(&IM_IndexError,"tuple index out of range");
     return xs.data[i];
 }
 static inline bool im_names_equal(im_names a,im_names b) {
@@ -173,7 +173,7 @@ impl Emit<'_> {
             let value = self.convert(&self.payload(tag)?, dst)?;
             write!(s, " case {}: im_result={value}; break;", tag as u32).unwrap();
         }
-        s.push_str(r#" default: fail("SystemError","invalid native field discriminator"); } im_hold(im_row.owner); im_result; })"#);
+        s.push_str(r#" default: fail(&IM_SystemError,"invalid native field discriminator"); } im_hold(im_row.owner); im_result; })"#);
         Ok(s)
     }
     pub(super) fn edit_field(

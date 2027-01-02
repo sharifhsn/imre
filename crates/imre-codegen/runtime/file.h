@@ -15,15 +15,15 @@ typedef struct {
 } im_file;
 
 static _Noreturn void im_io_error(int code,text path) {
-    const char *name;
+    const im_error_class *name;
     switch (code) {
-        case ENOENT: name="FileNotFoundError"; break;
-        case EEXIST: name="FileExistsError"; break;
-        case EACCES: case EPERM: name="PermissionError"; break;
-        case EISDIR: name="IsADirectoryError"; break;
-        case ENOTDIR: name="NotADirectoryError"; break;
-        case EPIPE: name="BrokenPipeError"; break;
-        default: name="OSError";
+        case ENOENT: name=&IM_FileNotFoundError; break;
+        case EEXIST: name=&IM_FileExistsError; break;
+        case EACCES: case EPERM: name=&IM_PermissionError; break;
+        case EISDIR: name=&IM_IsADirectoryError; break;
+        case ENOTDIR: name=&IM_NotADirectoryError; break;
+        case EPIPE: name=&IM_BrokenPipeError; break;
+        default: name=&IM_OSError;
     }
     char *msg=(char*)atomic_heap(256);
     int n=snprintf(msg,256,"[Errno %d] %s",code,strerror(code));
@@ -41,8 +41,8 @@ static void im_finalize_file(void *owner,void *unused) {
     if (token->payload) fclose((FILE*)token->payload);
 }
 static inline void im_file_open(im_file *f,text path,char mode,enum im_encoding enc,enum im_newline ending) {
-    if (memchr(path.p,0,(size_t)path.n)) fail("ValueError","embedded null byte");
-    if (path.n==INT64_MAX) fail("OverflowError","path too long");
+    if (memchr(path.p,0,(size_t)path.n)) fail(&IM_ValueError,"embedded null byte");
+    if (path.n==INT64_MAX) fail(&IM_OverflowError,"path too long");
     char *name=(char*)atomic_heap((size_t)path.n+1);
     memcpy(name,path.p,(size_t)path.n);
     name[path.n]=0;
@@ -61,7 +61,7 @@ static inline void im_file_open(im_file *f,text path,char mode,enum im_encoding 
     im_adopt(&f->owner,raw,0,im_finalize_file);
 }
 static inline FILE *im_stream(im_file *f) {
-    if (!f->owner.payload) fail("ValueError","I/O operation on closed file.");
+    if (!f->owner.payload) fail(&IM_ValueError,"I/O operation on closed file.");
     return (FILE*)f->owner.payload;
 }
 static inline word im_file_close(im_file *f) {
@@ -75,12 +75,12 @@ static inline word im_file_close(im_file *f) {
 }
 static inline bool im_file_capable(im_file *f,bool read) {
     if (f->read!=read) return false;
-    if(!f->owner.payload) fail("ValueError","I/O operation on closed file");
+    if(!f->owner.payload) fail(&IM_ValueError,"I/O operation on closed file");
     return true;
 }
 static inline word im_file_flush(im_file *f) {
     if (f->encoding==IM_BINARY && !f->read && !f->owner.payload)
-        fail("ValueError","flush of closed file");
+        fail(&IM_ValueError,"flush of closed file");
     FILE *raw=im_stream(f);
     if (!f->read && fflush(raw)!=0) im_io_error(errno,(text){0});
     im_hold(&f->owner);
@@ -95,21 +95,21 @@ static word im_utf8_chunk(FILE *raw,char *data,word n) {
     for(word i=0;i<n;) {
         unsigned b=p[i++];
         if (b<128) continue;
-        if (b<0xc2 || b>0xf4) fail("UnicodeDecodeError","invalid UTF-8 start byte");
+        if (b<0xc2 || b>0xf4) fail(&IM_UnicodeDecodeError,"invalid UTF-8 start byte");
         int more=b<0xe0?1:b<0xf0?2:3;
         for(int j=0;j<more;j++) {
             if (i==n) {
                 int c=fgetc(raw);
                 if (c==EOF) {
                     if (ferror(raw)) im_io_error(errno,(text){0});
-                    fail("UnicodeDecodeError","unexpected end of UTF-8 data");
+                    fail(&IM_UnicodeDecodeError,"unexpected end of UTF-8 data");
                 }
                 data[n++]=(char)c;
             }
             unsigned c=p[i++];
             if (c<0x80 || c>=0xc0 || (j==0 && ((b==0xe0 && c<0xa0) ||
                 (b==0xed && c>=0xa0) || (b==0xf0 && c<0x90) || (b==0xf4 && c>=0x90))))
-                fail("UnicodeDecodeError","invalid UTF-8 continuation byte");
+                fail(&IM_UnicodeDecodeError,"invalid UTF-8 continuation byte");
         }
     }
     return n;
@@ -128,13 +128,13 @@ static bool im_file_fill(im_file *f) {
         int c=fgetc(raw);
         if (c=='\n') data[n++]='\n';
         else if (c!=EOF) {
-            if (ungetc(c,raw)==EOF) fail("OSError","file lookahead failed");
+            if (ungetc(c,raw)==EOF) fail(&IM_OSError,"file lookahead failed");
         } else if (ferror(raw)) im_io_error(errno,(text){0});
     }
     if (f->encoding==IM_UTF8) {
         n=im_utf8_chunk(raw,data,n);
     } else if (f->encoding!=IM_BINARY && !ascii_text((text){data,n})) {
-        if (f->encoding==IM_ASCII) fail("UnicodeDecodeError","non-ASCII file data");
+        if (f->encoding==IM_ASCII) fail(&IM_UnicodeDecodeError,"non-ASCII file data");
         char *encoded=(char*)atomic_heap(2*(size_t)n);
         word end=0;
         for (word i=0;i<n;i++) {
@@ -188,12 +188,12 @@ static inline word im_line_end(text part,enum im_newline how) {
 }
 static text im_file_read(im_file *f,word limit,bool line) {
     if(f->encoding==IM_BINARY) {
-        if(!f->read) fail("UnsupportedOperation","read");
-        if(!f->owner.payload) fail("ValueError",line?"readline of closed file":"read of closed file");
-        if(!line && limit < -1) fail("ValueError","read length must be non-negative or -1");
+        if(!f->read) fail(&IM_UnsupportedOperation,"read");
+        if(!f->owner.payload) fail(&IM_ValueError,line?"readline of closed file":"read of closed file");
+        if(!line && limit < -1) fail(&IM_ValueError,"read length must be non-negative or -1");
     }
     im_stream(f);
-    if (!f->read) fail("UnsupportedOperation","not readable");
+    if (!f->read) fail(&IM_UnsupportedOperation,"not readable");
     text_writer w={0};
     text result={"",0};
     while (limit && im_file_fill(f)) {
@@ -219,11 +219,11 @@ static text im_file_read(im_file *f,word limit,bool line) {
 }
 static word im_file_write(im_file *f,text value) {
     if (f->encoding==IM_BINARY) {
-        if(f->read) fail("UnsupportedOperation","write");
-        if(!f->owner.payload) fail("ValueError","write to closed file");
+        if(f->read) fail(&IM_UnsupportedOperation,"write");
+        if(!f->owner.payload) fail(&IM_ValueError,"write to closed file");
     }
     FILE *raw=im_stream(f);
-    if (f->read) fail("UnsupportedOperation","not writable");
+    if (f->read) fail(&IM_UnsupportedOperation,"not writable");
     word count=f->encoding==IM_BINARY ? value.n : text_len(value);
     if ((f->ending==IM_CR || f->ending==IM_CRLF) && memchr(value.p,'\n',(size_t)value.n)) {
         text_writer w={0};
@@ -245,7 +245,7 @@ static word im_file_write(im_file *f,text value) {
             word used=0;
             for (word i=0;i<value.n;) {
                 uint32_t ch=codepoint(text_next(value,&i));
-                if (ch>max) fail("UnicodeEncodeError","character outside encoding");
+                if (ch>max) fail(&IM_UnicodeEncodeError,"character outside encoding");
                 bytes[used++]=(char)ch;
             }
             value=(text){bytes,used};

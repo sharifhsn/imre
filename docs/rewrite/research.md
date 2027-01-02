@@ -1615,3 +1615,33 @@ read/write update modes, seek cookies, custom openers, rich error payloads,
 exact decoder error offsets and deterministic destruction outside explicit
 close or context exit remain open. Importing all of Python's io.py needs
 additional native types and ABC registration.
+
+### Native class identity and exception ancestry
+
+[CPython #136844](https://github.com/python/cpython/pull/136844)
+distinguishes C3 resolution from the choice of a storage base. Check both.
+Use the shared ty C3 routine for source classes, exception bases and
+mixins. Keep native ancestry only for classes that need it. Builtin error
+classes follow the 3.14 hierarchy, including both parents of
+`io.UnsupportedOperation`. Distinct storage contributors such as
+`AttributeError` and `OSError` conflict. The whole-program tests check
+those conflicts separately from duplicate bases and inconsistent C3.
+
+The [ty narrowing discussion](https://github.com/astral-sh/ruff/pull/26804)
+considers overlap through a hypothetical common subclass. For a caught
+exception, use the actual class descriptor. A module or class name cannot
+serve as identity. A pointer to immutable metadata replaces the previous
+name pointer. One closed ancestry relation serves handlers, isinstance,
+issubclass, class identity and generator termination. The verified static
+class path still requires a single definition per execution. The
+[metaclass design](https://github.com/astral-sh/ruff/pull/24550) also
+explains why silently accepting arbitrary class keywords would be unsound.
+
+Coverage includes simple user exceptions with inherited construction and
+zero or one positional argument. Custom construction hooks, arbitrary
+instance fields, multi-argument payloads, richer builtin attributes,
+exception groups and traceback objects still need work. Validation used
+29 differential cases at O3 under ASan and UBSan in both integer policies,
+three sanitized CPython ast cases and 100 Rust tests. The live function
+counts stayed fixed at 407 and 577. Class-site issues fell from 177 to
+121 on Black and from 233 to 149 on pytest.

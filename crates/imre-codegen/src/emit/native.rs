@@ -10,8 +10,7 @@ impl Emit<'_> {
                 return Ok(if matches!(k,imre_analysis::Kind::SyntaxType(_)){
                     format!("(void)printf(\"<class 'ast.%.*s'>\",(int)im_syntax_name({s}).n,im_syntax_name({s}).p)")
                 } else if k == imre_analysis::Kind::ExceptionType {
-                    let label=super::reflection::error_metadata(s,true);
-                    format!("(void)printf(\"<class '%s'>\",({label}).p)")
+                    format!("(void)printf(\"<class '%s'>\",({s})->label)")
                 } else {
                     format!("print_text({})", self.class_text(k, x, Presentation::Str)?)
                 });
@@ -75,7 +74,7 @@ impl Emit<'_> {
         let arg = |i: usize| {
             self.each(&args[i], |x| match x.ty {
                 Ty::FLOAT | Ty::NONE | Ty::TEXT | Ty::BYTES => Ok(format!(
-                    "(fail(\"TypeError\",\"expected an integer index\"),({}){{0}})",
+                    "(fail(&IM_TypeError,\"expected an integer index\"),({}){{0}})",
                     t(ty)
                 )),
                 _ => self.as_int(x, ty),
@@ -100,7 +99,7 @@ impl Emit<'_> {
         use Builtin::*;
         let ty = dst.ty;
         if let Err(message) = b.bind_consumer(self.p.program, args.len(), keys) {
-            writeln!(out, " fail(\"TypeError\",{});", quoted(&message)).unwrap();
+            writeln!(out, " fail(&IM_TypeError,{});", quoted(&message)).unwrap();
             return Ok(format!("({}){{0}}", t(ty)));
         }
         if b == Complex {
@@ -166,21 +165,6 @@ impl Emit<'_> {
             (Object, []) if self.p.types.payload(ty).empty() => "0".into(),
             (Object, []) => "fresh_object()".into(),
             (IsInstance | IsSubclass, [x, info]) => self.class_check(x, info, b == IsSubclass)?,
-            (Error(k), []) => unwind::error(k, "(text){\"\",0}"),
-            (Error(k), [x]) => {
-                let mode = if k == ErrorClass::KeyError {
-                    Presentation::Repr
-                } else {
-                    Presentation::Str
-                };
-                let detail = self.formatted(mode, x)?;
-                let error = unwind::error(k, &detail);
-                if k == ErrorClass::StopIteration {
-                    self.capture_stop(error, x)?
-                } else {
-                    error
-                }
-            }
             (Slice, _) => self.slice_value(args, ty)?,
             (Next, [cursor] | [cursor, _]) => {
                 let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {
@@ -203,7 +187,7 @@ impl Emit<'_> {
                 if let Some(fallback) = args.get(1) {
                     format!("({name}.ready?({value}):({}))", self.convert(fallback, ty)?)
                 } else {
-                    writeln!(out, " if (!{name}.ready) fail(\"StopIteration\",\"\");").unwrap();
+                    writeln!(out, " if (!{name}.ready) fail(&IM_StopIteration,\"\");").unwrap();
                     value
                 }
             }
@@ -237,7 +221,7 @@ impl Emit<'_> {
                         self.class_of(x,|class,_|{
                             let name=class.class_name(self.p.program).ok_or("missing int input class")?;
                             let error=quoted(&format!("int() argument must be a string, a bytes-like object or a real number, not '{name}'"));
-                            Ok(format!(r#"(fail("TypeError",{error}),({}){{0}})"#,t(ty)))
+                            Ok(format!(r#"(fail(&IM_TypeError,{error}),({}){{0}})"#,t(ty)))
                         })?
                     }
                 })
@@ -253,7 +237,7 @@ impl Emit<'_> {
                 if !x.ty.integer() {
                     if x.ty == Ty::FLOAT {
                         return Ok(format!(
-                            "(fail(\"TypeError\",\"expected an integer\"),({}){{0}})",
+                            "(fail(&IM_TypeError,\"expected an integer\"),({}){{0}})",
                             t(ty)
                         ));
                     }
@@ -331,7 +315,7 @@ impl Emit<'_> {
                 let nz = self.truth(&View::new(*item, step.clone()))?;
                 writeln!(
                     out,
-                    " if (!({nz})) fail(\"ValueError\",\"range() arg 3 must not be zero\");"
+                    " if (!({nz})) fail(&IM_ValueError,\"range() arg 3 must not be zero\");"
                 )
                 .unwrap();
                 format!("({}){{{start},{stop},{step}}}", t(ty))

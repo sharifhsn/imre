@@ -243,7 +243,7 @@ impl<'a> Selector<'a> {
                     .insert(Layout::Target(k, if erase { Ty::ERASED } else { Ty::WORD }))
             }
             Kind::SyntaxType(_) => self.types.insert(Layout::Target(k, Ty::WORD)),
-            Kind::ExceptionType => self.types.insert(Layout::Target(k, Ty::TEXT)),
+            Kind::ExceptionType => self.types.insert(Layout::Target(k, Ty::ERROR_TOKEN)),
             Kind::Implicit(_)
             | Kind::Traceback
             | Kind::Ellipsis

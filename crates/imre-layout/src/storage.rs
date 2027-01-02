@@ -18,6 +18,7 @@ impl Ty {
     pub const BYTES: Self = Self(9);
     pub const EXCEPTION: Self = Self(10);
     pub const COMPLEX: Self = Self(11);
+    pub const ERROR_TOKEN: Self = Self(12);
 
     pub fn span(self) -> bool {
         matches!(self, Self::TEXT | Self::BYTES)
@@ -102,6 +103,8 @@ pub enum Layout {
     Text,
     Bytes,
     Exception,
+    /// Pointer to immutable nominal metadata, only for observed types.
+    ErrorToken,
     Argv,
     Unbound,
     Record(Class),
@@ -197,6 +200,7 @@ impl Default for Types {
             Layout::Bytes,
             Layout::Exception,
             Layout::Complex,
+            Layout::ErrorToken,
         ] {
             types.insert(layout);
         }

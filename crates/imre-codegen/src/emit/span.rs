@@ -33,7 +33,7 @@ impl Emit<'_> {
             } else {
                 "Python int too large to convert to C ssize_t"
             };
-            let error = format!(r#"fail("OverflowError","{msg}")"#);
+            let error = format!(r#"fail(&IM_OverflowError,"{msg}")"#);
             let index = match v.ty {
                 Ty::INTEGER => format!("(({s}).z?({error},(word)0):({s}).w)"),
                 Ty::BOOL | Ty::WORD => s.clone(),
@@ -152,8 +152,8 @@ impl Emit<'_> {
         writeln!(out,r#" if(invalid){{
             char *msg=(char*)atomic_heap(200);
             int n=snprintf(msg,200,"sequence item %" PRId64 ": expected {need}, %s found",bad,invalid);
-            if(n<0 || n>=200) fail("TypeError","invalid sequence item");
-            raise_error(make_error("TypeError",(text){{msg,n}}));
+            if(n<0 || n>=200) fail(&IM_TypeError,"invalid sequence item");
+            raise_error(make_error(&IM_TypeError,(text){{msg,n}}));
         }}
         {d}=(text){{joined.data?joined.data:"",joined.used}}; }}"#).unwrap();
         Ok(d.clone())

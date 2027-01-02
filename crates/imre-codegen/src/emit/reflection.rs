@@ -64,8 +64,7 @@ impl Emit<'_> {
             let token = if matches!(target, Kind::SyntaxType(_)) {
                 format!("im_syntax_tag({})", view.code)
             } else if target == Kind::ExceptionType {
-                let name = format!("({}).name", view.code);
-                format!("(text){{{name},(word)strlen({name})}}")
+                format!("({}).kind", view.code)
             } else {
                 "0".into()
             };
@@ -89,10 +88,14 @@ impl Emit<'_> {
                 return Ok(format!("im_syntax_name({})", arm.code));
             }
             if k == Kind::ExceptionType {
-                if key == imre_analysis::Metadata::Module {
-                    return Ok(error_metadata(&arm.code, false));
-                }
-                return Ok(arm.code.clone());
+                use imre_analysis::Metadata;
+                let field = match key {
+                    Metadata::Module => "module",
+                    Metadata::QualifiedName => "qualname",
+                    Metadata::Name => "name",
+                    Metadata::Class => return Err("missing class of type".into()),
+                };
+                return Ok(format!("im_error_text(({})->{field})", arm.code));
             }
             let name = key
                 .text(k, self.p.program)
@@ -106,7 +109,7 @@ impl Emit<'_> {
         if kind == Kind::ExceptionType {
             return Ok(self.join_text(&[
                 View::new(Ty::TEXT, "(text){\"<class '\",8}"),
-                View::new(Ty::TEXT, error_metadata(&x.code, true)),
+                View::new(Ty::TEXT, format!("im_error_text(({})->label)", x.code)),
                 View::new(Ty::TEXT, "(text){\"'>\",2}"),
             ]));
         }
@@ -159,15 +162,24 @@ impl Emit<'_> {
                 }
                 return Ok(format!("({result})"));
             }
-            let name = || format!("({}).{}", x.code, if subclass { "p" } else { "name" });
-            let base = || format!("({}).p", arm.code);
-            let error = |msg: &str| format!("(fail(\"TypeError\",{}),false)", quoted(msg));
+            let name = if subclass {
+                x.code.clone()
+            } else {
+                format!("({}).kind", x.code)
+            };
+            let base = &arm.code;
+            let h = &self.p.analysis.hierarchy;
+            let error = |msg: &str| format!("(fail(&IM_TypeError,{}),false)", quoted(msg));
             Ok(
                 match self.p.analysis.hierarchy.check(subject, target, true) {
                     ClassTest::Known(b) => b.to_string(),
-                    ClassTest::DerivedFrom(c) => unwind::predicate(&name(), |kind| kind.is_a(c)),
-                    ClassTest::BaseOf(c) => unwind::predicate(&base(), |kind| c.is_a(kind)),
-                    ClassTest::Dynamic => dynamic_error_test(&name(), &base()),
+                    ClassTest::DerivedFrom(c) => {
+                        unwind::predicate(h, &name, |k| h.exception_matches(k, c))
+                    }
+                    ClassTest::BaseOf(c) => {
+                        unwind::predicate(h, base, |k| h.exception_matches(c, k))
+                    }
+                    ClassTest::Dynamic => format!("im_derives({name},{base})"),
                     ClassTest::Syntax => {
                         let tag = if subclass {
                             x.code.clone()
@@ -210,47 +222,4 @@ impl Emit<'_> {
             )
         })
     }
-}
-
-/// Native extensions can export their own classes. Caught exceptions
-/// carry an unqualified name. Resolve its module only on observation.
-pub(super) fn error_metadata(name: &str, qualified: bool) -> String {
-    let mut text = if qualified {
-        name.to_string()
-    } else {
-        r#"(text){"builtins",8}"#.into()
-    };
-    for &e in ErrorClass::ALL.iter().filter(|e| e.module() != "builtins") {
-        let label = if qualified {
-            format!("{}.{}", e.module(), e.name())
-        } else {
-            e.module().to_string()
-        };
-        text = format!(
-            "(!strcmp(({name}).p,{})?(text){{{},{}}}:({text}))",
-            quoted(e.name()),
-            quoted(&label),
-            label.len()
-        );
-    }
-    text
-}
-
-/// Two independently selected exception types require the ancestor
-/// relation. Emit only if this operation is live in the output program.
-fn dynamic_error_test(name: &str, base: &str) -> String {
-    let mut test = format!("(!strcmp({name},{base})");
-    for &kind in ErrorClass::ALL {
-        if ErrorClass::ALL.iter().any(|k| k.parent() == Some(kind)) {
-            let pred = unwind::predicate(name, |k| k != kind && k.is_a(kind));
-            write!(
-                test,
-                " || (!strcmp({base},{}) && ({pred}))",
-                quoted(kind.name())
-            )
-            .unwrap();
-        }
-    }
-    test.push(')');
-    test
 }

@@ -63,6 +63,39 @@ errors! {
 }
 
 impl ErrorClass {
+    /// CPython 3.14 exception types which contribute storage beyond
+    /// their parent. Unrelated contributions cannot share one instance.
+    pub fn solid_base(mut self) -> Self {
+        use ErrorClass::*;
+        loop {
+            match self {
+                BaseException
+                | SystemExit
+                | AttributeError
+                | ImportError
+                | NameError
+                | OSError
+                | StopIteration
+                | SyntaxError
+                | UnicodeDecodeError
+                | UnicodeEncodeError
+                | UnicodeTranslateError => return self,
+                _ => self = self.parent().expect("only BaseException has no parent"),
+            }
+        }
+    }
+    pub fn lineage(self) -> Vec<Self> {
+        let mut order = Vec::new();
+        let mut next = Some(self);
+        while let Some(item) = next {
+            order.push(item);
+            if self == Self::UnsupportedOperation && item == Self::OSError {
+                order.push(Self::ValueError);
+            }
+            next = item.parent();
+        }
+        order
+    }
     pub const fn module(self) -> &'static str {
         match self {
             Self::UnsupportedOperation => "io",
@@ -78,6 +111,9 @@ fn exception_tags_are_distinct_and_rooted() {
         assert_eq!(i, e as usize);
         assert_eq!(ErrorClass::named(e.name()), Some(e));
         assert!(e.is_a(BaseException));
+        for &base in ErrorClass::ALL {
+            assert_eq!(e.is_a(base), e.lineage().contains(&base));
+        }
     }
     assert!(IndexError.is_a(LookupError));
     assert!(UnsupportedOperation.is_a(OSError) && UnsupportedOperation.is_a(ValueError));

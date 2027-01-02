@@ -38,7 +38,7 @@ impl Emit<'_> {
             ));
             writeln!(
                 out,
-                " if (!{}) fail(\"AttributeError\",{message});",
+                " if (!{}) fail(&IM_AttributeError,{message});",
                 receiver.code
             )
             .unwrap();
@@ -109,7 +109,7 @@ impl Emit<'_> {
                 )
                 .unwrap();
             }
-            out.push_str(" default: fail(\"RuntimeError\",\"invalid dispatch tag\");\n }\n");
+            out.push_str(" default: fail(&IM_RuntimeError,\"invalid dispatch tag\");\n }\n");
             return Ok(());
         }
         self.selected(v, inst, &args, &dest, out)
@@ -194,12 +194,12 @@ impl Emit<'_> {
             Rejected(kind) => {
                 let site = imre_analysis::Site::new(self.f, v);
                 let message = quoted(&self.p.analysis.rejected[&(site, *kind)].message);
-                writeln!(out, " fail(\"TypeError\",{message});").unwrap();
+                writeln!(out, " fail(&IM_TypeError,{message});").unwrap();
                 return Ok(());
             }
             NotCallable(name) => {
                 let message = quoted(&format!("'{name}' object is not callable"));
-                writeln!(out, " fail(\"TypeError\",{message});").unwrap();
+                writeln!(out, " fail(&IM_TypeError,{message});").unwrap();
                 return Ok(());
             }
             MissingAttribute(n) => {
@@ -209,11 +209,11 @@ impl Emit<'_> {
                 } else {
                     quoted(&self.missing_message(&args[0], *n))
                 };
-                writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                writeln!(out, " fail(&IM_AttributeError,{message});").unwrap();
                 return Ok(());
             }
             TupleBoundsError => {
-                out.push_str(" fail(\"IndexError\",\"tuple index out of range\");\n");
+                out.push_str(" fail(&IM_IndexError,\"tuple index out of range\");\n");
                 return Ok(());
             }
             Parameter => return Err("unexpected parameter in instruction stream".into()),
@@ -274,7 +274,7 @@ impl Emit<'_> {
                     }
                 }
                 let message = quoted(&self.missing_message(receiver, *name));
-                writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                writeln!(out, " fail(&IM_AttributeError,{message});").unwrap();
                 return Ok(());
             }
             Loaded(key) => {
@@ -287,7 +287,7 @@ impl Emit<'_> {
                     };
                     writeln!(
                         out,
-                        " if ({missing}) fail(\"KeyError\",{});",
+                        " if ({missing}) fail(&IM_KeyError,{});",
                         quoted(text(*key))
                     )
                     .unwrap();
@@ -311,12 +311,12 @@ impl Emit<'_> {
                             text(name)
                         ));
                         if !self.p.slots.contains_key(&src) {
-                            writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                            writeln!(out, " fail(&IM_AttributeError,{message});").unwrap();
                             break;
                         }
                         writeln!(
                             out,
-                            " if (!has_{field}) fail(\"AttributeError\",{message});"
+                            " if (!has_{field}) fail(&IM_AttributeError,{message});"
                         )
                         .unwrap();
                     }
@@ -443,7 +443,7 @@ impl Emit<'_> {
                             ),
                         )
                     };
-                    writeln!(out, " if ({guard}) fail(\"{kind}\",{});", quoted(&message)).unwrap();
+                    writeln!(out, " if ({guard}) fail(&IM_{kind},{});", quoted(&message)).unwrap();
                     if x.ty == Ty::UNBOUND {
                         return Ok(());
                     }
@@ -518,7 +518,7 @@ impl Emit<'_> {
                     if self.p.needs_flag(*key) && outer.is_none() {
                         writeln!(
                             out,
-                            " if (!{prefix}has_{field}) fail(\"{kind}\",{});",
+                            " if (!{prefix}has_{field}) fail(&IM_{kind},{});",
                             quoted(&desc)
                         )
                         .unwrap();
@@ -581,7 +581,7 @@ impl Emit<'_> {
                     };
                     writeln!(
                         out,
-                        " if (!{s}->ready) fail(\"{kind}\",\"empty lexical binding\");"
+                        " if (!{s}->ready) fail(&IM_{kind},\"empty lexical binding\");"
                     )
                     .unwrap();
                     if matches!(inst.action, DeleteCell) {
@@ -644,7 +644,7 @@ impl Emit<'_> {
                         })?;
                         writeln!(
                             out,
-                            " if ({invalid}) fail(\"TypeError\",\"__init__() must return None\");"
+                            " if ({invalid}) fail(&IM_TypeError,\"__init__() must return None\");"
                         )
                         .unwrap();
                     }
@@ -719,6 +719,7 @@ impl Emit<'_> {
                     let binding = self.p.types.binding(view, arm.ty, dst)?;
                     self.function_view(binding, arm, None, dst)
                 })?,
+            MakeError(k) => self.construct_error(*k, &args[1..])?,
             Native(Builtin::Open) => self.open_file(v, &args[1..], result, out)?,
             FileClosed => format!("(({})->file.owner.payload==NULL)", args[0].code),
             Member(imre_analysis::Member::File(method)) => {
@@ -925,7 +926,7 @@ impl Emit<'_> {
                     if env.is_none() && self.p.needs_flag(key) {
                         writeln!(
                             out,
-                            " if (!has_{s}) fail(\"TypeError\",\"uninitialized default\");"
+                            " if (!has_{s}) fail(&IM_TypeError,\"uninitialized default\");"
                         )
                         .unwrap();
                     }

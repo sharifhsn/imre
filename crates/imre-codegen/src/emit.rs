@@ -143,6 +143,7 @@ fn translate(
     let modules = abi::Modules::select(p);
     let mut out = String::new();
     writeln!(out, "/* {} */", p.analysis.policy.fingerprint()).unwrap();
+    unwind::declare(p, &mut out);
     let libraries = modules.headers(&mut out);
     modules
         .declare(p, &mut out)

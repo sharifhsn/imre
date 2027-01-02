@@ -16,7 +16,7 @@ static inline bool im_digit(char c) {return '0'<=c && c<='9';}
 static double parse_float(text s, bool binary) {
     char local[128];
     char *buf=s.n<(word)sizeof(local) ? local : (char *)malloc((size_t)s.n+1);
-    if (!buf) fail("MemoryError","float literal too large");
+    if (!buf) fail(&IM_MemoryError,"float literal too large");
     word n=0;
     bool digit=false,separator=false,ok=true;
     for (word i=0;i<s.n;) {

@@ -31,7 +31,7 @@ static void seed_entropy(void) {
     while (got<sizeof(words)) {
         ssize_t n=getrandom((char*)words+got,sizeof(words)-got,0);
         if (n<0 && errno==EINTR) continue;
-        if (n<=0) fail("OSError","random source unavailable");
+        if (n<=0) fail(&IM_OSError,"random source unavailable");
         got+=(size_t)n;
     }
     seed_words(words,624);
@@ -69,7 +69,7 @@ static inline double uniform01(void) {
     return (a*67108864.0+b)*0x1p-53;
 }
 static inline bits below64(bits bound) {
-    if (!bound) fail("ValueError","empty range for randrange()");
+    if (!bound) fail(&IM_ValueError,"empty range for randrange()");
     unsigned k=64-__builtin_clzll(bound);
     bits result;
     do {
@@ -80,6 +80,6 @@ static inline bits below64(bits bound) {
     return result;
 }
 static inline word draw_range(word start,word stop,word step) {
-    if (!step) fail("ValueError","zero step for randrange()");
+    if (!step) fail(&IM_ValueError,"zero step for randrange()");
     return signed_bits((bits)start + below64(range_count(start,stop,step))*(bits)step);
 }

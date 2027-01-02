@@ -72,7 +72,7 @@ impl Emit<'_> {
         }
         if path == P::TypeError {
             return Ok(format!(
-                "(fail(\"TypeError\",\"unsupported operand types\"),({}){{0}})",
+                "(fail(&IM_TypeError,\"unsupported operand types\"),({}){{0}})",
                 t(dst)
             ));
         }
@@ -99,7 +99,7 @@ impl Emit<'_> {
             // Keep the explicit zero check even if an invalid physical plan
             // reaches code generation. Constant denominators fold it away.
             let expr = format!(
-                "(({b})==0 ? (fail(\"ZeroDivisionError\",\"division by zero\"),INT64_C(0)) : signed_bits((bits)({a}){operator}(bits)({b})))"
+                "(({b})==0 ? (fail(&IM_ZeroDivisionError,\"division by zero\"),INT64_C(0)) : signed_bits((bits)({a}){operator}(bits)({b})))"
             );
             return self.convert(&View::new(Ty::WORD, expr), dst);
         }
@@ -255,7 +255,7 @@ impl Emit<'_> {
                 Compare::Eq => "false".to_owned(),
                 Compare::Ne => "true".to_owned(),
                 _ if (t.numeric() && u.span()) || (u.numeric() && t.span()) => {
-                    "(fail(\"TypeError\",\"incomparable tuple items\"),false)".to_owned()
+                    "(fail(&IM_TypeError,\"incomparable tuple items\"),false)".to_owned()
                 }
                 _ => self.compare(op, &l, &r)?,
             };
@@ -362,13 +362,13 @@ impl Emit<'_> {
                 });
             }
             if *l == Kind::ExceptionType || *r == Kind::ExceptionType {
-                let name = |k: &Kind, input: &str| match k {
-                    Kind::ExceptionType => Some(format!("({input}).p")),
-                    Kind::Native(Builtin::Error(e)) => Some(quoted(e.name())),
+                let token = |k: &Kind, input: &str| match k {
+                    Kind::ExceptionType => Some(input.to_string()),
+                    k if self.p.analysis.hierarchy.is_exception(*k) => Some(unwind::token(*k)),
                     _ => None,
                 };
-                return Ok(match (name(l, a), name(r, b)) {
-                    (Some(x), Some(y)) => format!("(strcmp({x},{y}){symbol}0)"),
+                return Ok(match (token(l, a), token(r, b)) {
+                    (Some(x), Some(y)) => format!("(({x}){symbol}({y}))"),
                     _ => (!equal).to_string(),
                 });
             }
@@ -503,7 +503,7 @@ impl Emit<'_> {
                 .and_then(imre_analysis::Kind::noncallable)
         {
             return Ok(format!(
-                r#"(fail("TypeError","'{symbol}' not supported between instances of '{lhs}' and '{rhs}'"),false)"#
+                r#"(fail(&IM_TypeError,"'{symbol}' not supported between instances of '{lhs}' and '{rhs}'"),false)"#
             ));
         }
         Err(format!(

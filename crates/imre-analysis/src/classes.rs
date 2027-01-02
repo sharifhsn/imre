@@ -9,12 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default)]
 pub struct Hierarchy {
     orders: Vec<Box<[Class]>>,
+    // Extra ancestry is needed only for a class with a native base.
+    native: BTreeMap<Class, Box<[Kind]>>,
 }
 
 impl Hierarchy {
     pub(crate) fn new(p: &Program) -> Self {
         Self {
             orders: vec![Box::default(); p.classes.len()],
+            native: BTreeMap::new(),
         }
     }
 
@@ -24,15 +27,39 @@ impl Hierarchy {
         &self.orders[c.index()]
     }
 
+    fn lineage(&self, parent: Kind) -> Vec<Kind> {
+        let object = Kind::Native(Builtin::Object);
+        let mut items = match parent {
+            Kind::Class(c) => {
+                if let Some(mixed) = self.native.get(&c) {
+                    return mixed.to_vec();
+                }
+                self.order(c)
+                    .iter()
+                    .copied()
+                    .map(Kind::Class)
+                    .collect::<Vec<_>>()
+            }
+            Kind::Native(Builtin::Error(e)) => e
+                .lineage()
+                .into_iter()
+                .map(|k| Kind::Native(Builtin::Error(k)))
+                .collect(),
+            k if k == object => Vec::new(),
+            _ => unreachable!("base validated before linearization"),
+        };
+        items.push(object);
+        items
+    }
+
     pub(crate) fn define(&mut self, c: Class, bases: &[Fact]) -> Result<(), &'static str> {
         let mut parents = Vec::with_capacity(bases.len());
         for (i, base) in bases.iter().enumerate() {
             match base.kind() {
-                Some(Kind::Class(parent)) if parent != c && !self.order(parent).is_empty() => {
-                    parents.push(parent)
+                Some(k @ Kind::Class(parent)) if parent != c && !self.order(parent).is_empty() => {
+                    parents.push(k)
                 }
-                // object is already last in every source MRO. An explicit
-                // occurrence cannot precede another parent or be repeated.
+                Some(k @ Kind::Native(Builtin::Error(_))) => parents.push(k),
                 Some(Kind::Native(Builtin::Object)) if i + 1 == bases.len() => (),
                 Some(Kind::Native(Builtin::Object)) => {
                     return Err("inconsistent base order for object");
@@ -40,29 +67,86 @@ impl Hierarchy {
                 _ => return Err("unresolved or non-unique base class"),
             }
         }
-        // Operand facts only grow. If they are still singletons the first
-        // linearization is valid. Check the operands even on cache hits.
+        // Operand facts only grow. Revalidate the singletons on a cache hit.
         if !self.order(c).is_empty() {
             return Ok(());
         }
-        let mut order = vec![c];
-        match parents.as_slice() {
-            [] => (),
-            [base] => order.extend_from_slice(self.order(*base)),
-            _ => {
-                let mut sequences: Vec<_> = parents
-                    .iter()
-                    .map(|&base| self.order(base).to_vec())
-                    .collect();
-                sequences.push(parents);
-                let ancestors =
-                    ty_python_algorithms::mro::c3_merge(sequences, std::convert::identity)
-                        .ok_or("inconsistent method resolution order or duplicate base")?;
-                order.extend(ancestors);
+        let mut ordinary = vec![c];
+        if parents.is_empty() {
+            self.orders[c.index()] = ordinary.into_boxed_slice();
+            return Ok(());
+        }
+        if let [Kind::Class(parent)] = parents.as_slice()
+            && !self.native.contains_key(parent)
+        {
+            ordinary.extend_from_slice(self.order(*parent));
+            self.orders[c.index()] = ordinary.into_boxed_slice();
+            return Ok(());
+        }
+        let mut order = vec![Kind::Class(c)];
+        if let [parent] = parents.as_slice() {
+            order.extend(self.lineage(*parent));
+        } else {
+            let mut sequences = parents.iter().map(|&k| self.lineage(k)).collect::<Vec<_>>();
+            sequences.push(parents);
+            order.extend(
+                ty_python_algorithms::mro::c3_merge(sequences, std::convert::identity)
+                    .ok_or("inconsistent method resolution order or duplicate base")?,
+            );
+        }
+        // A valid lookup order does not imply compatible storage.
+        let mut solid = None;
+        for &item in &order[1..] {
+            match item {
+                Kind::Class(parent) => ordinary.push(parent),
+                Kind::Native(Builtin::Error(e)) => {
+                    let root = e.solid_base();
+                    if root != imre_ir::ErrorClass::BaseException {
+                        if solid
+                            .is_some_and(|s| s != imre_ir::ErrorClass::BaseException && s != root)
+                        {
+                            return Err("incompatible native instance layouts");
+                        }
+                        solid = Some(root);
+                    } else {
+                        solid.get_or_insert(root);
+                    }
+                }
+                _ => (),
             }
         }
-        self.orders[c.index()] = order.into_boxed_slice();
+        if solid.is_some() {
+            self.native.insert(c, order.into_boxed_slice());
+        }
+        self.orders[c.index()] = ordinary.into_boxed_slice();
         Ok(())
+    }
+
+    pub fn is_exception(&self, k: Kind) -> bool {
+        matches!(k, Kind::Native(Builtin::Error(_)))
+            || matches!(k,Kind::Class(c) if self.native.contains_key(&c))
+    }
+
+    pub fn exception_classes(&self) -> impl Iterator<Item = Kind> + '_ {
+        imre_ir::ErrorClass::ALL
+            .iter()
+            .copied()
+            .map(|e| Kind::Native(Builtin::Error(e)))
+            .chain(self.native.keys().copied().map(Kind::Class))
+    }
+
+    /// A caught value has an exact class in this closed set. Include
+    /// ordinary mixins for isinstance, validating except targets separately.
+    pub fn exception_matches(&self, actual: Kind, base: Kind) -> bool {
+        match (actual, base) {
+            (Kind::Class(c), _) => self
+                .native
+                .get(&c)
+                .is_some_and(|order| order.contains(&base)),
+            (Kind::Native(Builtin::Error(e)), Kind::Native(Builtin::Error(b))) => e.is_a(b),
+            (_, Kind::Native(Builtin::Object)) => true,
+            _ => false,
+        }
     }
 }
 

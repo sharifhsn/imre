@@ -2490,3 +2490,43 @@ fn list_width_and_reservation_have_independent_proofs() {
         }
     }
 }
+
+#[test]
+fn native_base_precedence_and_storage_are_independent() {
+    let p =
+        program("class Tag: pass\nclass A(Tag, ValueError, LookupError): pass\nclass B(A): pass\n");
+    let a = solve(&p, Integers::Python);
+    let named = |n| Kind::Class(Class::new(n));
+    let h = &a.hierarchy;
+    assert!(h.exception_matches(named(2), named(0)));
+    assert!(!h.is_exception(named(0)));
+    assert!(h.is_exception(named(1)));
+    assert!(h.exception_matches(
+        named(2),
+        Kind::Native(Builtin::Error(ErrorClass::LookupError))
+    ));
+    assert!(h.exception_matches(
+        named(2),
+        Kind::Native(Builtin::Error(ErrorClass::ValueError))
+    ));
+    assert!(!h.exception_matches(named(2), Kind::Native(Builtin::Error(ErrorClass::KeyError))));
+    for (bases, why) in [
+        (
+            "OSError, AttributeError",
+            "incompatible native instance layouts",
+        ),
+        (
+            "Exception, KeyError",
+            "inconsistent method resolution order",
+        ),
+        ("ValueError, ValueError", "duplicate base"),
+    ] {
+        let p = program(&format!("class Bad({bases}): pass\n"));
+        let a = analyze(&p, Policy::default()).unwrap();
+        assert!(
+            a.issues.iter().any(|issue| issue.message.contains(why)),
+            "{:?}",
+            a.issues
+        );
+    }
+}

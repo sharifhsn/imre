@@ -4,7 +4,7 @@ static text join_text(size_t n,const text parts[]) {
     word total=0;
     for (size_t i=0;i<n;i++) {
         if (__builtin_add_overflow(total,parts[i].n,&total))
-            fail("OverflowError","joined string is too long");
+            fail(&IM_OverflowError,"joined string is too long");
     }
     if (!total) return (text){"",0};
     char *p=(char*)atomic_heap((size_t)total);
@@ -20,7 +20,7 @@ static text repeat_text(text s,word count,bool binary) {
     if (count==1) return s;
     word total;
     if (__builtin_mul_overflow(s.n,count,&total))
-        fail("OverflowError",binary ? "repeated bytes are too long" : "repeated string is too long");
+        fail(&IM_OverflowError,binary ? "repeated bytes are too long" : "repeated string is too long");
     char *p=(char*)atomic_heap((size_t)total);
     memcpy(p,s.p,(size_t)s.n);
     for (word done=s.n;done<total;) {

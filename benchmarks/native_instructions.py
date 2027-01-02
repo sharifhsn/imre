@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from dependency_profile import callgrind
+from instruction_locations import report
 from native_profile import annotate, digest
 
 
@@ -63,9 +64,11 @@ def assembly(binary, addresses, names, *, physical=None):
     return rows
 
 
-def summary(path, out, binary, symbols, functions, physical_pcs=False):
-    addresses = Counter() if functions else None
+def summary(path, out, binary, symbols, functions, physical_pcs=False, source_map=None):
+    addresses = Counter() if functions or source_map else None
     data = callgrind(path, addresses)
+    if source_map:
+        data["locations"] = report(binary, addresses, source_map, out)
     if symbols:
         annotate(data["functions"], symbols.read_text())
     if functions:
@@ -96,8 +99,10 @@ def collect(args):
         if program or args.expected or args.stdin:
             raise ValueError("Trace replay cannot run a command or verify I/O")
         trace = args.trace.resolve(strict=True)
-        if args.function and not (args.binary and args.sha256):
-            raise ValueError("Assembly replay needs --binary and its recorded --sha256")
+        if (args.function or args.source_map) and not (args.binary and args.sha256):
+            raise ValueError(
+                "Instruction address replay needs --binary and its recorded --sha256"
+            )
         binary = args.binary.resolve(strict=True) if args.binary else None
         if binary and digest(binary) != args.sha256:
             raise ValueError("Recorded binary hash mismatch")
@@ -149,7 +154,15 @@ def collect(args):
         symbols_sha256=digest(args.symbols) if args.symbols else None,
     )
     (out / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    summary(trace, out, binary, args.symbols, args.function, args.physical_pcs)
+    summary(
+        trace,
+        out,
+        binary,
+        args.symbols,
+        args.function,
+        args.physical_pcs,
+        args.source_map,
+    )
 
 
 def main():
@@ -164,6 +177,9 @@ def main():
     parser.add_argument("--sha256", help="Original binary hash for trace replay")
     parser.add_argument("--stdin", type=Path)
     parser.add_argument("--expected", type=Path, help="Require byte-identical stdout")
+    parser.add_argument(
+        "--source-map", type=Path, help="This build's IMRE_STAGES/sources.tsv"
+    )
     parser.add_argument("--symbols", type=Path, help="This build's functions.tsv")
     parser.add_argument(
         "--function", action="append", default=[], help="Raw symbol to disassemble"

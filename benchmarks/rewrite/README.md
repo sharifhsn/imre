@@ -830,3 +830,33 @@ On glibc 2.41 all ten million indices, quadrant neighbors and finite
 values among ten million sampled bit patterns agreed bit for bit.
 Run `tests/rewrite/native.py --case stream-math --case transcendental-pair`
 with the usual compiler and Clang flags for the CPython comparisons.
+
+## Go source attribution
+
+Use the [source attribution procedure](../PROFILING.md#source-attribution-in-the-rewritten-compiler)
+on the Go input from the first native checkpoint. Repeat in a fresh
+directory with `-C int-overflow=wrap64` on both builds. Clang 18.1.8
+and Valgrind 3.24.0, Linux x86-64, CPU 4. Both modes printed 3162.
+Both line-table builds had byte-identical machine code to the ordinary
+build of that policy. The separate frame-pointer profiles retired
+4,933,839,410 and 4,124,815,157 instructions, so they would overstate
+the release work. These are instrumented instruction counts.
+
+| Mode | Total | External | Executable | Mapped Python operations | Of which via inline callers | Unmapped executable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](go-source/python/summary.json) | 4,682,909,233 | 640,056,071 | 4,042,853,162 | 2,154,224,270 | 472,720,631 | 1,888,628,892 |
+| [wrap64](go-source/wrap64/summary.json) | 3,843,542,001 | 599,247,394 | 3,244,294,607 | 1,934,980,865 | 442,004,861 | 1,309,313,742 |
+
+The [default](go-source/python/locations.tsv) and
+[wrap64](go-source/wrap64/locations.tsv) operation tables identify
+727,841,194 and 608,141,559 instructions attributed to loads.
+One specialized read of `Square.reference` accounts for 100,316,688
+in each run. This includes the readiness guard. Hash membership in
+`ZobristHash.dupe` accounts for 100,413,855 in the default run.
+In `Board.useful` another 141,740,508 default instructions have
+the generated line for the integer comparison helper and no precise
+operation association. The [Python](go-source/python/inline.folded)
+and [wrap64](go-source/wrap64/inline.folded) paths preserve this
+distinction. The two traces each counted 678,664 calls to
+`GC_malloc_kind` and 123,000 calls to `GC_realloc`. Internal allocator
+entry points overlap. Do not sum them to estimate objects allocated.

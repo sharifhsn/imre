@@ -1,0 +1,516 @@
+__do_global_dtors_aux 13
+__main__.Board.__init__:160:24 [im_fn_18];new_t22;ListBuilder 1600
+__main__.Board.__init__:160:24 [im_fn_18];new_t22;bytes_for;ListBuilder 200
+__main__.Board.__init__:160:24 [im_fn_18];new_t22;heap;ListBuilder 1200
+__main__.Board.__init__:160:24 [im_fn_18];new_t22;heap;nonnull;ListBuilder 800
+__main__.Board.__init__:160:25 [im_fn_18];__main__.Square.__init__:35:32 [im_fn_3];new_t20;atomic_heap;ListBuilder 48604
+__main__.Board.__init__:160:25 [im_fn_18];__main__.Square.__init__:35:32 [im_fn_3];new_t20;atomic_heap;nonnull;ListBuilder 32400
+__main__.Board.__init__:160:25 [im_fn_18];__main__.Square.__init__:35:32 [im_fn_3];new_t20;heap;ListBuilder 48600
+__main__.Board.__init__:160:25 [im_fn_18];__main__.Square.__init__:35:32 [im_fn_3];new_t20;heap;nonnull;ListBuilder 32400
+__main__.Board.__init__:160:25 [im_fn_18];heap;New 48800
+__main__.Board.__init__:160:25 [im_fn_18];heap;nonnull;New 32400
+__main__.Board.__init__:160:43 [im_fn_18];Member 32400
+__main__.Board.__init__:160:43 [im_fn_18];advance_t70;Advance 32400
+__main__.Board.__init__:160:60 [im_fn_18];Load 400
+__main__.Board.__init__:160:60 [im_fn_18];mul64;Binary 600
+__main__.Board.__init__:160:9 [im_fn_18];Store 400
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:40:27 [im_fn_4];new_t22;heap;List 48600
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:40:27 [im_fn_4];new_t22;heap;nonnull;List 32400
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:41:23 [im_fn_4];new_t73;atomic_heap;List 48600
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:41:23 [im_fn_4];new_t73;atomic_heap;nonnull;List 32400
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:41:23 [im_fn_4];new_t73;heap;List 48600
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:41:23 [im_fn_4];new_t73;heap;nonnull;List 32400
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:44:17 [im_fn_4];append_t22;reserve_t22;heap;Member 48600
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:44:59 [im_fn_4];__main__.to_pos:20:12 [im_fn_1];add64;Binary 57600
+__main__.Board.__init__:162:13 [im_fn_18];__main__.Square.set_neighbours:44:59 [im_fn_4];__main__.to_pos:20:12 [im_fn_1];mul64;Binary 57600
+__main__.Board.__init__:163:9 [im_fn_18];Direct 1600
+__main__.Board.move:179:18 [im_fn_20];Index 2201293
+__main__.Board.move:179:18 [im_fn_20];Load 6603879
+__main__.Board.move:179:18 [im_fn_20];checked_index;Index 13207758
+__main__.Board.move:180:12 [im_fn_20];Compare 4402586
+__main__.Board.move:180:19 [im_fn_20];Load 6603879
+__main__.Board.move:181:13 [im_fn_20];__main__.Square.move:50:9 [im_fn_5];__main__.ZobristHash.update:147:22 [im_fn_15];checked_index;Index 12784896
+__main__.Board.move:181:13 [im_fn_20];__main__.Square.move:50:9 [im_fn_5];__main__.ZobristHash.update:148:22 [im_fn_15];checked_index;Index 12784896
+__main__.Board.move:181:13 [im_fn_20];__main__.Square.move:63:25 [im_fn_5];add64;Binary 1697853
+__main__.Board.move:181:13 [im_fn_20];__main__.Square.move:65:21 [im_fn_5];sub64;Binary 2069891
+__main__.Board.move:181:13 [im_fn_20];__main__.Square.move:70:9 [im_fn_5];__main__.ZobristHash.add:151:9 [im_fn_16];Member 2130816
+__main__.Board.move:181:25 [im_fn_20];Load 6392448
+__main__.Board.move:182:13 [im_fn_20];Load 6392448
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:127:18 [im_fn_12];checked_index;Index 14915712
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:127:39 [im_fn_12];checked_index;Index 12784896
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:127:52 [im_fn_12];sub64;Binary 2130816
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:127:9 [im_fn_12];__main__.EmptySet.set:131:9 [im_fn_13];checked_index;SetIndex 12784896
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:127:9 [im_fn_12];__main__.EmptySet.set:132:9 [im_fn_13];checked_index;SetIndex 12784896
+__main__.Board.move:182:13 [im_fn_20];__main__.EmptySet.remove:128:9 [im_fn_12];pop_t20;checked_index;Member 2130816
+__main__.Board.move:182:34 [im_fn_20];Load 2130816
+__main__.Board.move:183:14 [im_fn_20];Compare 70477
+__main__.Board.move:183:14 [im_fn_20];Load 140954
+__main__.Board.move:183:14 [im_fn_20];Term 70477
+__main__.Board.move:184:13 [im_fn_20];Store 60000
+__main__.Board.move:185:12 [im_fn_20];Compare 2201293
+__main__.Board.move:185:12 [im_fn_20];Load 4402586
+__main__.Board.move:185:12 [im_fn_20];Term 4402586
+__main__.Board.move:185:26 [im_fn_20];Load 4402586
+__main__.Board.move:189:9 [im_fn_20];Store 4402586
+__main__.Board.move:190:9 [im_fn_20];Load 6603879
+__main__.Board.move:190:9 [im_fn_20];Member 17610344
+__main__.Board.random_move:193:16 [im_fn_21];Load 6508479
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:114:19 [im_fn_10];checked_index;Index 26120496
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:118:13 [im_fn_10];__main__.EmptySet.set:131:9 [im_fn_13];checked_index;SetIndex 13526400
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:118:13 [im_fn_10];__main__.EmptySet.set:132:9 [im_fn_13];checked_index;SetIndex 13526400
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:118:25 [im_fn_10];checked_index;Index 15780800
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:119:13 [im_fn_10];__main__.EmptySet.set:131:9 [im_fn_13];SetIndex 4508800
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:119:13 [im_fn_10];__main__.EmptySet.set:131:9 [im_fn_13];checked_index;SetIndex 9017600
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:119:13 [im_fn_10];__main__.EmptySet.set:132:9 [im_fn_13];SetIndex 4508800
+__main__.Board.random_move:193:16 [im_fn_21];__main__.EmptySet.random_choice:119:13 [im_fn_10];__main__.EmptySet.set:132:9 [im_fn_13];checked_index;SetIndex 13526400
+__main__.Board.random_move:193:9 [im_fn_21];Term 15186451
+__main__.Board.reset:166:23 [im_fn_19];Load 80800
+__main__.Board.reset:167:13 [im_fn_19];Store 3272400
+__main__.Board.reset:168:13 [im_fn_19];Store 3272400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:106:9 [im_fn_9];Store 20200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];Native 9312200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;Native 101000
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;atomic_heap;Native 80800
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;atomic_heap;nonnull;Native 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;bytes_for;Native 20200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;heap;Native 60600
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:24 [im_fn_9];new_t20;heap;nonnull;Native 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:35 [im_fn_9];Load 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:35 [im_fn_9];mul64;Binary 60600
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:107:9 [im_fn_9];Store 20200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];Native 9312200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;Native 101000
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;atomic_heap;Native 80800
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;atomic_heap;nonnull;Native 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;bytes_for;Native 20200
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;heap;Native 60600
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:26 [im_fn_9];new_t20;heap;nonnull;Native 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:37 [im_fn_9];Load 40400
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:37 [im_fn_9];mul64;Binary 60600
+__main__.Board.reset:169:25 [im_fn_19];__main__.EmptySet.__init__:108:9 [im_fn_9];Store 20200
+__main__.Board.reset:169:25 [im_fn_19];heap;New 60600
+__main__.Board.reset:169:25 [im_fn_19];heap;nonnull;New 40400
+__main__.Board.reset:169:9 [im_fn_19];Store 40400
+__main__.Board.reset:170:24 [im_fn_19];__main__.ZobristHash.__init__:139:25 [im_fn_14];new_t23;heap;Native 60600
+__main__.Board.reset:170:24 [im_fn_19];__main__.ZobristHash.__init__:139:25 [im_fn_14];new_t23;heap;nonnull;Native 40400
+__main__.Board.reset:170:24 [im_fn_19];heap;New 60600
+__main__.Board.reset:170:24 [im_fn_19];heap;nonnull;New 40400
+__main__.Board.reset:170:9 [im_fn_19];Store 40400
+__main__.Board.reset:171:22 [im_fn_19];Load 40400
+__main__.Board.reset:171:9 [im_fn_19];Store 40400
+__main__.Board.reset:172:9 [im_fn_19];Store 40400
+__main__.Board.reset:173:9 [im_fn_19];Store 20200
+__main__.Board.reset:174:24 [im_fn_19];List 20200
+__main__.Board.reset:174:24 [im_fn_19];new_t20;heap;List 60600
+__main__.Board.reset:174:24 [im_fn_19];new_t20;heap;nonnull;List 40400
+__main__.Board.reset:174:9 [im_fn_19];Store 40400
+__main__.Board.reset:175:9 [im_fn_19];Store 60600
+__main__.Board.score:246:12 [im_fn_26];Compare 40000
+__main__.Board.score:246:12 [im_fn_26];Term 40000
+__main__.Board.score:246:21 [im_fn_26];Load 40000
+__main__.Board.score:246:9 [im_fn_26];Term 60000
+__main__.Board.score:247:21 [im_fn_26];Binary 40000
+__main__.Board.score:247:28 [im_fn_26];Load 40000
+__main__.Board.score:249:21 [im_fn_26];Load 80000
+__main__.Board.score:250:23 [im_fn_26];Load 160000
+__main__.Board.score:250:9 [im_fn_26];Term 12960000
+__main__.Board.score:251:27 [im_fn_26];Load 9720000
+__main__.Board.score:252:13 [im_fn_26];Term 1096012
+__main__.Board.score:252:16 [im_fn_26];Compare 3240000
+__main__.Board.score:252:16 [im_fn_26];Term 3240000
+__main__.Board.score:253:17 [im_fn_26];Binary 9421979
+__main__.Board.score:254:18 [im_fn_26];Compare 1894003
+__main__.Board.score:254:18 [im_fn_26];Term 5931994
+__main__.Board.score:256:17 [im_fn_26];Term 10157142
+__main__.Board.score:256:34 [im_fn_26];Load 1644018
+__main__.Board.score:257:24 [im_fn_26];Compare 5562834
+__main__.Board.score:257:24 [im_fn_26];Load 3708556
+__main__.Board.score:257:24 [im_fn_26];Term 1854278
+__main__.Board.score:259:20 [im_fn_26];Compare 548006
+__main__.Board.score:259:20 [im_fn_26];Term 1644018
+__main__.Board.score:260:21 [im_fn_26];Binary 2192024
+__main__.Board.useful:204:9 [im_fn_23];Store 5949616
+__main__.Board.useful:205:18 [im_fn_23];Index 17848848
+__main__.Board.useful:205:18 [im_fn_23];Load 17848848
+__main__.Board.useful:205:18 [im_fn_23];checked_index;Index 35697696
+__main__.Board.useful:208:20 [im_fn_23];Load 6256222
+__main__.Board.useful:209:37 [im_fn_23];Load 6256222
+__main__.Board.useful:209:9 [im_fn_23];__main__.ZobristHash.update:147:22 [im_fn_15];checked_index;Index 18768666
+__main__.Board.useful:209:9 [im_fn_23];__main__.ZobristHash.update:148:22 [im_fn_15];checked_index;Index 18768666
+__main__.Board.useful:211:26 [im_fn_23];Load 15640555
+__main__.Board.useful:212:26 [im_fn_23];Load 31740399
+__main__.Board.useful:213:16 [im_fn_23];Compare 10580133
+__main__.Board.useful:213:16 [im_fn_23];Term 20704455
+__main__.Board.useful:214:17 [im_fn_23];add64;Binary 911622
+__main__.Board.useful:217:16 [im_fn_23];Compare 10124322
+__main__.Board.useful:217:16 [im_fn_23];Term 10124322
+__main__.Board.useful:217:43 [im_fn_23];Load 10124322
+__main__.Board.useful:218:20 [im_fn_23];Compare 25927810
+__main__.Board.useful:218:20 [im_fn_23];Term 10371124
+__main__.Board.useful:218:34 [im_fn_23];Load 15556686
+__main__.Board.useful:222:17 [im_fn_23];Store 5185562
+__main__.Board.useful:223:17 [im_fn_23];Store 5185562
+__main__.Board.useful:223:45 [im_fn_23];Load 15556686
+__main__.Board.useful:224:13 [im_fn_23];Load 9877520
+__main__.Board.useful:224:13 [im_fn_23];Store 20248644
+__main__.Board.useful:225:16 [im_fn_23];Term 10185148
+__main__.Board.useful:226:20 [im_fn_23];Compare 646482
+__main__.Board.useful:226:20 [im_fn_23];Term 646482
+__main__.Board.useful:226:34 [im_fn_23];Load 1292964
+__main__.Board.useful:227:21 [im_fn_23];add64;Binary 642788
+__main__.Board.useful:229:21 [im_fn_23];add64;Binary 325088
+__main__.Board.useful:230:21 [im_fn_23];Direct 1625440
+__main__.Board.useful:231:16 [im_fn_23];Direct 6256222
+__main__.Board.useful:231:16 [im_fn_23];Load 9384333
+__main__.Board.useful:231:16 [im_fn_23];__main__.ZobristHash.dupe:154:16 [im_fn_17];find_t23;locate_t23;Compare 100409607
+__main__.Board.useful:232:9 [im_fn_23];Store 3128111
+__main__.Board.useful:235:16 [im_fn_23];Term 4248
+__main__.Board.useful:236:14 [im_fn_23];Truth 6247726
+__main__.Board.useful:236:25 [im_fn_23];Term 2795471
+__main__.Board.useful:236:25 [im_fn_23];Truth 2795471
+__main__.Board.useful:236:39 [im_fn_23];Term 2535430
+__main__.Board.useful:236:39 [im_fn_23];Truth 2535430
+__main__.Board.useful:236:58 [im_fn_23];Term 1254488
+__main__.Board.useful:236:58 [im_fn_23];Truth 1254488
+__main__.Board.useful_fast:196:16 [im_fn_22];Load 17848848
+__main__.Board.useful_fast:196:16 [im_fn_22];Term 5949616
+__main__.Board.useful_fast:197:13 [im_fn_22];Term 10757082
+__main__.Board.useful_fast:197:30 [im_fn_22];Load 14342776
+__main__.Board.useful_fast:198:20 [im_fn_22];Compare 6068456
+__main__.Board.useful_fast:198:20 [im_fn_22];Load 12136912
+__main__.Board.useful_fast:198:20 [im_fn_22];Term 6068456
+__main__.EmptySet.add:123:31 [im_fn_11];Native 784819
+__main__.EmptySet.add:123:9 [im_fn_11];SetIndex 2354457
+__main__.EmptySet.add:124:9 [im_fn_11];Member 784819
+__main__.EmptySet.random_choice:111:19 [im_fn_10];Native 2169493
+__main__.EmptySet.random_choice:111:23 [im_fn_10];Load 2169493
+__main__.EmptySet.random_choice:112:15 [im_fn_10];Term 8762879
+__main__.EmptySet.random_choice:112:15 [im_fn_10];Truth 4423893
+__main__.EmptySet.random_choice:113:21 [im_fn_10];Binary 13060248
+__main__.EmptySet.random_choice:114:19 [im_fn_10];Index 13060248
+__main__.EmptySet.random_choice:114:19 [im_fn_10];Load 4353416
+__main__.EmptySet.random_choice:115:16 [im_fn_10];Direct 8706832
+__main__.EmptySet.random_choice:115:16 [im_fn_10];Load 4353416
+__main__.EmptySet.random_choice:115:16 [im_fn_10];Term 4353416
+__main__.EmptySet.random_choice:115:16 [im_fn_10];Truth 34827328
+__main__.EmptySet.random_choice:118:25 [im_fn_10];Index 6763200
+__main__.EmptySet.random_choice:118:25 [im_fn_10];Load 2254400
+__main__.EmptySet.random_choice:120:16 [im_fn_10];Load 211431
+__main__.EmptySet.remove:127:18 [im_fn_12];Index 2130816
+__main__.EmptySet.remove:127:18 [im_fn_12];Load 2130816
+__main__.EmptySet.remove:127:39 [im_fn_12];Index 4261632
+__main__.EmptySet.remove:127:39 [im_fn_12];Load 2130816
+__main__.EmptySet.remove:127:52 [im_fn_12];Native 2130816
+__main__.EmptySet.set:131:9 [im_fn_13];SetIndex 4385216
+__main__.EmptySet.set:132:9 [im_fn_13];Load 2254400
+__main__.EmptySet.set:132:9 [im_fn_13];SetIndex 11024832
+__main__.Square.__init__:31:9 [im_fn_3];Store 16200
+__main__.Square.__init__:32:9 [im_fn_3];Store 16200
+__main__.Square.__init__:33:26 [im_fn_3];Load 16200
+__main__.Square.__init__:33:9 [im_fn_3];Store 16200
+__main__.Square.__init__:34:9 [im_fn_3];Store 16200
+__main__.Square.__init__:35:9 [im_fn_3];Store 32400
+__main__.Square.__init__:36:33 [im_fn_3];Member 178200
+__main__.Square.find:92:21 [im_fn_39];Load 100316688
+__main__.Square.find:92:21 [im_fn_40];Load 38582358
+__main__.Square.find:93:12 [im_fn_39];Compare 66877792
+__main__.Square.find:93:12 [im_fn_39];Load 33438896
+__main__.Square.find:93:12 [im_fn_39];Term 33438896
+__main__.Square.find:93:12 [im_fn_40];Compare 12860786
+__main__.Square.find:93:12 [im_fn_40];Load 12860786
+__main__.Square.find:93:12 [im_fn_40];Term 12860786
+__main__.Square.find:94:25 [im_fn_40];Direct 12951352
+__main__.Square.find:96:17 [im_fn_40];Store 12951352
+__main__.Square.move:48:9 [im_fn_5];Store 2130816
+__main__.Square.move:49:9 [im_fn_5];Store 2130816
+__main__.Square.move:50:9 [im_fn_5];Load 6392448
+__main__.Square.move:51:9 [im_fn_5];Store 4261632
+__main__.Square.move:52:9 [im_fn_5];Store 2130816
+__main__.Square.move:53:9 [im_fn_5];Store 2130816
+__main__.Square.move:54:9 [im_fn_5];Store 2130816
+__main__.Square.move:55:26 [im_fn_5];Load 8523264
+__main__.Square.move:56:26 [im_fn_5];Load 22569603
+__main__.Square.move:57:16 [im_fn_5];Compare 7523201
+__main__.Square.move:57:16 [im_fn_5];Term 7523201
+__main__.Square.move:58:17 [im_fn_5];Load 6671188
+__main__.Square.move:58:17 [im_fn_5];Store 6671188
+__main__.Square.move:60:33 [im_fn_5];Direct 8375214
+__main__.Square.move:61:20 [im_fn_5];Compare 4187607
+__main__.Square.move:61:20 [im_fn_5];Term 4187607
+__main__.Square.move:62:24 [im_fn_5];Compare 2069891
+__main__.Square.move:62:24 [im_fn_5];Load 8279564
+__main__.Square.move:62:24 [im_fn_5];Term 2069891
+__main__.Square.move:63:40 [im_fn_5];Load 5093559
+__main__.Square.move:64:25 [im_fn_5];Store 3395706
+__main__.Square.move:65:21 [im_fn_5];Load 1116114
+__main__.Square.move:65:21 [im_fn_5];Store 2069891
+__main__.Square.move:67:21 [im_fn_5];Load 4235432
+__main__.Square.move:67:21 [im_fn_5];Store 4235432
+__main__.Square.move:68:24 [im_fn_5];Term 2117716
+__main__.Square.move:69:25 [im_fn_5];Direct 1099404
+__main__.Square.move:70:9 [im_fn_5];Direct 4261632
+__main__.Square.move:70:9 [im_fn_5];Load 8523264
+__main__.Square.remove:73:9 [im_fn_41];Load 2889024
+__main__.Square.remove:73:9 [im_fn_6];Load 3139276
+__main__.Square.remove:73:9 [im_fn_6];__main__.ZobristHash.update:147:22 [im_fn_15];checked_index;Index 4708914
+__main__.Square.remove:74:28 [im_fn_41];Load 722256
+__main__.Square.remove:74:28 [im_fn_6];Load 784819
+__main__.Square.remove:74:9 [im_fn_41];Store 722256
+__main__.Square.remove:74:9 [im_fn_6];Store 784819
+__main__.Square.remove:76:13 [im_fn_6];Store 1569638
+__main__.Square.remove:77:13 [im_fn_6];Direct 1569638
+__main__.Square.remove:77:13 [im_fn_6];Load 2354457
+__main__.Square.remove:77:13 [im_fn_6];__main__.EmptySet.add:123:9 [im_fn_11];checked_index;SetIndex 4708914
+__main__.Square.remove:77:37 [im_fn_6];Load 784819
+__main__.Square.remove:82:26 [im_fn_41];Load 2889024
+__main__.Square.remove:82:26 [im_fn_6];Load 3139276
+__main__.Square.remove:83:16 [im_fn_41];Compare 2481755
+__main__.Square.remove:83:16 [im_fn_41];Load 4963510
+__main__.Square.remove:83:16 [im_fn_41];Term 2481755
+__main__.Square.remove:83:16 [im_fn_6];Compare 2690340
+__main__.Square.remove:83:16 [im_fn_6];Load 5380680
+__main__.Square.remove:83:16 [im_fn_6];Term 2690340
+__main__.Square.remove:83:45 [im_fn_41];Compare 2117136
+__main__.Square.remove:83:45 [im_fn_41];Load 2117136
+__main__.Square.remove:83:45 [im_fn_41];Term 2117136
+__main__.Square.remove:83:45 [im_fn_6];Compare 2197503
+__main__.Square.remove:83:45 [im_fn_6];Load 2197503
+__main__.Square.remove:83:45 [im_fn_6];Term 2197503
+__main__.Square.remove:84:33 [im_fn_6];Direct 4395006
+__main__.Square.remove:85:20 [im_fn_41];Compare 1647408
+__main__.Square.remove:85:20 [im_fn_41];Term 1647408
+__main__.Square.remove:85:20 [im_fn_6];Compare 2197503
+__main__.Square.remove:85:20 [im_fn_6];Load 2197503
+__main__.Square.remove:85:20 [im_fn_6];Term 2197503
+__main__.Square.remove:86:21 [im_fn_41];Direct 794336
+__main__.Square.remove:86:21 [im_fn_6];Direct 1673404
+__main__.Square.remove:89:25 [im_fn_6];Load 3558304
+__main__.Square.remove:89:25 [im_fn_6];Store 5337456
+__main__.Square.set_neighbours:39:16 [im_fn_4];Binary 145800
+__main__.Square.set_neighbours:39:16 [im_fn_4];Load 16200
+__main__.Square.set_neighbours:39:27 [im_fn_4];Load 800
+__main__.Square.set_neighbours:40:27 [im_fn_4];List 16200
+__main__.Square.set_neighbours:40:9 [im_fn_4];Store 32400
+__main__.Square.set_neighbours:41:23 [im_fn_4];List 194400
+__main__.Square.set_neighbours:43:16 [im_fn_4];Compare 64800
+__main__.Square.set_neighbours:43:16 [im_fn_4];Term 509400
+__main__.Square.set_neighbours:43:37 [im_fn_4];Term 118800
+__main__.Square.set_neighbours:44:17 [im_fn_4];Load 172800
+__main__.Square.set_neighbours:44:40 [im_fn_4];Index 57600
+__main__.Square.set_neighbours:44:40 [im_fn_4];Load 230400
+__main__.UCTNode.__init__:320:9 [im_fn_29];Store 20100
+__main__.UCTNode.__init__:321:9 [im_fn_29];Store 20100
+__main__.UCTNode.__init__:323:9 [im_fn_29];Store 40200
+__main__.UCTNode.__init__:324:26 [im_fn_29];new_t28;ListBuilder 100500
+__main__.UCTNode.__init__:324:26 [im_fn_29];new_t28;bytes_for;ListBuilder 20100
+__main__.UCTNode.__init__:324:26 [im_fn_29];new_t28;heap;ListBuilder 100500
+__main__.UCTNode.__init__:324:26 [im_fn_29];new_t28;heap;nonnull;ListBuilder 80400
+__main__.UCTNode.__init__:324:32 [im_fn_29];advance_t70;Advance 3256200
+__main__.UCTNode.__init__:324:47 [im_fn_29];Load 40200
+__main__.UCTNode.__init__:324:47 [im_fn_29];mul64;Binary 60300
+__main__.UCTNode.__init__:324:9 [im_fn_29];Store 20100
+__main__.UCTNode.__init__:325:9 [im_fn_29];Store 20100
+__main__.UCTNode.best_child:396:9 [im_fn_35];Term 12919500
+__main__.UCTNode.best_child:397:13 [im_fn_35];Term 2513240
+__main__.UCTNode.best_child:397:16 [im_fn_35];Term 2583900
+__main__.UCTNode.best_child:397:16 [im_fn_35];Truth 2583900
+__main__.UCTNode.best_child:397:26 [im_fn_35];Compare 11858278
+__main__.UCTNode.best_visited:408:16 [im_fn_36];Term 8300
+__main__.UCTNode.best_visited:408:16 [im_fn_36];Truth 8100
+__main__.UCTNode.best_visited:408:26 [im_fn_36];Compare 8100
+__main__.UCTNode.best_visited:408:26 [im_fn_36];Term 20100
+__main__.UCTNode.best_visited:408:40 [im_fn_36];Load 8100
+__main__.UCTNode.play:329:17 [im_fn_30];Load 60000
+__main__.UCTNode.play:331:16 [im_fn_30];List 40000
+__main__.UCTNode.play:334:16 [im_fn_30];Compare 63800
+__main__.UCTNode.play:336:13 [im_fn_30];Direct 95700
+__main__.UCTNode.play:337:21 [im_fn_30];Index 95700
+__main__.UCTNode.play:337:21 [im_fn_30];Load 31900
+__main__.UCTNode.play:338:20 [im_fn_30];Term 31900
+__main__.UCTNode.play:338:20 [im_fn_30];Truth 31900
+__main__.UCTNode.play:339:25 [im_fn_30];Load 20000
+__main__.UCTNode.play:339:25 [im_fn_30];SetIndex 80000
+__main__.UCTNode.play:339:47 [im_fn_30];New 40000
+__main__.UCTNode.play:340:17 [im_fn_30];Store 60000
+__main__.UCTNode.play:341:17 [im_fn_30];Store 20000
+__main__.UCTNode.play:342:17 [im_fn_30];Store 40000
+__main__.UCTNode.random_playout:365:24 [im_fn_32];Load 20000
+__main__.UCTNode.random_playout:366:16 [im_fn_32];Load 6568179
+__main__.UCTNode.random_playout:366:16 [im_fn_32];Term 2189393
+__main__.UCTNode.random_playout:368:13 [im_fn_32];Direct 6508179
+__main__.UCTNode.random_playout:368:24 [im_fn_32];Direct 4338786
+__main__.UCTNode.select:352:12 [im_fn_31];Load 119500
+__main__.UCTNode.select:352:12 [im_fn_31];Term 31900
+__main__.UCTNode.select:352:12 [im_fn_31];Truth 63800
+__main__.UCTNode.select:354:19 [im_fn_31];Index 20000
+__main__.UCTNode.select:354:19 [im_fn_31];Load 60000
+__main__.UCTNode.select:355:13 [im_fn_31];SetIndex 20000
+__main__.UCTNode.select:355:34 [im_fn_31];Index 20000
+__main__.UCTNode.select:358:14 [im_fn_31];Load 11900
+__main__.UCTNode.select:358:14 [im_fn_31];Term 11900
+__main__.UCTNode.select:358:14 [im_fn_31];Truth 23800
+__main__.UCTNode.select:359:20 [im_fn_31];Load 11900
+__main__.UCTNode.update_path:372:16 [im_fn_33];Compare 200000
+__main__.UCTNode.update_path:372:16 [im_fn_33];Direct 100000
+__main__.UCTNode.update_path:372:38 [im_fn_33];Direct 60000
+__main__.UCTNode.update_path:374:16 [im_fn_33];Compare 283300
+__main__.UCTNode.update_path:378:16 [im_fn_33];Compare 103800
+__main__.UCTNode.update_path:378:16 [im_fn_33];Term 103800
+__main__.UCTNode.update_path:382:16 [im_fn_33];Load 51900
+__main__.UCTNode.update_path:382:16 [im_fn_33];Term 51900
+__main__.UCTNode.update_path:382:16 [im_fn_33];Truth 51900
+__main__.UCTNode.update_path:383:17 [im_fn_33];Load 31900
+__main__.UCTNode.update_path:383:17 [im_fn_33];Store 191400
+__main__.UCTNode.update_path:383:41 [im_fn_33];Direct 63800
+__main__.ZobristHash.__init__:138:9 [im_fn_14];Store 20200
+__main__.ZobristHash.__init__:139:9 [im_fn_14];Store 20200
+__main__.ZobristHash.__init__:140:9 [im_fn_14];Store 20200
+__main__.ZobristHash.__init__:141:23 [im_fn_14];Load 101000
+__main__.ZobristHash.__init__:142:13 [im_fn_14];Binary 1636200
+__main__.ZobristHash.__init__:142:13 [im_fn_14];Store 1636200
+__main__.ZobristHash.__init__:142:26 [im_fn_14];Index 1636200
+__main__.ZobristHash.__init__:142:26 [im_fn_14];Load 1636200
+__main__.ZobristHash.__init__:144:9 [im_fn_14];Member 20200
+__main__.ZobristHash.dupe:154:16 [im_fn_17];Compare 4248
+__main__.ZobristHash.update:147:22 [im_fn_15];Index 20298006
+__main__.ZobristHash.update:147:22 [im_fn_15];Load 6766002
+__main__.ZobristHash.update:147:45 [im_fn_15];Load 20298006
+__main__.ZobristHash.update:147:9 [im_fn_15];Binary 6766002
+__main__.ZobristHash.update:147:9 [im_fn_15];Store 6766002
+__main__.ZobristHash.update:148:9 [im_fn_15];Binary 6766002
+__main__.ZobristHash.update:148:9 [im_fn_15];Store 6766002
+__main__.__main__:10:1 [im_fn_0];Store 1
+__main__.__main__:11:15 [im_fn_0];Store 1
+__main__.__main__:11:8 [im_fn_0];Store 1
+__main__.__main__:12:1 [im_fn_0];Store 1
+__main__.__main__:12:8 [im_fn_0];Dict 12
+__main__.__main__:13:1 [im_fn_0];Store 1
+__main__.__main__:14:1 [im_fn_0];Store 1
+__main__.__main__:15:1 [im_fn_0];Store 1
+__main__.__main__:16:1 [im_fn_0];Store 1
+__main__.__main__:459:11 [im_fn_0];Binary 1
+__main__.__main__:72:5 [im_fn_0];Function 2
+__main__.__main__:8:1 [im_fn_0];Store 2
+__main__.computer_move:432:11 [im_fn_37];Direct 200
+__main__.computer_move:433:8 [im_fn_37];Compare 100
+__main__.computer_move:433:8 [im_fn_37];Term 100
+__main__.computer_move:435:12 [im_fn_37];New 200
+__main__.computer_move:436:5 [im_fn_37];Store 200
+__main__.computer_move:437:14 [im_fn_37];New 200
+__main__.computer_move:440:9 [im_fn_37];Direct 40000
+__main__.computer_move:441:23 [im_fn_37];Load 80000
+__main__.computer_move:443:12 [im_fn_37];Direct 400
+__main__.computer_move:443:12 [im_fn_37];Load 400
+__main__.versus_cpu:450:17 [im_fn_38];New 200
+_start 11
+append_t20 67049979
+append_t20;reserve_t20;atomic_heap 60000
+append_t20;reserve_t20;resize 206002
+append_t22 340200
+deregister_tm_clones 5
+draw32 263134585
+draw32;refill;twist 15633200
+frame_dummy 2
+im_fn_18 3006800
+im_fn_19 13655200
+im_fn_20 107462395
+im_fn_21 117498942
+im_fn_23 268973874
+im_fn_26 39996293
+im_fn_29 16683000
+im_fn_40 51443144
+im_fn_41 30943047
+im_fn_6 27578442
+insert_t12 142
+insert_t12;locate_t12 48
+insert_t23 127715027
+insert_t23;grow_t23;locate_t23 61617120
+insert_t23;locate_t23 66135889
+main 30180372
+main;__main__.__main__:12:8 [im_fn_0];new_t12;heap;Dict 7
+main;__main__.__main__:12:8 [im_fn_0];new_t12;heap;nonnull;Dict 2
+main;__main__.__main__:456:10 [im_fn_0];clock_seconds;Native 18
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:449:9 [im_fn_38];seed64;Native 2464900
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:450:17 [im_fn_38];heap;New 300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:450:17 [im_fn_38];heap;nonnull;New 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:435:12 [im_fn_37];heap;New 300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:435:12 [im_fn_37];heap;nonnull;New 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];ListBuilder 100
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];list_hint;ListBuilder 300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;ListBuilder 500
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;atomic_heap;ListBuilder 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;atomic_heap;nonnull;ListBuilder 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;bytes_for;ListBuilder 100
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;heap;ListBuilder 300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;heap;nonnull;ListBuilder 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:32 [im_fn_24];Load 400
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:57 [im_fn_24];Direct 24300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:57 [im_fn_24];Term 8100
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];__main__.Board.useful_moves:239:57 [im_fn_24];Truth 64800
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:436:23 [im_fn_37];im_fn_24;Direct 130000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:437:14 [im_fn_37];heap;New 300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:437:14 [im_fn_37];heap;nonnull;New 200
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:438:5 [im_fn_37];advance_t70;Advance 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:441:9 [im_fn_37];im_fn_25;Direct 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:331:16 [im_fn_30];new_t101;List 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:331:16 [im_fn_30];new_t101;heap;List 140000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:331:16 [im_fn_30];new_t101;heap;nonnull;List 80000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:333:19 [im_fn_30];__main__.UCTNode.select:353:17 [im_fn_31];draw_range;range_count;Native 40000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:333:19 [im_fn_30];__main__.UCTNode.select:354:19 [im_fn_31];checked_index;Index 120000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:333:19 [im_fn_30];__main__.UCTNode.select:355:34 [im_fn_31];checked_index;Index 120000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:333:19 [im_fn_30];__main__.UCTNode.select:355:50 [im_fn_31];sub64;Binary 20000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:333:19 [im_fn_30];__main__.UCTNode.select:356:13 [im_fn_31];pop_t20;checked_index;Member 20000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:337:21 [im_fn_30];checked_index;Index 223300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:339:25 [im_fn_30];checked_index;SetIndex 80000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:339:47 [im_fn_30];heap;New 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:339:47 [im_fn_30];heap;nonnull;New 40000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];ListBuilder 20000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];list_hint;ListBuilder 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;ListBuilder 100000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;atomic_heap;ListBuilder 40000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;atomic_heap;nonnull;ListBuilder 40000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;bytes_for;ListBuilder 20000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;heap;ListBuilder 60000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:16 [im_fn_24];new_t20;heap;nonnull;ListBuilder 40000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:32 [im_fn_24];Load 100000
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:57 [im_fn_24];Direct 4764300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:57 [im_fn_24];Term 1588100
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];__main__.Board.useful_moves:239:57 [im_fn_24];Truth 12704800
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:340:36 [im_fn_30];im_fn_24;Direct 28725800
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:343:17 [im_fn_30];append_t101;Member 410100
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:343:17 [im_fn_30];append_t101;reserve_t101;bytes_for;Member 48600
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:343:17 [im_fn_30];append_t101;reserve_t101;resize;Member 16204
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:345:13 [im_fn_30];append_t101;reserve_t101;bytes_for;Member 71400
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:345:13 [im_fn_30];append_t101;reserve_t101;resize;Member 23800
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:386:19 [im_fn_34];Load 2657964
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:386:19 [im_fn_34];true_div;Binary 2657964
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:387:24 [im_fn_34];Load 3986946
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:387:43 [im_fn_34];Load 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:388:16 [im_fn_34];Term 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:388:16 [im_fn_34];Truth 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:16 [im_fn_34];Binary 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:26 [im_fn_34];math_sqrt;Native 6644910
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:36 [im_fn_34];Binary 2657964
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:36 [im_fn_34];true_div;Binary 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:37 [im_fn_34];Native 2657964
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];__main__.UCTNode.score:391:64 [im_fn_34];mul64;Binary 1328982
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:397:26 [im_fn_35];im_fn_34;Direct 13289824
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:386:19 [im_fn_34];Load 141320
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:386:19 [im_fn_34];true_div;Binary 141320
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:387:24 [im_fn_34];Load 211980
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:387:43 [im_fn_34];Load 141320
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:388:16 [im_fn_34];Term 70660
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:388:16 [im_fn_34];Truth 70660
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:16 [im_fn_34];Binary 70660
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:26 [im_fn_34];math_sqrt;Native 353300
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:36 [im_fn_34];Binary 141320
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:36 [im_fn_34];true_div;Binary 70660
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:37 [im_fn_34];Native 141320
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];__main__.UCTNode.score:391:64 [im_fn_34];mul64;Binary 70660
+main;__main__.__main__:457:11 [im_fn_0];__main__.versus_cpu:451:21 [im_fn_38];__main__.computer_move:442:9 [im_fn_37];__main__.UCTNode.play:348:9 [im_fn_30];__main__.UCTNode.update_path:383:41 [im_fn_33];__main__.UCTNode.best_child:399:28 [im_fn_35];im_fn_34;Direct 706600
+main;__main__.__main__:457:5 [im_fn_0];print_word;Native 8
+main;__main__.__main__:457:5 [im_fn_0];putchar;Native 10
+main;__main__.__main__:458:10 [im_fn_0];clock_seconds;Native 11
+main;__main__.__main__:459:5 [im_fn_0];print_float;float_digits;atoi;Native 8
+main;__main__.__main__:459:5 [im_fn_0];putchar;Native 4
+register_tm_clones 10

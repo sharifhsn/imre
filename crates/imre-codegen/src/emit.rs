@@ -10,6 +10,8 @@ mod collect;
 mod collections;
 mod convert;
 mod cursor;
+mod mapping;
+pub use mapping::function_map;
 mod native;
 mod numeric;
 mod sequence;
@@ -21,6 +23,8 @@ mod text;
 pub struct Translation {
     pub c: String,
     pub libraries: Vec<&'static str>,
+    /// Present only for an explicit source-map request.
+    pub source_map: Option<String>,
 }
 
 type ResultC<T> = Result<T, String>;
@@ -93,6 +97,17 @@ fn functions<'a>(p: &'a Plan<'_>) -> impl Iterator<Item = Func> + 'a {
 }
 
 pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
+    translate(p, None)
+}
+
+pub fn generate_mapped(p: &Plan<'_>) -> Result<Translation, Problem> {
+    translate(p, Some(Vec::new()))
+}
+
+fn translate(
+    p: &Plan<'_>,
+    mut origins: Option<Vec<mapping::Origin>>,
+) -> Result<Translation, Problem> {
     let modules = abi::Modules::select(p);
     let mut out = String::new();
     writeln!(out, "/* {} */", p.analysis.policy.fingerprint()).unwrap();
@@ -125,7 +140,7 @@ pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
         out.push_str("}\n");
     }
     for f in functions(p) {
-        Emit { p, f }.function(&mut out)?;
+        Emit { p, f }.function(&mut out, &mut origins)?;
     }
     out.push_str("\nint main(int argc, char **argv) {\n im_argc=argc; im_argv=argv;\n");
     if modules.heap {
@@ -135,7 +150,12 @@ pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
         out.push_str(" integer_init();\n");
     }
     writeln!(out, " {}(); return 0;\n}}", name(Program::ENTRY)).unwrap();
-    Ok(Translation { c: out, libraries })
+    let source_map = origins.map(|rows| mapping::render(p, &out, rows));
+    Ok(Translation {
+        c: out,
+        libraries,
+        source_map,
+    })
 }
 
 impl<'a> Emit<'a> {
@@ -172,7 +192,11 @@ impl<'a> Emit<'a> {
         format!("static {} {}({args})", t(self.plan().result), name(self.f))
     }
 
-    fn function(&self, out: &mut String) -> Result<(), Problem> {
+    fn function(
+        &self,
+        out: &mut String,
+        origins: &mut Option<Vec<mapping::Origin>>,
+    ) -> Result<(), Problem> {
         let body = self.code();
         let frame = self.p.analysis.frame(self.f);
         writeln!(out, "\n{} {{", self.signature()).unwrap();
@@ -227,15 +251,37 @@ impl<'a> Emit<'a> {
                     ));
                 }
                 let inst = self.plan().inst(v);
+                let start = out.len();
                 self.action(v, inst, out).map_err(|s| {
                     self.p
                         .program
                         .at(self.f, v, format!("{s} ({:?})", inst.action))
                 })?;
+                if let Some(rows) = origins
+                    && out.len() != start
+                {
+                    rows.push(mapping::Origin {
+                        bytes: start..out.len(),
+                        f: self.f,
+                        b,
+                        value: Some(v),
+                    });
+                }
             }
+            let start = out.len();
             self.end(body.term(b), out).map_err(|s| {
                 Problem::new(self.p.program.function(self.f).file, body.end_span(b), s)
             })?;
+            if let Some(rows) = origins
+                && out.len() != start
+            {
+                rows.push(mapping::Origin {
+                    bytes: start..out.len(),
+                    f: self.f,
+                    b,
+                    value: None,
+                });
+            }
             out.push_str("}\n");
         }
         out.push_str("}\n");
@@ -293,29 +339,4 @@ impl<'a> Emit<'a> {
         writeln!(out, " goto b{};", target.index()).unwrap();
         Ok(())
     }
-}
-
-/// Map physical symbols to semantic definitions without relying on the
-/// order in which LLVM emitted, inlined, or discarded their bodies.
-pub fn function_map(p: &Plan<'_>) -> String {
-    let mut map = String::from("symbol\tmodule\tqualname\tline\n");
-    for f in functions(p) {
-        let fun = p.program.function(f);
-        let source = &p.program.files[fun.file.index()];
-        let line = fun
-            .body
-            .values()
-            .map(|v| fun.body.span(v).start)
-            .min()
-            .unwrap_or(0);
-        let (line, _) = source.position(line);
-        writeln!(
-            map,
-            "{}\t__main__\t{}\t{line}",
-            name(f),
-            p.program.name(fun.name)
-        )
-        .unwrap();
-    }
-    map
 }

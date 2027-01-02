@@ -11,6 +11,7 @@ name = "imre"
 path = "src/main.rs"
 
 [dependencies]
+sha2 = {version = "=0.11.1", default-features = false}
 imre-ir = { path = "../imre-ir" }
 imre-frontend = { path = "../imre-frontend" }
 imre-analysis = { path = "../imre-analysis" }

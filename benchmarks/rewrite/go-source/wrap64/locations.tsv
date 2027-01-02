@@ -1,0 +1,394 @@
+instructions	via_inline_caller	first	limit	symbol	block	value	module	qualname	line	column	start	end	op	action	layout	allocation
+100413855	100409607	3203	3204	im_fn_17	0	v5	__main__	ZobristHash.dupe	154	16	4394	4420	Compare(In)	Compare(In)	Bool	None
+100316688	0	6909	6911	im_fn_39	0	v4	__main__	Square.find	92	21	2741	2755	Get(Symbol(127))	Load(Field(Class(0), Symbol(127)))	Record(Class(0))	None
+66877792	0	6915	6916	im_fn_39	0	v9	__main__	Square.find	93	12	2767	2792	Compare(Ne)	Compare(Ne)	Bool	None
+56560482	36262476	3151	3153	im_fn_15	0	v9	__main__	ZobristHash.update	147	22	4213	4249	Index	Index	Word	None
+55371328	39837696	3002	3005	im_fn_13	0	v12	__main__	EmptySet.set	132	9	3834	3853	SetIndex	SetIndex	None	None
+53546544	35697696	4106	4108	im_fn_23	0	v22	__main__	Board.useful	205	18	5776	5793	Index	Index	Record(Class(0))	None
+44222912	35328896	2995	2998	im_fn_13	0	v7	__main__	EmptySet.set	131	9	3804	3819	SetIndex	SetIndex	None	None
+39180744	26120496	2832	2834	im_fn_10	2	v23	__main__	EmptySet.random_choice	114	19	3323	3338	Index	Index	Word	None
+38582358	0	6994	6996	im_fn_40	0	v4	__main__	Square.find	92	21	2741	2755	Get(Symbol(127))	Load(Field(Class(0), Symbol(127)))	Record(Class(0))	None
+34827328	0	2839	2840	im_fn_10	2	v29	__main__	EmptySet.random_choice	115	16	3354	3376	Truth	Truth	Bool	None
+33438896	0	6912	6913	im_fn_39	0	v6	__main__	Square.find	93	12	2767	2780	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+33438896	0	6917	6930	im_fn_39	0	-	__main__	Square.find	93	12	2767	2792	Branch { condition: Value(10), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+31740399	0	4203	4205	im_fn_23	4	v49	__main__	Board.useful	212	26	6071	6086	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+31553562	31553562	3161	3163	im_fn_15	0	v17	__main__	ZobristHash.update	148	22	4271	4300	Index	Index	Word	None
+28725800	28725800	5697	5698	im_fn_30	7	v49	__main__	UCTNode.play	340	36	10344	10364	Call	Direct(Call { target: Method(Func(24), Class(3)), callee: Func(24), inputs: [Receiver], rest: None })	List(Ty(3))	None
+25927810	0	4362	4363	im_fn_23	8	v72	__main__	Board.useful	218	20	6294	6318	Compare(Eq)	Compare(Eq)	Bool	None
+22569603	0	2135	2137	im_fn_5	2	v39	__main__	Square.move	56	26	1303	1318	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+22544000	15780800	2874	2876	im_fn_10	5	v44	__main__	EmptySet.random_choice	118	25	3454	3475	Index	Index	Word	None
+20704455	0	4209	4246	im_fn_23	4	-	__main__	Board.useful	213	16	6102	6121	Branch { condition: Value(53), yes: EdgeId(5), no: EdgeId(6) }	Term	-	-
+20298006	0	3149	3151	im_fn_15	0	v8	__main__	ZobristHash.update	147	45	4236	4248	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+20248644	0	4513	4516	im_fn_23	13	v95	__main__	Board.useful	224	13	6533	6558	Set(Symbol(151))	Store(Field(Class(0), Symbol(151)))	None	None
+17848848	0	4103	4105	im_fn_23	0	v20	__main__	Board.useful	205	18	5776	5788	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+17848848	0	3735	3737	im_fn_22	0	v4	__main__	Board.useful_fast	196	16	5524	5535	Get(Symbol(129))	Load(Field(Class(0), Symbol(129)))	Bool	None
+17610344	0	3690	3692	im_fn_20	8	v57	__main__	Board.move	190	9	5375	5399	Call	Member(Append)	None	None
+17046528	14915712	2955	2957	im_fn_12	0	v7	__main__	EmptySet.remove	127	18	3683	3702	Index	Index	Word	None
+17046528	12784896	2965	2967	im_fn_12	0	v16	__main__	EmptySet.remove	127	39	3704	3739	Index	Index	Word	None
+15640555	0	4143	4145	im_fn_23	2	v43	__main__	Board.useful	211	26	6027	6044	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+15556686	0	4360	4362	im_fn_23	8	v71	__main__	Board.useful	218	34	6308	6318	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+15556686	0	4481	4483	im_fn_23	12	v87	__main__	Board.useful	223	45	6500	6520	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+15409051	13207758	3552	3554	im_fn_20	0	v6	__main__	Board.move	179	18	5039	5056	Index	Index	Record(Class(0))	None
+15186451	0	3708	3709	im_fn_21	0	-	__main__	Board.random_move	193	9	5436	5472	Return(Value(4))	Term	-	-
+14342776	0	3748	3750	im_fn_22	1	v8	__main__	Board.useful_fast	197	30	5566	5583	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+13289824	13289824	6458	6459	im_fn_35	6	v18	__main__	UCTNode.best_child	397	26	12314	12327	Call	Direct(Call { target: Method(Func(34), Class(4)), callee: Func(34), inputs: [Receiver], rest: None })	Float	None
+13060248	0	2827	2828	im_fn_10	2	v17	__main__	EmptySet.random_choice	113	21	3278	3303	Binary(Mul)	Binary(Mul, Float)	Float	None
+12960000	0	5163	5168	im_fn_26	9	-	__main__	Board.score	250	9	7440	7863	Jump(EdgeId(26))	Term	-	-
+12951352	0	7020	7021	im_fn_40	1	v16	__main__	Square.find	94	25	2818	2840	Call	Direct(Call { target: Method(Func(7), Class(0)), callee: Func(40), inputs: [Receiver, Value(Value(15))], rest: None })	Record(Class(0))	None
+12951352	0	7037	7040	im_fn_40	3	v23	__main__	Square.find	96	17	2880	2894	Set(Symbol(127))	Store(Field(Class(0), Symbol(127)))	None	None
+12919500	0	6475	6480	im_fn_35	7	-	__main__	UCTNode.best_child	396	9	12260	12413	Jump(EdgeId(9))	Term	-	-
+12860786	0	6997	6998	im_fn_40	0	v6	__main__	Square.find	93	12	2767	2780	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+12860786	0	7000	7001	im_fn_40	0	v9	__main__	Square.find	93	12	2767	2792	Compare(Ne)	Compare(Ne)	Bool	None
+12860786	0	7002	7015	im_fn_40	0	-	__main__	Square.find	93	12	2767	2792	Branch { condition: Value(10), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+12769600	0	4827	4828	im_fn_24	2	v15	__main__	Board.useful_moves	239	57	7178	7194	Truth	Truth	Bool	None
+12136912	0	3769	3771	im_fn_22	4	v14	__main__	Board.useful_fast	198	20	5604	5619	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+11858278	0	6460	6461	im_fn_35	6	v21	__main__	UCTNode.best_child	397	26	12314	12338	Compare(Gt)	Compare(Gt)	Bool	None
+10757082	0	3752	3753	im_fn_22	1	-	__main__	Board.useful_fast	197	13	5549	5661	Jump(EdgeId(2))	Term	-	-
+10580133	0	4207	4208	im_fn_23	4	v52	__main__	Board.useful	213	16	6102	6121	Compare(Eq)	Compare(Eq)	Bool	None
+10371124	0	4364	4405	im_fn_23	8	-	__main__	Board.useful	218	20	6294	6318	Branch { condition: Value(73), yes: EdgeId(10), no: EdgeId(11) }	Term	-	-
+10185148	0	4522	4559	im_fn_23	13	-	__main__	Board.useful	225	16	6579	6609	Branch { condition: Value(100), yes: EdgeId(16), no: EdgeId(17) }	Term	-	-
+10124322	0	4312	4313	im_fn_23	7	v64	__main__	Board.useful	217	43	6264	6273	LoadGlobal(Symbol(13))	Load(Global(File(0), Symbol(13)))	Word	None
+10124322	0	4313	4314	im_fn_23	7	v65	__main__	Board.useful	217	16	6237	6273	Compare(Ne)	Compare(Ne)	Bool	None
+10124322	0	4315	4356	im_fn_23	7	-	__main__	Board.useful	217	16	6237	6273	Branch { condition: Value(66), yes: EdgeId(8), no: EdgeId(9) }	Term	-	-
+9877520	0	4509	4511	im_fn_23	13	v92	__main__	Board.useful	224	13	6533	6558	Get(Symbol(151))	Load(Field(Class(0), Symbol(151)))	Word	None
+9720000	0	5103	5105	im_fn_26	5	v27	__main__	Board.score	251	27	7494	7506	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+9655600	343400	2708	2715	im_fn_9	0	v11	__main__	EmptySet.__init__	107	24	3094	3118	Call	Native(List)	List(Ty(3))	None
+9655600	343400	2725	2732	im_fn_9	0	v20	__main__	EmptySet.__init__	108	26	3144	3168	Call	Native(List)	List(Ty(3))	None
+9421979	0	5134	5135	im_fn_26	7	v36	__main__	Board.score	253	17	7560	7570	Augment(Add)	Binary(Add, Alternatives)	Variant([(Int, Ty(3)), (Float, Ty(5))])	None
+9384333	0	4249	4251	im_fn_23	5	v124	__main__	Board.useful	231	16	6835	6847	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+8762879	0	2811	2820	im_fn_10	1	-	__main__	EmptySet.random_choice	112	15	3249	3256	Branch { condition: Value(10), yes: EdgeId(1), no: EdgeId(2) }	Term	-	-
+8706832	0	2838	2839	im_fn_10	2	v28	__main__	EmptySet.random_choice	115	16	3354	3376	Call	Direct(Call { target: Method(Func(23), Class(3)), callee: Func(23), inputs: [Receiver, Value(Value(27))], rest: None })	Variant([(Bool, Ty(2)), (Int, Ty(3))])	None
+8523264	0	2107	2109	im_fn_5	0	v33	__main__	Square.move	55	26	1261	1276	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+8375214	0	2188	2189	im_fn_5	5	v54	__main__	Square.move	60	33	1438	1465	CallNamed(Keywords(0))	Direct(Call { target: Method(Func(7), Class(0)), callee: Func(40), inputs: [Receiver, Value(Value(53))], rest: None })	Record(Class(0))	None
+7523201	0	2139	2140	im_fn_5	2	v42	__main__	Square.move	57	16	1334	1353	Compare(Eq)	Compare(Eq)	Bool	None
+7523201	0	2141	2158	im_fn_5	2	-	__main__	Square.move	57	16	1334	1353	Branch { condition: Value(43), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+7417112	0	5297	5306	im_fn_26	17	-	__main__	Board.score	256	17	7655	7777	Jump(EdgeId(19))	Term	-	-
+7063371	4708914	2913	2916	im_fn_11	0	v9	__main__	EmptySet.add	123	9	3565	3584	SetIndex	SetIndex	None	None
+6998210	6998210	6335	6336	im_fn_34	2	v44	__main__	UCTNode.score	391	26	12124	12178	Call	Native(Sqrt)	Float	None
+6766002	0	3147	3148	im_fn_15	0	v6	__main__	ZobristHash.update	147	22	4213	4235	Get(Symbol(115))	Load(Field(Class(0), Symbol(115)))	List(Ty(3))	None
+6766002	0	3153	3154	im_fn_15	0	v10	__main__	ZobristHash.update	147	9	4200	4249	Augment(Xor)	Binary(Xor, Word)	Word	None
+6766002	0	3154	3156	im_fn_15	0	v11	__main__	ZobristHash.update	147	9	4200	4209	Set(Symbol(137))	Store(Field(Class(2), Symbol(137)))	None	None
+6766002	0	3163	3164	im_fn_15	0	v18	__main__	ZobristHash.update	148	9	4258	4300	Augment(Xor)	Binary(Xor, Word)	Word	None
+6766002	0	3164	3166	im_fn_15	0	v19	__main__	ZobristHash.update	148	9	4258	4267	Set(Symbol(137))	Store(Field(Class(2), Symbol(137)))	None	None
+6671188	0	2171	2173	im_fn_5	4	v46	__main__	Square.move	58	17	1371	1382	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+6671188	0	2175	2178	im_fn_5	4	v49	__main__	Square.move	58	17	1371	1382	Set(Symbol(128))	Store(Field(Class(0), Symbol(128)))	None	None
+6603879	0	3549	3551	im_fn_20	0	v4	__main__	Board.move	179	18	5039	5051	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+6603879	0	3555	3556	im_fn_20	0	v8	__main__	Board.move	180	19	5075	5079	LoadGlobal(Symbol(9))	Load(Global(File(0), Symbol(9)))	Word	None
+6603879	0	3686	3688	im_fn_20	8	v54	__main__	Board.move	190	9	5375	5387	Get(Symbol(141))	Load(Field(Class(3), Symbol(141)))	List(Ty(3))	None
+6568179	0	5929	5931	im_fn_32	2	v13	__main__	UCTNode.random_playout	366	16	11268	11282	Get(Symbol(139))	Load(Field(Class(3), Symbol(139)))	Bool	None
+6508479	0	3704	3706	im_fn_21	0	v2	__main__	Board.random_move	193	16	5443	5456	Get(Symbol(130))	Load(Field(Class(3), Symbol(130)))	Record(Class(1))	None
+6508179	0	5952	5953	im_fn_32	5	v21	__main__	UCTNode.random_playout	368	13	11318	11349	Call	Direct(Call { target: Method(Func(20), Class(3)), callee: Func(20), inputs: [Receiver, Value(Value(20))], rest: None })	None	None
+6392448	0	3578	3580	im_fn_20	1	v16	__main__	Board.move	181	25	5105	5115	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+6392448	0	2162	2164	im_fn_5	3	v107	__main__	Square.move	70	9	1904	1922	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+6392448	0	3582	3584	im_fn_20	1	v19	__main__	Board.move	182	13	5129	5142	Get(Symbol(130))	Load(Field(Class(3), Symbol(130)))	Record(Class(1))	None
+6256222	0	4129	4131	im_fn_23	2	v31	__main__	Board.useful	208	20	5874	5886	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+6256222	0	4138	4140	im_fn_23	2	v39	__main__	Board.useful	209	37	5928	5938	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+6256222	0	4252	4253	im_fn_23	5	v126	__main__	Board.useful	231	16	6835	6854	Call	Direct(Call { target: Method(Func(17), Class(2)), callee: Func(17), inputs: [Receiver], rest: None })	Bool	None
+6247726	0	4704	4705	im_fn_23	21	v148	__main__	Board.useful	236	14	7019	7026	Truth	Truth	Bool	None
+6209673	0	2222	2224	im_fn_5	7	v63	__main__	Square.move	62	24	1529	1552	Get(Symbol(127))	Load(Field(Class(0), Symbol(127)))	Record(Class(0))	None
+6068456	0	3772	3773	im_fn_22	4	v16	__main__	Board.useful_fast	198	20	5604	5628	Compare(Eq)	Compare(Eq)	Bool	None
+6068456	0	3774	3779	im_fn_22	4	-	__main__	Board.useful_fast	198	20	5604	5628	Branch { condition: Value(17), yes: EdgeId(5), no: EdgeId(6) }	Term	-	-
+5949616	0	4100	4102	im_fn_23	0	v18	__main__	Board.useful	204	9	5744	5753	StoreGlobal(Symbol(13))	Store(Global(File(0), Symbol(13)))	None	None
+5949616	0	3738	3745	im_fn_22	0	-	__main__	Board.useful_fast	196	16	5524	5535	Branch { condition: Value(5), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+5931994	0	5146	5161	im_fn_26	8	-	__main__	Board.score	254	18	7588	7608	Branch { condition: Value(41), yes: EdgeId(10), no: EdgeId(11) }	Term	-	-
+5562834	0	5224	5225	im_fn_26	13	v54	__main__	Board.score	257	24	7714	7738	Compare(Eq)	Compare(Eq)	Bool	None
+5380680	0	2529	2531	im_fn_6	5	v36	__main__	Square.remove	83	16	2352	2367	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+5337456	0	2648	2651	im_fn_6	13	v75	__main__	Square.remove	89	25	2660	2680	Set(Symbol(128))	Store(Field(Class(0), Symbol(128)))	None	None
+5185562	0	4478	4480	im_fn_23	12	v85	__main__	Board.useful	222	17	6420	6443	Set(Symbol(109))	Store(Field(Class(0), Symbol(109)))	None	None
+5185562	0	4484	4487	im_fn_23	12	v89	__main__	Board.useful	223	17	6472	6497	Set(Symbol(151))	Store(Field(Class(0), Symbol(151)))	None	None
+5093559	0	2283	2285	im_fn_5	9	v75	__main__	Square.move	63	40	1609	1629	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+4963510	0	7199	7201	im_fn_41	5	v36	__main__	Square.remove	83	16	2352	2367	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+4788600	0	4826	4827	im_fn_24	2	v14	__main__	Board.useful_moves	239	57	7178	7194	Call	Direct(Call { target: Method(Func(23), Class(3)), callee: Func(23), inputs: [Receiver, Value(Value(13))], rest: None })	Variant([(Bool, Ty(2)), (Int, Ty(3))])	None
+4423893	0	2810	2811	im_fn_10	1	v10	__main__	EmptySet.random_choice	112	15	3249	3256	Truth	Truth	Bool	None
+4402586	0	3556	3557	im_fn_20	0	v9	__main__	Board.move	180	12	5068	5079	Compare(Ne)	Compare(Ne)	Bool	None
+4402586	0	3617	3619	im_fn_20	3	v36	__main__	Board.move	185	12	5242	5252	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+4402586	0	3619	3620	im_fn_20	3	v37	__main__	Board.move	185	26	5256	5261	LoadGlobal(Symbol(1))	Load(Global(File(0), Symbol(1)))	Word	None
+4402586	0	3622	3635	im_fn_20	3	-	__main__	Board.move	185	12	5242	5261	Branch { condition: Value(39), yes: EdgeId(7), no: EdgeId(8) }	Term	-	-
+4402586	0	3682	3685	im_fn_20	8	v52	__main__	Board.move	189	9	5347	5360	Set(Symbol(140))	Store(Field(Class(3), Symbol(140)))	None	None
+4395006	0	2558	2559	im_fn_6	7	v51	__main__	Square.remove	84	33	2449	2471	Call	Direct(Call { target: Method(Func(7), Class(0)), callee: Func(40), inputs: [Receiver, Value(Value(50))], rest: None })	Record(Class(0))	None
+4353416	0	2830	2831	im_fn_10	2	v21	__main__	EmptySet.random_choice	114	19	3323	3335	Get(Symbol(131))	Load(Field(Class(1), Symbol(131)))	List(Ty(3))	None
+4353416	0	2835	2836	im_fn_10	2	v25	__main__	EmptySet.random_choice	115	16	3354	3364	Get(Symbol(108))	Load(Field(Class(1), Symbol(108)))	Record(Class(3))	None
+4353416	0	2840	2855	im_fn_10	2	-	__main__	EmptySet.random_choice	115	16	3354	3376	Branch { condition: Value(29), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+4338786	0	5951	5952	im_fn_32	5	v20	__main__	UCTNode.random_playout	368	24	11329	11348	Call	Direct(Call { target: Method(Func(21), Class(3)), callee: Func(21), inputs: [Receiver], rest: None })	Word	None
+4261632	0	2080	2082	im_fn_5	0	v15	__main__	Square.move	50	9	1091	1109	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+4261632	0	2088	2091	im_fn_5	0	v22	__main__	Square.move	51	9	1138	1148	Set(Symbol(122))	Store(Field(Class(0), Symbol(122)))	None	None
+4261632	0	2165	2166	im_fn_5	3	v109	__main__	Square.move	70	9	1904	1928	Call	Direct(Call { target: Method(Func(16), Class(2)), callee: Func(16), inputs: [Receiver], rest: None })	None	None
+4235432	0	2247	2249	im_fn_5	8	v89	__main__	Square.move	67	21	1764	1784	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+4235432	0	2251	2254	im_fn_5	8	v92	__main__	Square.move	67	21	1764	1784	Set(Symbol(128))	Store(Field(Class(0), Symbol(128)))	None	None
+4198926	1399642	6334	6335	im_fn_34	2	v43	__main__	UCTNode.score	391	36	12134	12177	Binary(TrueDiv)	Binary(TrueDiv, Float)	Float	None
+4187607	0	2191	2192	im_fn_5	5	v59	__main__	Square.move	61	20	1485	1504	Compare(Eq)	Compare(Eq)	Bool	None
+4187607	0	2193	2212	im_fn_5	5	-	__main__	Square.move	61	20	1485	1504	Branch { condition: Value(60), yes: EdgeId(6), no: EdgeId(7) }	Term	-	-
+3708556	0	5221	5223	im_fn_26	13	v51	__main__	Board.score	257	24	7714	7729	Get(Symbol(122))	Load(Field(Class(0), Symbol(122)))	Word	None
+3558304	0	2644	2646	im_fn_6	13	v72	__main__	Square.remove	89	25	2660	2680	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+3395706	0	2291	2294	im_fn_5	9	v80	__main__	Square.move	64	25	1654	1677	Set(Symbol(127))	Store(Field(Class(0), Symbol(127)))	None	None
+3272400	0	3414	3417	im_fn_19	2	v10	__main__	Board.reset	167	13	4697	4709	Set(Symbol(122))	Store(Field(Class(0), Symbol(122)))	None	None
+3272400	0	3419	3422	im_fn_19	2	v13	__main__	Board.reset	168	13	4730	4741	Set(Symbol(129))	Store(Field(Class(0), Symbol(129)))	None	None
+3256200	3256200	5404	5405	im_fn_29	1	v22	__main__	UCTNode.__init__	324	32	9866	9893	Advance	Advance	Step(Ty(3))	None
+3240000	0	5107	5108	im_fn_26	5	v31	__main__	Board.score	252	16	7522	7542	Compare(Eq)	Compare(Eq)	Bool	None
+3240000	0	5109	5126	im_fn_26	5	-	__main__	Board.score	252	16	7522	7542	Branch { condition: Value(32), yes: EdgeId(7), no: EdgeId(8) }	Term	-	-
+3139276	0	2503	2505	im_fn_6	3	v30	__main__	Square.remove	82	26	2320	2335	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+3128111	0	4257	4259	im_fn_23	5	v131	__main__	Board.useful	232	9	6863	6880	Set(Symbol(137))	Store(Field(Class(2), Symbol(137)))	None	None
+2889024	0	7173	7175	im_fn_41	3	v30	__main__	Square.remove	82	26	2320	2335	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+2799284	0	6280	6281	im_fn_34	0	v5	__main__	UCTNode.score	386	19	11894	11903	Get(Symbol(173))	Load(Field(Class(4), Symbol(173)))	Word	None
+2799284	2799284	6288	6289	im_fn_34	0	v13	__main__	UCTNode.score	386	19	11894	11936	Binary(TrueDiv)	Binary(TrueDiv, Float)	Float	None
+2799284	0	6291	6293	im_fn_34	0	v16	__main__	UCTNode.score	387	24	11960	11976	Get(Symbol(173))	Load(Field(Class(4), Symbol(173)))	Word	None
+2799284	0	6330	6331	im_fn_34	2	v39	__main__	UCTNode.score	391	37	12135	12157	Call	Native(Log)	Float	None
+2795471	0	4723	4724	im_fn_23	22	v151	__main__	Board.useful	236	25	7030	7039	Truth	Truth	Bool	None
+2795471	0	4724	4737	im_fn_23	22	-	__main__	Board.useful	236	25	7030	7039	Branch { condition: Value(151), yes: EdgeId(29), no: EdgeId(30) }	Term	-	-
+2740030	0	5176	5185	im_fn_26	10	-	__main__	Board.score	256	17	7655	7777	Jump(EdgeId(12))	Term	-	-
+2690340	0	2532	2533	im_fn_6	5	v38	__main__	Square.remove	83	16	2352	2376	Compare(Ne)	Compare(Ne)	Bool	None
+2690340	0	2534	2549	im_fn_6	5	-	__main__	Square.remove	83	16	2352	2376	Branch { condition: Value(39), yes: EdgeId(7), no: EdgeId(8) }	Term	-	-
+2583900	0	6416	6417	im_fn_35	2	v14	__main__	UCTNode.best_child	397	16	12304	12309	Truth	Truth	Bool	None
+2583900	0	6417	6432	im_fn_35	2	-	__main__	UCTNode.best_child	397	16	12304	12309	Branch { condition: Value(14), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+2535430	0	4740	4741	im_fn_23	23	v154	__main__	Board.useful	236	39	7044	7057	Truth	Truth	Bool	None
+2535430	0	4741	4752	im_fn_23	23	-	__main__	Board.useful	236	39	7044	7057	Branch { condition: Value(154), yes: EdgeId(31), no: EdgeId(32) }	Term	-	-
+2513240	0	6449	6454	im_fn_35	5	-	__main__	UCTNode.best_child	397	13	12301	12413	Jump(EdgeId(8))	Term	-	-
+2481755	0	7202	7203	im_fn_41	5	v38	__main__	Square.remove	83	16	2352	2376	Compare(Ne)	Compare(Ne)	Bool	None
+2481755	0	7204	7219	im_fn_41	5	-	__main__	Square.remove	83	16	2352	2376	Branch { condition: Value(39), yes: EdgeId(7), no: EdgeId(8) }	Term	-	-
+2464900	2464900	6863	6864	im_fn_38	2	v14	__main__	versus_cpu	449	9	13718	13732	Call	Native(Seed)	None	None
+2354457	0	2459	2461	im_fn_6	0	v7	__main__	Square.remove	73	9	1984	2002	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+2354457	0	2487	2489	im_fn_6	1	v23	__main__	Square.remove	77	13	2122	2141	Get(Symbol(130))	Load(Field(Class(3), Symbol(130)))	Record(Class(1))	None
+2254400	0	2872	2873	im_fn_10	5	v42	__main__	EmptySet.random_choice	118	25	3454	3466	Get(Symbol(131))	Load(Field(Class(1), Symbol(131)))	List(Ty(3))	None
+2254400	0	3000	3001	im_fn_13	0	v10	__main__	EmptySet.set	132	9	3834	3848	Get(Symbol(132))	Load(Field(Class(1), Symbol(132)))	List(Ty(3))	None
+2201293	0	3620	3621	im_fn_20	3	v38	__main__	Board.move	185	12	5242	5261	Compare(Eq)	Compare(Eq)	Bool	None
+2197503	0	2592	2593	im_fn_6	9	v42	__main__	Square.remove	83	45	2381	2402	Get(Symbol(110))	Load(Field(Class(0), Symbol(110)))	Word	None
+2197503	0	2594	2595	im_fn_6	9	v44	__main__	Square.remove	83	45	2381	2415	Compare(Ne)	Compare(Ne)	Bool	None
+2197503	0	2596	2611	im_fn_6	9	-	__main__	Square.remove	83	45	2381	2415	Branch { condition: Value(45), yes: EdgeId(9), no: EdgeId(10) }	Term	-	-
+2197503	0	2560	2561	im_fn_6	7	v53	__main__	Square.remove	85	20	2491	2508	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+2197503	0	2563	2564	im_fn_6	7	v57	__main__	Square.remove	85	20	2491	2525	Compare(Eq)	Compare(Eq)	Bool	None
+2197503	0	2565	2582	im_fn_6	7	-	__main__	Square.remove	85	20	2491	2525	Branch { condition: Value(58), yes: EdgeId(11), no: EdgeId(12) }	Term	-	-
+2192024	0	5310	5311	im_fn_26	18	v72	__main__	Board.score	260	21	7853	7863	Augment(Add)	Binary(Add, Alternatives)	Variant([(Int, Ty(3)), (Float, Ty(5))])	None
+2189393	0	5932	5939	im_fn_32	2	-	__main__	UCTNode.random_playout	366	16	11268	11282	Branch { condition: Value(14), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+2169493	0	2800	2801	im_fn_10	0	v6	__main__	EmptySet.random_choice	111	23	3221	3233	Get(Symbol(131))	Load(Field(Class(1), Symbol(131)))	List(Ty(3))	None
+2169493	0	2801	2802	im_fn_10	0	v7	__main__	EmptySet.random_choice	111	19	3217	3234	Call	Native(Len)	Word	None
+2166768	0	7142	7144	im_fn_41	0	v7	__main__	Square.remove	73	9	1984	2002	Get(Symbol(126))	Load(Field(Class(3), Symbol(126)))	Record(Class(2))	None
+2130816	0	2071	2073	im_fn_5	0	v8	__main__	Square.move	48	9	1049	1058	StoreGlobal(Symbol(13))	Store(Global(File(0), Symbol(13)))	None	None
+2130816	0	2076	2078	im_fn_5	0	v12	__main__	Square.move	49	9	1072	1077	StoreGlobal(Symbol(8))	Store(Global(File(0), Symbol(8)))	None	None
+2130816	0	2079	2080	im_fn_5	0	v14	__main__	Square.move	50	9	1091	1101	Get(Symbol(108))	Load(Field(Class(0), Symbol(108)))	Record(Class(3))	None
+2130816	0	2093	2096	im_fn_5	0	v25	__main__	Square.move	52	9	1165	1179	Set(Symbol(127))	Store(Field(Class(0), Symbol(127)))	None	None
+2130816	0	2098	2101	im_fn_5	0	v28	__main__	Square.move	53	9	1195	1206	Set(Symbol(128))	Store(Field(Class(0), Symbol(128)))	None	None
+2130816	0	2103	2106	im_fn_5	0	v31	__main__	Square.move	54	9	1219	1228	Set(Symbol(129))	Store(Field(Class(0), Symbol(129)))	None	None
+2130816	0	2161	2162	im_fn_5	3	v106	__main__	Square.move	70	9	1904	1914	Get(Symbol(108))	Load(Field(Class(0), Symbol(108)))	Record(Class(3))	None
+2130816	0	3185	3187	im_fn_16	0	v6	__main__	ZobristHash.add	151	9	4329	4357	Call	Member(Add)	None	None
+2130816	0	3586	3587	im_fn_20	1	v22	__main__	Board.move	182	34	5150	5160	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+2130816	0	2953	2954	im_fn_12	0	v5	__main__	EmptySet.remove	127	18	3683	3697	Get(Symbol(132))	Load(Field(Class(1), Symbol(132)))	List(Ty(3))	None
+2130816	0	2958	2959	im_fn_12	0	v9	__main__	EmptySet.remove	127	39	3704	3716	Get(Symbol(131))	Load(Field(Class(1), Symbol(131)))	List(Ty(3))	None
+2130816	0	2962	2963	im_fn_12	0	v13	__main__	EmptySet.remove	127	52	3717	3734	Call	Native(Len)	Word	None
+2130816	2130816	2964	2965	im_fn_12	0	v15	__main__	EmptySet.remove	127	52	3717	3738	Binary(Sub)	Binary(Sub, Word)	Word	None
+2130816	2130816	2971	2973	im_fn_12	0	v21	__main__	EmptySet.remove	128	9	3749	3767	Call	Member(Pop)	Word	None
+2117716	0	2260	2277	im_fn_5	8	-	__main__	Square.move	68	24	1813	1838	Branch { condition: Value(97), yes: EdgeId(13), no: EdgeId(14) }	Term	-	-
+2117136	0	7262	7263	im_fn_41	9	v42	__main__	Square.remove	83	45	2381	2402	Get(Symbol(110))	Load(Field(Class(0), Symbol(110)))	Word	None
+2117136	0	7264	7265	im_fn_41	9	v44	__main__	Square.remove	83	45	2381	2415	Compare(Ne)	Compare(Ne)	Bool	None
+2117136	0	7266	7281	im_fn_41	9	-	__main__	Square.remove	83	45	2381	2415	Branch { condition: Value(45), yes: EdgeId(9), no: EdgeId(10) }	Term	-	-
+2069891	2069891	2312	2313	im_fn_5	11	v85	__main__	Square.move	65	21	1705	1721	Augment(Sub)	Binary(Sub, Word)	Word	None
+2069891	0	2313	2316	im_fn_5	11	v86	__main__	Square.move	65	21	1705	1716	Set(Symbol(128))	Store(Field(Class(0), Symbol(128)))	None	None
+2069891	0	2224	2225	im_fn_5	7	v64	__main__	Square.move	62	24	1529	1556	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+2069891	0	2227	2228	im_fn_5	7	v68	__main__	Square.move	62	24	1529	1568	Compare(Ne)	Compare(Ne)	Bool	None
+2069891	0	2229	2244	im_fn_5	7	-	__main__	Square.move	62	24	1529	1568	Branch { condition: Value(69), yes: EdgeId(8), no: EdgeId(9) }	Term	-	-
+1894003	0	5144	5145	im_fn_26	8	v40	__main__	Board.score	254	18	7588	7608	Compare(Eq)	Compare(Eq)	Bool	None
+1854278	0	5226	5247	im_fn_26	13	-	__main__	Board.score	257	24	7714	7738	Branch { condition: Value(55), yes: EdgeId(15), no: EdgeId(16) }	Term	-	-
+1697853	1697853	2285	2286	im_fn_5	9	v76	__main__	Square.move	63	25	1594	1629	Augment(Add)	Binary(Add, Word)	Word	None
+1673404	0	2617	2618	im_fn_6	10	v66	__main__	Square.remove	86	21	2547	2582	Call	Direct(Call { target: Method(Func(6), Class(0)), callee: Func(6), inputs: [Receiver, Value(Value(63)), Value(Value(65))], rest: None })	None	None
+1647408	0	7233	7234	im_fn_41	7	v57	__main__	Square.remove	85	20	2491	2525	Compare(Eq)	Compare(Eq)	Bool	None
+1647408	0	7235	7252	im_fn_41	7	-	__main__	Square.remove	85	20	2491	2525	Branch { condition: Value(58), yes: EdgeId(11), no: EdgeId(12) }	Term	-	-
+1644018	0	5172	5174	im_fn_26	10	v45	__main__	Board.score	256	34	7672	7689	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+1644018	0	5257	5270	im_fn_26	14	-	__main__	Board.score	259	20	7797	7831	Branch { condition: Value(68), yes: EdgeId(20), no: EdgeId(21) }	Term	-	-
+1636200	0	3095	3096	im_fn_14	2	v24	__main__	ZobristHash.__init__	142	26	4057	4079	Get(Symbol(115))	Load(Field(Class(0), Symbol(115)))	List(Ty(3))	None
+1636200	0	3097	3099	im_fn_14	2	v26	__main__	ZobristHash.__init__	142	26	4057	4086	Index	Index	Word	None
+1636200	0	3099	3100	im_fn_14	2	v27	__main__	ZobristHash.__init__	142	13	4044	4086	Augment(Xor)	Binary(Xor, Word)	Word	None
+1636200	0	3100	3102	im_fn_14	2	v28	__main__	ZobristHash.__init__	142	13	4044	4053	Set(Symbol(137))	Store(Field(Class(2), Symbol(137)))	None	None
+1625440	0	4648	4649	im_fn_23	17	v121	__main__	Board.useful	230	21	6770	6819	CallNamed(Keywords(1))	Direct(Call { target: Method(Func(6), Class(0)), callee: Func(41), inputs: [Receiver, Value(Value(119)), Value(Value(120))], rest: None })	None	None
+1596200	0	4828	4839	im_fn_24	2	-	__main__	Board.useful_moves	239	57	7178	7194	Branch { condition: Value(15), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+1569638	0	2482	2485	im_fn_6	1	v20	__main__	Square.remove	76	13	2091	2101	Set(Symbol(122))	Store(Field(Class(0), Symbol(122)))	None	None
+1569638	0	2492	2493	im_fn_6	1	v27	__main__	Square.remove	77	13	2122	2155	Call	Direct(Call { target: Method(Func(11), Class(1)), callee: Func(11), inputs: [Receiver, Value(Value(26))], rest: None })	None	None
+1470302	0	6295	6297	im_fn_34	0	v19	__main__	UCTNode.score	387	43	11979	11997	Get(Symbol(174))	Load(Field(Class(4), Symbol(174)))	Word	None
+1399642	0	6290	6291	im_fn_34	0	v15	__main__	UCTNode.score	387	24	11960	11971	Get(Symbol(176))	Load(Field(Class(4), Symbol(176)))	Nullable(Class(4))	None
+1399642	0	6299	6300	im_fn_34	0	v22	__main__	UCTNode.score	388	16	12013	12025	Truth	Truth	Bool	None
+1399642	0	6300	6313	im_fn_34	0	-	__main__	UCTNode.score	388	16	12013	12025	Branch { condition: Value(22), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+1399642	1399642	6333	6334	im_fn_34	2	v42	__main__	UCTNode.score	391	64	12162	12176	Binary(Mul)	Binary(Mul, Word)	Word	None
+1399642	0	6336	6337	im_fn_34	2	v45	__main__	UCTNode.score	391	16	12114	12178	Binary(Add)	Binary(Add, Float)	Float	None
+1292964	0	4563	4565	im_fn_23	14	v105	__main__	Board.useful	226	34	6644	6654	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+1254488	0	4755	4756	im_fn_23	24	v157	__main__	Board.useful	236	58	7063	7074	Truth	Truth	Bool	None
+1254488	0	4756	4765	im_fn_23	24	-	__main__	Board.useful	236	58	7063	7074	Branch { condition: Value(157), yes: EdgeId(33), no: EdgeId(34) }	Term	-	-
+1116114	0	2309	2311	im_fn_5	11	v83	__main__	Square.move	65	21	1705	1716	Get(Symbol(128))	Load(Field(Class(0), Symbol(128)))	Word	None
+1099404	0	2333	2334	im_fn_5	13	v103	__main__	Square.move	69	25	1864	1895	Call	Direct(Call { target: Method(Func(6), Class(0)), callee: Func(6), inputs: [Receiver, Value(Value(102)), Default(Symbol(66))], rest: None })	None	None
+1096012	0	5325	5330	im_fn_26	20	-	__main__	Board.score	252	13	7519	7863	Jump(EdgeId(24))	Term	-	-
+911622	911622	4289	4290	im_fn_23	6	v57	__main__	Board.useful	214	17	6139	6151	Augment(Add)	Binary(Add, Word)	Word	None
+794336	0	7287	7288	im_fn_41	10	v66	__main__	Square.remove	86	21	2547	2582	Call	Direct(Call { target: Method(Func(6), Class(0)), callee: Func(41), inputs: [Receiver, Value(Value(63)), Value(Value(65))], rest: None })	None	None
+784819	0	2458	2459	im_fn_6	0	v6	__main__	Square.remove	73	9	1984	1994	Get(Symbol(108))	Load(Field(Class(0), Symbol(108)))	Record(Class(3))	None
+784819	0	2465	2466	im_fn_6	0	v12	__main__	Square.remove	74	28	2050	2059	LoadGlobal(Symbol(13))	Load(Global(File(0), Symbol(13)))	Word	None
+784819	0	2467	2469	im_fn_6	0	v14	__main__	Square.remove	74	9	2031	2047	Set(Symbol(110))	Store(Field(Class(0), Symbol(110)))	None	None
+784819	0	2491	2492	im_fn_6	1	v26	__main__	Square.remove	77	37	2146	2154	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+784819	0	2909	2910	im_fn_11	0	v5	__main__	EmptySet.add	123	31	3587	3604	Call	Native(Len)	Word	None
+784819	0	2920	2922	im_fn_11	0	v14	__main__	EmptySet.add	124	9	3613	3637	Call	Member(Append)	None	None
+722256	0	7141	7142	im_fn_41	0	v6	__main__	Square.remove	73	9	1984	1994	Get(Symbol(108))	Load(Field(Class(0), Symbol(108)))	Record(Class(3))	None
+722256	0	7148	7149	im_fn_41	0	v12	__main__	Square.remove	74	28	2050	2059	LoadGlobal(Symbol(13))	Load(Global(File(0), Symbol(13)))	Word	None
+722256	0	7150	7152	im_fn_41	0	v14	__main__	Square.remove	74	9	2031	2047	Set(Symbol(110))	Store(Field(Class(0), Symbol(110)))	None	None
+706600	706600	6441	6442	im_fn_35	4	v27	__main__	UCTNode.best_child	399	28	12400	12413	Call	Direct(Call { target: Method(Func(34), Class(4)), callee: Func(34), inputs: [Receiver], rest: None })	Float	None
+646482	0	4565	4566	im_fn_23	14	v106	__main__	Board.useful	226	20	6630	6654	Compare(Eq)	Compare(Eq)	Bool	None
+646482	0	4567	4602	im_fn_23	14	-	__main__	Board.useful	226	20	6630	6654	Branch { condition: Value(107), yes: EdgeId(18), no: EdgeId(19) }	Term	-	-
+642788	642788	4623	4624	im_fn_23	16	v111	__main__	Board.useful	227	21	6676	6692	Augment(Add)	Binary(Add, Word)	Word	None
+548006	0	5255	5256	im_fn_26	14	v67	__main__	Board.score	259	20	7797	7831	Compare(Eq)	Compare(Eq)	Bool	None
+474904	474904	5713	5715	im_fn_30	7	v62	__main__	UCTNode.play	343	17	10449	10467	Call	Member(Append)	None	None
+381900	361800	4803	4804	im_fn_24	0	v5	__main__	Board.useful_moves	239	16	7137	7195	ListBuilder	ListBuilder(Length)	List(Ty(3))	None
+356400	162000	1685	1691	im_fn_4	0	v36	__main__	Square.set_neighbours	41	23	772	806	List	List	List(Ty(72))	None
+325088	325088	4643	4644	im_fn_23	17	v115	__main__	Board.useful	229	21	6735	6749	Augment(Add)	Binary(Add, Word)	Word	None
+320000	280000	5555	5558	im_fn_30	0	v12	__main__	UCTNode.play	331	16	10045	10051	List	List	List(Ty(26))	None
+319000	223300	5639	5641	im_fn_30	5	v35	__main__	UCTNode.play	337	21	10207	10226	Index	Index	Nullable(Class(4))	None
+318600	0	1737	1764	im_fn_4	2	-	__main__	Square.set_neighbours	43	16	863	879	Branch { condition: Value(60), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+301500	301500	5396	5397	im_fn_29	0	v20	__main__	UCTNode.__init__	324	26	9860	9894	ListBuilder	ListBuilder(WordRange)	List(Ty(27))	None
+283300	0	6081	6082	im_fn_33	2	v24	__main__	UCTNode.update_path	374	16	11544	11558	Compare(Eq)	Compare(Eq)	Bool	None
+211431	0	2857	2858	im_fn_10	3	v52	__main__	EmptySet.random_choice	120	16	3527	3531	LoadGlobal(Symbol(9))	Load(Global(File(0), Symbol(9)))	Word	None
+200000	0	6054	6055	im_fn_33	0	v15	__main__	UCTNode.update_path	372	16	11462	11502	Compare(Ge)	Compare(Ge)	Bool	None
+191400	0	6204	6207	im_fn_33	10	v59	__main__	UCTNode.update_path	383	17	11805	11826	Set(Symbol(172))	Store(Field(Class(4), Symbol(172)))	None	None
+190800	0	1838	1859	im_fn_4	7	-	__main__	Square.set_neighbours	43	16	863	879	Branch { condition: Value(63), yes: EdgeId(6), no: EdgeId(7) }	Term	-	-
+178200	0	1504	1506	im_fn_3	2	v29	__main__	Square.__init__	36	33	622	639	Call	Member(Append)	None	None
+172800	0	1771	1773	im_fn_4	4	v75	__main__	Square.set_neighbours	44	17	918	933	Get(Symbol(120))	Load(Field(Class(0), Symbol(120)))	List(Ty(21))	None
+172800	0	1776	1778	im_fn_4	4	v79	__main__	Square.set_neighbours	44	40	941	959	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+162004	162004	1477	1478	im_fn_3	0	v19	__main__	Square.__init__	35	32	551	640	ListBuilder	ListBuilder(WordRange)	List(Ty(3))	None
+160000	80000	5692	5695	im_fn_30	7	v45	__main__	UCTNode.play	339	25	10277	10296	SetIndex	SetIndex	None	None
+160000	0	5075	5077	im_fn_26	3	v21	__main__	Board.score	250	23	7454	7466	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+145800	0	1655	1656	im_fn_4	0	v10	__main__	Square.set_neighbours	39	16	687	702	Binary(Rem)	Binary(Rem, UnsignedDivision)	Word	None
+140954	0	3596	3598	im_fn_20	2	v26	__main__	Board.move	183	14	5175	5188	Get(Symbol(140))	Load(Field(Class(3), Symbol(140)))	Word	None
+140000	120000	5823	5825	im_fn_31	1	v19	__main__	UCTNode.select	354	19	10841	10859	Index	Index	Word	None
+140000	120000	5835	5837	im_fn_31	1	v28	__main__	UCTNode.select	355	34	10893	10934	Index	Index	Word	None
+140000	100000	5687	5689	im_fn_30	7	v39	__main__	UCTNode.play	339	47	10299	10308	Call	New(Class(4), Some(Call { target: Class(Class(4)), callee: Func(29), inputs: [Instance], rest: None }))	Record(Class(4))	Managed
+130000	130000	6729	6730	im_fn_37	2	v19	__main__	computer_move	436	23	13435	13455	Call	Direct(Call { target: Method(Func(24), Class(3)), callee: Func(24), inputs: [Receiver], rest: None })	List(Ty(3))	None
+121200	101000	3459	3461	im_fn_19	3	v35	__main__	Board.reset	174	24	4937	4939	List	List	List(Ty(3))	None
+119500	0	5797	5799	im_fn_31	0	v6	__main__	UCTNode.select	352	12	10751	10766	Get(Symbol(181))	Load(Field(Class(4), Symbol(181)))	List(Ty(3))	None
+118800	0	1879	1900	im_fn_4	9	-	__main__	Square.set_neighbours	43	37	884	900	Branch { condition: Value(72), yes: EdgeId(11), no: EdgeId(12) }	Term	-	-
+103800	0	6126	6127	im_fn_33	6	v34	__main__	UCTNode.update_path	378	16	11653	11677	Compare(Eq)	Compare(Eq)	Bool	None
+103800	0	6128	6145	im_fn_33	6	-	__main__	UCTNode.update_path	378	16	11653	11677	Branch { condition: Value(35), yes: EdgeId(7), no: EdgeId(8) }	Term	-	-
+101000	101000	3429	3431	im_fn_19	3	v17	__main__	Board.reset	169	25	4774	4788	Call	New(Class(1), Some(Call { target: Class(Class(1)), callee: Func(9), inputs: [Instance, Value(Value(16))], rest: None }))	Record(Class(1))	Managed
+101000	101000	3437	3439	im_fn_19	3	v22	__main__	Board.reset	170	24	4812	4829	Call	New(Class(2), Some(Call { target: Class(Class(2)), callee: Func(14), inputs: [Instance, Value(Value(21))], rest: None }))	Record(Class(2))	Managed
+101000	101000	3059	3060	im_fn_14	0	v7	__main__	ZobristHash.__init__	139	25	3962	3967	Call	Native(Set)	Set(Ty(3))	None
+100000	0	6049	6050	im_fn_33	0	v10	__main__	UCTNode.update_path	372	16	11462	11480	Call	Direct(Call { target: Method(Func(26), Class(3)), callee: Func(26), inputs: [Receiver, Value(Value(9))], rest: None })	Variant([(Int, Ty(3)), (Float, Ty(5))])	None
+97200	81000	1665	1667	im_fn_4	0	v19	__main__	Square.set_neighbours	40	27	747	749	List	List	List(Ty(21))	None
+95700	0	5635	5636	im_fn_30	5	v30	__main__	UCTNode.play	336	13	10171	10186	Call	Direct(Call { target: Method(Func(20), Class(3)), callee: Func(20), inputs: [Receiver, Value(Value(29))], rest: None })	None	None
+95200	95200	5729	5731	im_fn_30	8	v68	__main__	UCTNode.play	345	13	10502	10520	Call	Member(Append)	None	None
+81200	81200	3284	3286	im_fn_18	2	v17	__main__	Board.__init__	160	25	4485	4502	Call	New(Class(0), Some(Call { target: Class(Class(0)), callee: Func(3), inputs: [Instance, Value(Value(15)), Value(Value(16))], rest: None }))	Record(Class(0))	Managed
+80800	0	3389	3391	im_fn_19	0	v3	__main__	Board.reset	166	23	4671	4683	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+80800	0	3069	3071	im_fn_14	0	v15	__main__	ZobristHash.__init__	141	23	4012	4030	Get(Symbol(121))	Load(Field(Class(3), Symbol(121)))	List(Ty(21))	None
+80000	0	6777	6779	im_fn_37	4	v41	__main__	computer_move	441	23	13572	13585	Get(Symbol(141))	Load(Field(Class(3), Symbol(141)))	List(Ty(3))	None
+80000	0	5063	5065	im_fn_26	2	v18	__main__	Board.score	249	21	7416	7431	Get(Symbol(142))	Load(Field(Class(3), Symbol(142)))	Word	None
+70477	0	3599	3600	im_fn_20	2	v28	__main__	Board.move	183	14	5175	5196	Compare(Eq)	Compare(Eq)	Bool	None
+70477	0	3601	3614	im_fn_20	2	-	__main__	Board.move	183	14	5175	5196	Branch { condition: Value(29), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+64800	0	1735	1736	im_fn_4	2	v58	__main__	Square.set_neighbours	43	16	863	879	Compare(Le)	Compare(Le)	Bool	None
+63800	0	5799	5800	im_fn_31	0	v7	__main__	UCTNode.select	352	12	10751	10766	Truth	Truth	Bool	None
+63800	0	5592	5593	im_fn_30	2	v23	__main__	UCTNode.play	334	16	10124	10135	Compare(Eq)	Compare(Eq)	Bool	None
+63800	0	6201	6202	im_fn_33	10	v56	__main__	UCTNode.update_path	383	41	11829	11853	Call	Direct(Call { target: Method(Func(35), Class(4)), callee: Func(35), inputs: [Receiver], rest: None })	Nullable(Class(4))	None
+60600	60600	2705	2706	im_fn_9	0	v9	__main__	EmptySet.__init__	107	35	3105	3116	Binary(Mul)	Binary(Mul, Word)	Word	None
+60600	60600	2722	2723	im_fn_9	0	v18	__main__	EmptySet.__init__	108	37	3155	3166	Binary(Mul)	Binary(Mul, Word)	Word	None
+60600	0	3467	3470	im_fn_19	3	v40	__main__	Board.reset	175	9	4948	4963	Set(Symbol(142))	Store(Field(Class(3), Symbol(142)))	None	None
+60300	0	4799	4801	im_fn_24	0	v2	__main__	Board.useful_moves	239	32	7153	7166	Get(Symbol(130))	Load(Field(Class(3), Symbol(130)))	Record(Class(1))	None
+60300	60300	5392	5393	im_fn_29	0	v17	__main__	UCTNode.__init__	324	47	9881	9892	Binary(Mul)	Binary(Mul, Word)	Word	None
+60000	60000	6752	6753	im_fn_37	3	v28	__main__	computer_move	438	5	13481	13612	Advance	Advance	Step(Ty(3))	None
+60000	60000	6779	6780	im_fn_37	4	v42	__main__	computer_move	441	9	13558	13586	Call	Direct(Call { target: Method(Func(25), Class(3)), callee: Func(25), inputs: [Receiver, Value(Value(41))], rest: None })	None	None
+60000	0	5551	5553	im_fn_30	0	v9	__main__	UCTNode.play	329	17	9998	10009	Get(Symbol(122))	Load(Field(Class(3), Symbol(122)))	Word	None
+60000	0	5820	5822	im_fn_31	1	v17	__main__	UCTNode.select	354	19	10841	10856	Get(Symbol(181))	Load(Field(Class(4), Symbol(181)))	List(Ty(3))	None
+60000	0	5699	5702	im_fn_30	7	v51	__main__	UCTNode.play	340	17	10325	10341	Set(Symbol(181))	Store(Field(Class(4), Symbol(181)))	None	None
+60000	0	6053	6054	im_fn_33	0	v14	__main__	UCTNode.update_path	372	38	11484	11502	Call	Direct(Call { target: Method(Func(26), Class(3)), callee: Func(26), inputs: [Receiver, Value(Value(13))], rest: None })	Variant([(Int, Ty(3)), (Float, Ty(5))])	None
+60000	0	3639	3642	im_fn_20	4	v33	__main__	Board.move	184	13	5210	5223	Set(Symbol(139))	Store(Field(Class(3), Symbol(139)))	None	None
+60000	0	5053	5060	im_fn_26	1	-	__main__	Board.score	246	9	7320	7431	Jump(EdgeId(2))	Term	-	-
+57600	0	1775	1776	im_fn_4	4	v78	__main__	Square.set_neighbours	44	40	941	951	Get(Symbol(108))	Load(Field(Class(0), Symbol(108)))	Record(Class(3))	None
+57600	57600	1413	1414	im_fn_1	0	v4	__main__	to_pos	20	12	269	277	Binary(Mul)	Binary(Mul, Word)	Word	None
+57600	57600	1415	1416	im_fn_1	0	v6	__main__	to_pos	20	12	269	281	Binary(Add)	Binary(Add, Word)	Word	None
+57600	0	1782	1784	im_fn_4	4	v86	__main__	Square.set_neighbours	44	40	941	979	Index	Index	Record(Class(0))	None
+51900	0	6178	6179	im_fn_33	9	v50	__main__	UCTNode.update_path	382	16	11776	11787	Get(Symbol(176))	Load(Field(Class(4), Symbol(176)))	Nullable(Class(4))	None
+51900	0	6179	6180	im_fn_33	9	v51	__main__	UCTNode.update_path	382	16	11776	11787	Truth	Truth	Bool	None
+51900	0	6180	6195	im_fn_33	9	-	__main__	UCTNode.update_path	382	16	11776	11787	Branch { condition: Value(51), yes: EdgeId(11), no: EdgeId(12) }	Term	-	-
+48600	48600	1784	1786	im_fn_4	4	v87	__main__	Square.set_neighbours	44	17	918	980	Call	Member(Append)	None	None
+40400	0	2703	2704	im_fn_9	0	v7	__main__	EmptySet.__init__	107	35	3105	3109	LoadGlobal(Symbol(11))	Load(Global(File(0), Symbol(11)))	Word	None
+40400	0	2720	2721	im_fn_9	0	v16	__main__	EmptySet.__init__	108	37	3155	3159	LoadGlobal(Symbol(11))	Load(Global(File(0), Symbol(11)))	Word	None
+40400	0	3432	3435	im_fn_19	3	v19	__main__	Board.reset	169	9	4758	4771	Set(Symbol(130))	Store(Field(Class(3), Symbol(130)))	None	None
+40400	0	3440	3443	im_fn_19	3	v24	__main__	Board.reset	170	9	4797	4809	Set(Symbol(126))	Store(Field(Class(3), Symbol(126)))	None	None
+40400	0	3443	3444	im_fn_19	3	v25	__main__	Board.reset	171	22	4851	4856	LoadGlobal(Symbol(1))	Load(Global(File(0), Symbol(1)))	Word	None
+40400	0	3445	3448	im_fn_19	3	v27	__main__	Board.reset	171	9	4838	4848	Set(Symbol(122))	Store(Field(Class(3), Symbol(122)))	None	None
+40400	0	3450	3453	im_fn_19	3	v30	__main__	Board.reset	172	9	4865	4878	Set(Symbol(139))	Store(Field(Class(3), Symbol(139)))	None	None
+40400	0	3462	3465	im_fn_19	3	v37	__main__	Board.reset	174	9	4922	4934	Set(Symbol(141))	Store(Field(Class(3), Symbol(141)))	None	None
+40200	0	5387	5389	im_fn_29	0	v13	__main__	UCTNode.__init__	323	9	9819	9830	Set(Symbol(174))	Store(Field(Class(4), Symbol(174)))	None	None
+40200	0	5390	5391	im_fn_29	0	v15	__main__	UCTNode.__init__	324	47	9881	9885	LoadGlobal(Symbol(11))	Load(Global(File(0), Symbol(11)))	Word	None
+40100	0	4801	4802	im_fn_24	0	v3	__main__	Board.useful_moves	239	32	7153	7174	Get(Symbol(131))	Load(Field(Class(1), Symbol(131)))	List(Ty(3))	None
+40000	0	6773	6774	im_fn_37	4	v36	__main__	computer_move	440	9	13535	13549	Call	Direct(Call { target: Method(Func(19), Class(3)), callee: Func(19), inputs: [Receiver], rest: None })	None	None
+40000	40000	5818	5819	im_fn_31	1	v15	__main__	UCTNode.select	353	17	10784	10822	Call	Native(RandRange)	Word	None
+40000	0	5708	5710	im_fn_30	7	v57	__main__	UCTNode.play	342	17	10413	10425	Set(Symbol(176))	Store(Field(Class(4), Symbol(176)))	None	None
+40000	0	5030	5031	im_fn_26	0	v8	__main__	Board.score	246	21	7332	7337	LoadGlobal(Symbol(15))	Load(Global(File(0), Symbol(15)))	Word	None
+40000	0	5031	5032	im_fn_26	0	v9	__main__	Board.score	246	12	7323	7337	Compare(Eq)	Compare(Eq)	Bool	None
+40000	0	5033	5046	im_fn_26	0	-	__main__	Board.score	246	12	7323	7337	Branch { condition: Value(10), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+40000	0	5050	5052	im_fn_26	1	v14	__main__	Board.score	247	28	7366	7381	Get(Symbol(143))	Load(Field(Class(3), Symbol(143)))	Word	None
+40000	0	5052	5053	im_fn_26	1	v15	__main__	Board.score	247	21	7359	7381	Binary(Add)	Binary(Add, Float)	Float	None
+32400	0	1512	1514	im_fn_3	3	v32	__main__	Square.__init__	35	9	528	548	Set(Symbol(115))	Store(Field(Class(0), Symbol(115)))	None	None
+32400	0	3287	3289	im_fn_18	2	v19	__main__	Board.__init__	160	43	4503	4532	Call	Member(Append)	None	None
+32400	32400	3267	3268	im_fn_18	1	v10	__main__	Board.__init__	160	43	4503	4532	Advance	Advance	Step(Ty(3))	None
+32400	0	1668	1671	im_fn_4	0	v21	__main__	Square.set_neighbours	40	9	729	744	Set(Symbol(120))	Store(Field(Class(0), Symbol(120)))	None	None
+31900	0	5800	5809	im_fn_31	0	-	__main__	UCTNode.select	352	12	10751	10766	Branch { condition: Value(7), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+31900	0	5637	5638	im_fn_30	5	v33	__main__	UCTNode.play	337	21	10207	10221	Get(Symbol(175))	Load(Field(Class(4), Symbol(175)))	List(Ty(27))	None
+31900	0	5642	5643	im_fn_30	5	v37	__main__	UCTNode.play	338	20	10246	10251	Truth	Truth	Bool	None
+31900	0	5643	5670	im_fn_30	5	-	__main__	UCTNode.play	338	20	10246	10251	Branch { condition: Value(37), yes: EdgeId(6), no: EdgeId(7) }	Term	-	-
+31900	0	6203	6204	im_fn_33	10	v58	__main__	UCTNode.update_path	383	17	11805	11816	Get(Symbol(176))	Load(Field(Class(4), Symbol(176)))	Nullable(Class(4))	None
+23800	0	5856	5857	im_fn_31	2	v41	__main__	UCTNode.select	358	14	11005	11019	Truth	Truth	Bool	None
+20200	0	2699	2701	im_fn_9	0	v4	__main__	EmptySet.__init__	106	9	3052	3062	Set(Symbol(108))	Store(Field(Class(1), Symbol(108)))	None	None
+20200	0	2716	2718	im_fn_9	0	v13	__main__	EmptySet.__init__	107	9	3079	3091	Set(Symbol(131))	Store(Field(Class(1), Symbol(131)))	None	None
+20200	0	2733	2735	im_fn_9	0	v22	__main__	EmptySet.__init__	108	9	3127	3141	Set(Symbol(132))	Store(Field(Class(1), Symbol(132)))	None	None
+20200	0	3056	3058	im_fn_14	0	v5	__main__	ZobristHash.__init__	138	9	3919	3929	Set(Symbol(108))	Store(Field(Class(2), Symbol(108)))	None	None
+20200	0	3061	3063	im_fn_14	0	v9	__main__	ZobristHash.__init__	139	9	3946	3959	Set(Symbol(136))	Store(Field(Class(2), Symbol(136)))	None	None
+20200	0	3065	3067	im_fn_14	0	v12	__main__	ZobristHash.__init__	140	9	3976	3985	Set(Symbol(137))	Store(Field(Class(2), Symbol(137)))	None	None
+20200	0	3068	3069	im_fn_14	0	v14	__main__	ZobristHash.__init__	141	23	4012	4022	Get(Symbol(108))	Load(Field(Class(2), Symbol(108)))	Record(Class(3))	None
+20200	0	3117	3119	im_fn_14	3	v39	__main__	ZobristHash.__init__	144	9	4125	4153	Call	Member(Add)	None	None
+20200	0	3456	3459	im_fn_19	3	v34	__main__	Board.reset	173	9	4895	4908	Set(Symbol(140))	Store(Field(Class(3), Symbol(140)))	None	None
+20100	0	6621	6632	im_fn_36	6	-	__main__	UCTNode.best_visited	408	26	12689	12728	Branch { condition: Value(24), yes: EdgeId(5), no: EdgeId(6) }	Term	-	-
+20100	0	5374	5376	im_fn_29	0	v3	__main__	UCTNode.__init__	320	9	9745	9759	Set(Symbol(172))	Store(Field(Class(4), Symbol(172)))	None	None
+20100	0	5379	5381	im_fn_29	0	v7	__main__	UCTNode.__init__	321	9	9775	9783	Set(Symbol(106))	Store(Field(Class(4), Symbol(106)))	None	None
+20100	0	5428	5430	im_fn_29	3	v30	__main__	UCTNode.__init__	324	9	9843	9857	Set(Symbol(175))	Store(Field(Class(4), Symbol(175)))	None	None
+20100	0	5432	5434	im_fn_29	3	v33	__main__	UCTNode.__init__	325	9	9903	9914	Set(Symbol(176))	Store(Field(Class(4), Symbol(176)))	None	None
+20000	20000	5834	5835	im_fn_31	1	v27	__main__	UCTNode.select	355	50	10909	10933	Binary(Sub)	Binary(Sub, Word)	Word	None
+20000	0	5841	5844	im_fn_31	1	v32	__main__	UCTNode.select	355	13	10872	10890	SetIndex	SetIndex	None	None
+20000	20000	5848	5850	im_fn_31	1	v36	__main__	UCTNode.select	356	13	10947	10968	Call	Member(Pop)	Word	None
+20000	0	5690	5691	im_fn_30	7	v42	__main__	UCTNode.play	339	25	10277	10291	Get(Symbol(175))	Load(Field(Class(4), Symbol(175)))	List(Ty(27))	None
+20000	0	5704	5706	im_fn_30	7	v54	__main__	UCTNode.play	341	17	10381	10390	Set(Symbol(106))	Store(Field(Class(4), Symbol(106)))	None	None
+20000	0	5906	5907	im_fn_32	0	v5	__main__	UCTNode.random_playout	365	24	11210	11218	LoadGlobal(Symbol(7))	Load(Global(File(0), Symbol(7)))	Word	None
+16200	0	1458	1460	im_fn_3	0	v5	__main__	Square.__init__	31	9	406	416	Set(Symbol(108))	Store(Field(Class(0), Symbol(108)))	None	None
+16200	0	1462	1464	im_fn_3	0	v8	__main__	Square.__init__	32	9	433	441	Set(Symbol(106))	Store(Field(Class(0), Symbol(106)))	None	None
+16200	0	1464	1465	im_fn_3	0	v9	__main__	Square.__init__	33	26	473	482	LoadGlobal(Symbol(13))	Load(Global(File(0), Symbol(13)))	Word	None
+16200	0	1466	1468	im_fn_3	0	v11	__main__	Square.__init__	33	9	456	470	Set(Symbol(109))	Store(Field(Class(0), Symbol(109)))	None	None
+16200	0	1470	1472	im_fn_3	0	v14	__main__	Square.__init__	34	9	491	507	Set(Symbol(110))	Store(Field(Class(0), Symbol(110)))	None	None
+16200	0	1653	1654	im_fn_4	0	v8	__main__	Square.set_neighbours	39	16	687	695	Get(Symbol(106))	Load(Field(Class(0), Symbol(106)))	Word	None
+11900	0	5855	5856	im_fn_31	2	v40	__main__	UCTNode.select	358	14	11005	11019	Get(Symbol(172))	Load(Field(Class(4), Symbol(172)))	Nullable(Class(4))	None
+11900	0	5857	5864	im_fn_31	2	-	__main__	UCTNode.select	358	14	11005	11019	Branch { condition: Value(41), yes: EdgeId(2), no: EdgeId(3) }	Term	-	-
+11900	0	5868	5870	im_fn_31	3	v45	__main__	UCTNode.select	359	20	11040	11058	Get(Symbol(106))	Load(Field(Class(4), Symbol(106)))	Word	None
+8300	0	6567	6582	im_fn_36	2	-	__main__	UCTNode.best_visited	408	16	12679	12684	Branch { condition: Value(14), yes: EdgeId(3), no: EdgeId(4) }	Term	-	-
+8100	0	6566	6567	im_fn_36	2	v14	__main__	UCTNode.best_visited	408	16	12679	12684	Truth	Truth	Bool	None
+8100	0	6616	6617	im_fn_36	6	v19	__main__	UCTNode.best_visited	408	40	12703	12715	Get(Symbol(174))	Load(Field(Class(4), Symbol(174)))	Word	None
+8100	0	6619	6620	im_fn_36	6	v23	__main__	UCTNode.best_visited	408	26	12689	12728	Compare(Gt)	Compare(Gt)	Bool	None
+4248	0	4268	4285	im_fn_23	5	-	__main__	Board.useful	235	16	6991	6999	Branch { condition: Value(145), yes: EdgeId(25), no: EdgeId(26) }	Term	-	-
+3800	3800	3259	3260	im_fn_18	0	v8	__main__	Board.__init__	160	24	4484	4533	ListBuilder	ListBuilder(WordRange)	List(Ty(21))	None
+1600	0	3332	3333	im_fn_18	6	v35	__main__	Board.__init__	163	9	4614	4626	Call	Direct(Call { target: Method(Func(19), Class(3)), callee: Func(19), inputs: [Receiver], rest: None })	None	None
+800	0	1654	1655	im_fn_4	0	v9	__main__	Square.set_neighbours	39	27	698	702	LoadGlobal(Symbol(11))	Load(Global(File(0), Symbol(11)))	Word	None
+700	500	6865	6867	im_fn_38	2	v16	__main__	versus_cpu	450	17	13749	13756	Call	New(Class(3), Some(Call { target: Class(Class(3)), callee: Func(18), inputs: [Instance], rest: None }))	Record(Class(3))	Managed
+700	500	6725	6727	im_fn_37	2	v15	__main__	computer_move	435	12	13403	13412	Call	New(Class(4), Some(Call { target: Class(Class(4)), callee: Func(29), inputs: [Instance], rest: None }))	Record(Class(4))	Managed
+700	500	6735	6737	im_fn_37	2	v23	__main__	computer_move	437	14	13469	13476	Call	New(Class(3), Some(Call { target: Class(Class(3)), callee: Func(18), inputs: [Instance], rest: None }))	Record(Class(3))	Managed
+600	600	3255	3256	im_fn_18	0	v5	__main__	Board.__init__	160	60	4520	4531	Binary(Mul)	Binary(Mul, Word)	Word	None
+400	0	6795	6796	im_fn_37	5	v50	__main__	computer_move	443	12	13624	13643	Call	Direct(Call { target: Method(Func(36), Class(4)), callee: Func(36), inputs: [Receiver], rest: None })	Nullable(Class(4))	None
+400	0	6796	6798	im_fn_37	5	v51	__main__	computer_move	443	12	13624	13647	Get(Symbol(106))	Load(Field(Class(4), Symbol(106)))	Word	None
+400	0	3253	3254	im_fn_18	0	v3	__main__	Board.__init__	160	60	4520	4524	LoadGlobal(Symbol(11))	Load(Global(File(0), Symbol(11)))	Word	None
+400	0	3295	3298	im_fn_18	3	v22	__main__	Board.__init__	160	9	4469	4481	Set(Symbol(121))	Store(Field(Class(3), Symbol(121)))	None	None
+200	0	6706	6707	im_fn_37	0	v8	__main__	computer_move	432	11	13332	13351	Call	Direct(Call { target: Method(Func(21), Class(3)), callee: Func(21), inputs: [Receiver], rest: None })	Word	None
+200	0	6731	6734	im_fn_37	2	v21	__main__	computer_move	436	5	13417	13432	Set(Symbol(181))	Store(Field(Class(4), Symbol(181)))	None	None
+100	0	6709	6710	im_fn_37	0	v11	__main__	computer_move	433	8	13359	13370	Compare(Eq)	Compare(Eq)	Bool	None
+100	0	6711	6718	im_fn_37	0	-	__main__	computer_move	433	8	13359	13370	Branch { condition: Value(12), yes: EdgeId(0), no: EdgeId(1) }	Term	-	-
+21	9	1248	1252	im_fn_0	0	v34	__main__	__main__	12	8	140	176	Dict	Dict	Dict(Ty(3), Ty(6))	None
+18	18	1380	1381	im_fn_0	1	v108	__main__	__main__	456	10	13856	13862	Call	Native(Time)	Float	None
+18	18	1384	1387	im_fn_0	1	v113	__main__	__main__	457	5	13867	13886	Call	Native(Print)	None	None
+12	12	1393	1396	im_fn_0	1	v120	__main__	__main__	459	5	13907	13921	Call	Native(Print)	None	None
+11	11	1388	1389	im_fn_0	1	v115	__main__	__main__	458	10	13896	13902	Call	Native(Time)	Float	None
+2	0	1219	1221	im_fn_0	0	v12	__main__	__main__	8	1	71	75	StoreGlobal(Symbol(11))	Store(Global(File(0), Symbol(11)))	None	None
+2	0	1281	1283	im_fn_0	0	v57	__main__	__main__	72	5	1934	2685	Function(Func(6))	Function(Func(6))	Target(Function(Func(6)), Ty(0))	None
+1	0	1225	1227	im_fn_0	0	v16	__main__	__main__	10	1	92	96	StoreGlobal(Symbol(6))	Store(Global(File(0), Symbol(6)))	None	None
+1	0	1237	1239	im_fn_0	0	v25	__main__	__main__	11	8	110	115	StoreGlobal(Symbol(15))	Store(Global(File(0), Symbol(15)))	None	None
+1	0	1240	1242	im_fn_0	0	v27	__main__	__main__	11	15	117	122	StoreGlobal(Symbol(1))	Store(Global(File(0), Symbol(1)))	None	None
+1	0	1252	1254	im_fn_0	0	v35	__main__	__main__	12	1	133	137	StoreGlobal(Symbol(10))	Store(Global(File(0), Symbol(10)))	None	None
+1	0	1256	1258	im_fn_0	0	v38	__main__	__main__	13	1	177	181	StoreGlobal(Symbol(9))	Store(Global(File(0), Symbol(9)))	None	None
+1	0	1263	1265	im_fn_0	0	v44	__main__	__main__	14	1	187	195	StoreGlobal(Symbol(7))	Store(Global(File(0), Symbol(7)))	None	None
+1	0	1266	1268	im_fn_0	0	v46	__main__	__main__	15	1	214	223	StoreGlobal(Symbol(13))	Store(Global(File(0), Symbol(13)))	None	None
+1	0	1269	1271	im_fn_0	0	v48	__main__	__main__	16	1	228	233	StoreGlobal(Symbol(8))	Store(Global(File(0), Symbol(8)))	None	None
+1	0	1392	1393	im_fn_0	1	v119	__main__	__main__	459	11	13913	13920	Binary(Sub)	Binary(Sub, Float)	Float	None

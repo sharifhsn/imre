@@ -22,7 +22,8 @@ Options:
   --emit-c PATH                  Save the physical program as C
   --emit-llvm PATH               Save optimized LLVM IR
   --ubsan                        Trap undefined behavior
-  --profile                      Keep line tables and frame pointers for profiling
+  --line-tables                  Emit optimized line tables. IMRE_STAGES saves sources.tsv
+  --profile                      Also preserve frame pointers for profiling
   --reachable-only               Select the entry and reachable functions (default)
   --quiet                        Suppress successful build messages";
 

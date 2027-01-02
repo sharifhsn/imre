@@ -17,13 +17,18 @@ impl Program {
 }
 
 impl Diagnostics<'_> {
+    /// Reuse each file's line index across diagnostics and profile maps.
+    pub fn position(&mut self, file: crate::File, at: u32) -> Option<(usize, usize)> {
+        let source = self.program.files.get(file.index())?;
+        let lines = self.lines[file.index()].get_or_insert_with(|| line_starts(source));
+        Some(position(source, lines, at))
+    }
+
     pub fn display(&mut self, issue: &Problem) -> String {
-        let index = issue.file.index();
-        let Some(source) = self.program.files.get(index) else {
+        let Some((line, column)) = self.position(issue.file, issue.span.start) else {
             return self.program.display(issue);
         };
-        let lines = self.lines[index].get_or_insert_with(|| line_starts(source));
-        let (line, column) = position(source, lines, issue.span.start);
+        let source = &self.program.files[issue.file.index()];
         format!("{}:{line}:{column}: Imre: {}", source.name, issue.message)
     }
 }

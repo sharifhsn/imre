@@ -401,3 +401,57 @@ and [signed-word operations](codon_native/results/2027-01-01/integers/words/READ
 for the subsequent measurements and the isolated Fannkuch repeat.
 
 The [record and private list profiles](codon_native/results/2027-01-01/integers/words/fields/README.md) include paired repeats and opcode counts for Go and the separate storage probe.
+
+## Source attribution in the rewritten compiler
+
+Set `IMRE_STAGES` and choose `--line-tables` to preserve optimized line
+locations. Add `--profile` for frame-pointer sampling. Frame pointers
+can change code generation, so the two are independent. The following
+uses the staged Go source. Keep the build directory for trace replay.
+
+```sh
+mkdir -p "$OUT/stages"
+IMRE_STAGES="$OUT/stages" "$IMRE" build "$SOURCE" --opt-level 3 \
+    --line-tables --clang "$CLANG" -C int-overflow=python \
+    --emit-c "$OUT/unit.c" -o "$OUT/app"
+"$IMRE" build "$SOURCE" --opt-level 3 --clang "$CLANG" \
+    -C int-overflow=python -o "$OUT/plain"
+for f in app plain
+do
+    objcopy -O binary --only-section=.text "$OUT/$f" "$OUT/$f.bin"
+done
+cmp "$OUT/app.bin" "$OUT/plain.bin"
+taskset -c 4 python3.14 -B benchmarks/native_instructions.py \
+    --output "$OUT/results" --symbols "$OUT/stages/functions.tsv" \
+    --source-map "$OUT/stages/sources.tsv" -- "$OUT/app"
+```
+
+For trace replay pass `--trace`, `--binary`, the recorded `--sha256`
+and the same map. The generated DWARF filename contains the SHA-256 of
+the map. A mismatched table, repeated address, incomplete lookup or
+unreconciled weight fails the report. Keep the executable at its
+recorded path. The input trace must be from this binary. The explicit
+`cmp` check matters when interpreting a profile as release behavior.
+It tests instruction bytes. Data section placement and timing can vary.
+
+- `locations.tsv` lists exclusive counts, ordered by cost. Columns
+  include the semantic SSA value, action, layout, allocation decision
+  and exact module, function and Python range. Python line and column
+  numbers start at one. Byte offsets use a half-open UTF-8 interval.
+  C line intervals are half open and point into the saved unit.
+- `profile.json` separates the executable and libraries. Within the
+  executable, mapped and unmapped counts sum to its total. A mapped
+  address is charged to its innermost known action once.
+  `via_inline_caller` is a subset charged through inline frames.
+  Generated helper lines, headers and missing DWARF locations without
+  a mapped caller stay separate. Never distribute them proportionally.
+- `inline.folded` contains one exclusive weight per inline path for
+  flame graph viewers. These paths describe optimized debug frames.
+  Use the gprofng path above for a dynamic sampled call tree. Use
+  `--physical-pcs --function im_fn_N` for individual assembly addresses,
+  including recursive Callgrind labels with distinct suffixes.
+
+Run `tests/rewrite/source_map.py --compiler "$IMRE" --clang "$CLANG"`
+with Python 3.14 and Valgrind on PATH. This checks a multi-module
+Unicode sample against real DWARF, verifies totals and exercises
+rejection of a stale map.

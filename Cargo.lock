@@ -767,6 +767,7 @@ dependencies = [
  "imre-ir",
  "imre-layout",
  "imre-opt",
+ "sha2",
  "tempfile",
 ]
 

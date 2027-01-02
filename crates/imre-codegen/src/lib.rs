@@ -4,4 +4,4 @@
 
 mod emit;
 
-pub use emit::{Translation, function_map, generate};
+pub use emit::{Translation, function_map, generate, generate_mapped};

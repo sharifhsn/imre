@@ -683,3 +683,17 @@ also preserves the captured literal when displaying a bound predicate's
 typeshed signature. Duplicating a handwritten string signature for
 bytes would miss other readable buffers. Only an exact operand of
 the required kind licenses evaluating a literal predicate in Imre.
+
+## Optimized source locations
+
+[Codon 895](https://github.com/exaloop/codon/pull/895) proposes keeping
+debug information with optimized code. Separate requiring debug data
+from changing frame layout. [LLVM 229615](https://github.com/llvm/llvm-project/pull/229615)
+and [242129](https://github.com/llvm/llvm-project/pull/242129) discuss
+the ambiguity of hoisted instructions, how inline stacks are rebuilt
+and what a line-table downgrade can lose. [LLVM 245653](https://github.com/llvm/llvm-project/pull/245653)
+describes the loss of useful profiling samples even with a formally
+valid line-zero record. These are design discussions. No experimental
+LLVM switches are required here. Preserve the compiler's own ranges
+outside the hot representation. Join optimized PCs only to actual
+reported locations, and publish the unassigned share beside every map.

@@ -1,6 +1,7 @@
 use crate::{HELP, compile};
 use imre_codegen::Translation;
 use imre_ir::Policy;
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -8,6 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Locations {
+    Off,
+    Lines,
+    Frames,
+}
 struct Options {
     policy: Policy,
     output: Option<PathBuf>,
@@ -16,7 +23,7 @@ struct Options {
     llvm: Option<PathBuf>,
     level: String,
     sanitize: bool,
-    profile: bool,
+    locations: Locations,
     quiet: bool,
     roots: Vec<String>,
     stdlib: Option<String>,
@@ -35,7 +42,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         llvm: None,
         level: "3".into(),
         sanitize: false,
-        profile: false,
+        locations: Locations::Off,
         quiet: false,
         roots: vec![],
         stdlib: None,
@@ -60,7 +67,12 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--emit-llvm" => opts.llvm = Some(value()?.into()),
             "--opt-level" => opts.level = value()?,
             "--plain-native" => opts.level = "0".into(),
-            "--profile" => opts.profile = true,
+            "--profile" => opts.locations = Locations::Frames,
+            "--line-tables" => {
+                if opts.locations == Locations::Off {
+                    opts.locations = Locations::Lines;
+                }
+            }
             "--ubsan" => opts.sanitize = true,
             "--quiet" => opts.quiet = true,
             "--reachable-only" | "--no-cache" => (),
@@ -136,8 +148,11 @@ fn clang(tr: &Translation, opts: &Options, output: &Path, llvm: bool) -> Result<
             "-fsanitize-trap=all",
         ]);
     }
-    if opts.profile {
-        cc.args(["-gline-tables-only", "-fno-omit-frame-pointer"]);
+    if opts.locations != Locations::Off {
+        cc.arg("-gline-tables-only");
+    }
+    if opts.locations == Locations::Frames {
+        cc.arg("-fno-omit-frame-pointer");
     }
     if llvm {
         cc.args(["-S", "-emit-llvm"]);
@@ -200,11 +215,29 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
     let plan = imre_layout::lower(&program, &analysis).map_err(|e| program.display(&e))?;
     timing("layout", start);
     let start = Instant::now();
-    let tr = imre_codegen::generate(&plan).map_err(|e| program.display(&e))?;
+    let stages = env::var_os("IMRE_STAGES");
+    let mut tr = if stages.is_some() && opts.locations != Locations::Off {
+        imre_codegen::generate_mapped(&plan)
+    } else {
+        imre_codegen::generate(&plan)
+    }
+    .map_err(|e| program.display(&e))?;
     timing("codegen", start);
-    if let Some(path) = env::var_os("IMRE_STAGES") {
+    if let Some(path) = stages {
         let dir = Path::new(&path);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        if let Some(map) = tr.source_map.take() {
+            // Replace the identity of the generated translation unit, not
+            // individual line locations. A stale map must never silently
+            // attach an unrelated source to a hot address.
+            use std::fmt::Write as _;
+            let mut id = String::with_capacity(64);
+            for byte in Sha256::digest(map.as_bytes()) {
+                write!(id, "{byte:02x}").unwrap();
+            }
+            tr.c.insert_str(0, &format!("#line 2 \"imre-{id}.c\" "));
+            fs::write(dir.join("sources.tsv"), map).map_err(|e| e.to_string())?;
+        }
         fs::write(dir.join("functions.tsv"), imre_codegen::function_map(&plan))
             .map_err(|e| e.to_string())?;
     }

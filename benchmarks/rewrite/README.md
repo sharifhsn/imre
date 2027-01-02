@@ -403,3 +403,21 @@ taskset -c 4 python3.14 -B benchmarks/rewrite/black_graph.py \
 
 These results describe compiler work up to rejection. Unmodified Black
 ran only in the CPython reference step.
+
+## Cursor bounds
+
+[Raw data](loop-limits) for `fd8e7f399` were collected the same way as
+[native call contexts](#native-call-contexts). The Go Python binary
+shrinks by 4,144 bytes and executes 164,344,143 fewer instructions.
+The other three binaries are byte-identical to the corresponding call
+context binaries. The small changes in their instruction counts and the
+larger timing changes illustrate run-to-run variability.
+
+| Input | Policy | First native ms | Candidate ms | Codon ms | Wall wins | Kernel wins | Candidate instructions | Bytes | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | Python | 1,678.35 | 1,184.93 | 1,103.04 | 1/12 | 1/12 | 5,233,465,801 | 39,464 | 2,944 |
+| Go | wrap64 | 1,368.82 | 1,085.75 | 1,106.45 | 7/12 | 6/12 | 4,326,042,891 | 30,056 | 2,816 |
+| Primes | Python | 78.19 | 7.82 | 34.18 | 12/12 | 12/12 | 74,426,494 | 21,584 | 1,280 |
+| Primes | wrap64 | 60.02 | 8.42 | 67.53 | 12/12 | 12/12 | 20,616,860 | 16,608 | 640 |
+
+Neither Go policy has demonstrated a reliable wall-time win.

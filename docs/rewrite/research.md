@@ -1474,3 +1474,18 @@ factories and visitors in Python. A native base requires a native
 construction contract, even if a Python subclass declares no fields.
 The dependency-free schema is shared with the arena. Importing these
 declarations alone requires no parser in the executable.
+
+### Demand-driven source discovery
+
+The ty [implicit submodule discussion](https://github.com/astral-sh/ruff/pull/23273)
+distinguishes a potential child from an already bound attribute. The
+[deferred reference review](https://github.com/astral-sh/ruff/pull/27661)
+notes that externally mutable module globals invalidate lexical snapshots.
+In the shared Salsa query, record which absolute targets occur exclusively
+under functions. Class bodies and imports in conditional initializer code
+remain eager. Resolve real children and ancestors but defer loading those
+files. A reachable import requests a batch of names. Rebuild from the same
+snapshot before committing any fact that could depend on imports, writes
+or aliases. Local SSA and symbol IDs never cross the revision boundary.
+This is a finite growing set on a fixed graph. It can still repeat work
+on long chains. Use `IMRE_EAGER_SOURCES=1` for the full-graph control.

@@ -134,10 +134,13 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
         }
         paths.push(dest);
     }
-    let mut program = compile(&source, opts.roots.clone(), opts.stdlib.as_deref())?;
-    let start = Instant::now();
-    let analysis = crate::solve(&mut program, opts.policy, opts.level != "0")?;
-    timing("analysis", start);
+    let (program, analysis) = compile(
+        &source,
+        opts.roots.clone(),
+        opts.stdlib.as_deref(),
+        opts.policy,
+        opts.level != "0",
+    )?;
     if let Some(issue) = analysis.issues.first() {
         return Err(program.display(issue));
     }

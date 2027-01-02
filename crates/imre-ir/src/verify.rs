@@ -150,6 +150,11 @@ pub fn verify(program: &Program) -> Result<(), String> {
     {
         return Err("missing parameterless module entry".into());
     }
+    for &name in &program.deferred {
+        if !names.contains(name) || program.modules.contains_key(&name) {
+            return Err("invalid deferred module target".into());
+        }
+    }
     for (&file, explicit) in &program.star_sources {
         if !program.modules.values().any(|m| m.file == file)
             || explicit
@@ -300,7 +305,10 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
             {
                 return Err("wildcard import needs a module initializer and an import".into());
             }
-            Op::ImportChild(n) if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) => {
+            Op::ImportChild(n)
+                if !program.deferred.contains(&n)
+                    && program.modules.get(&n).is_none_or(|m| m.parent.is_none()) =>
+            {
                 return Err("missing parent for conditional import".into());
             }
             Op::Function(f)

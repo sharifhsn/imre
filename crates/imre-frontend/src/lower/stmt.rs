@@ -190,7 +190,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 for alias in import.names() {
                     let candidate = format!("{name}.{}", alias.name().as_str());
                     if let Some(child) = self.unit.ir.names.find(&candidate)
-                        && self.unit.ir.modules.contains_key(&child)
+                        && (self.unit.ir.modules.contains_key(&child)
+                            || self.unit.ir.deferred.contains(&child))
                     {
                         self.ssa.emit(Op::ImportChild(child), &[], span(alias));
                     }

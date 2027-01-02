@@ -61,7 +61,7 @@ def survey(args, path, site, lib):
     record["timing"] = {
         name: float(value)
         for name, value in re.findall(
-            r"\b(frontend_us|verify_us|analysis_us|wall|cpu|sys|rss)=([0-9.]+)",
+            r"\b(frontend_us|verify_us|analysis_us|expansions|deferred|wall|cpu|sys|rss)=([0-9.]+)",
             proc.stderr.decode(),
         )
     }

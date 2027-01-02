@@ -311,6 +311,9 @@ pub fn specialize(
     let mut cache = BTreeMap::new();
     let mut guarded = false;
     loop {
+        if !a.required_modules.is_empty() {
+            break;
+        }
         // Plan implicit calls against the original bodies. On an incomplete
         // graph, partitioning already-resolved calls need not wait for
         // unrelated missing bindings. It copies only the input revision,

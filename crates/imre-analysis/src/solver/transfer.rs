@@ -142,6 +142,13 @@ impl Solver<'_> {
                 self.effect(Obs::Delete(global(n)));
                 none()
             }
+            Op::Import(n) | Op::ImportChild(n) if self.p.deferred.contains(&n) => {
+                self.out.required_modules.insert(n);
+                self.unknown(
+                    site,
+                    format!("module {} needs source expansion", self.p.name(n)),
+                )
+            }
             Op::Import(n) | Op::ImportChild(n) if self.p.modules.contains_key(&n) => {
                 let module = self.p.modules[&n];
                 let result = Fact::of(Kind::Module(n));

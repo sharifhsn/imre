@@ -8,6 +8,72 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "deferred-import-through-relative-call": {
+        "app.py": """
+            from entry import run
+            print(run())
+        """,
+        "entry.py": """
+            def run():
+                from pack.worker import read
+                return read()
+            def parked():
+                import broken
+        """,
+        "pack/__init__.py": """
+            print("open")
+        """,
+        "pack/worker.py": """
+            def read():
+                from . import data
+                return data.VALUE
+        """,
+        "pack/data.py": """
+            VALUE = 42
+        """,
+        "broken.py": """
+            not valid source!
+        """,
+    },
+    "deferred-import-global-effects": {
+        "app.py": """
+            import settings
+            def update():
+                import change
+            print(settings.value)
+            update()
+            print(settings.value,hasattr(settings, "extra"))
+        """,
+        "settings.py": """
+            value = 110
+            extra = 1
+        """,
+        "change.py": """
+            import settings
+            settings.value = 220
+            delattr(settings, "extra")
+        """,
+    },
+    "deferred-import-ancestors": {
+        "app.py": """
+            import pack.api
+            def load():
+                from pack import api, flag, later
+                print(api.x + flag + later.value)
+            load()
+            load()
+        """,
+        "pack/__init__.py": """
+            flag = 89
+        """,
+        "pack/api.py": """
+            x = 93
+        """,
+        "pack/later.py": """
+            print("loaded")
+            value = 5
+        """,
+    },
     "native-module-priority": {
         "_ast.py": """
             print('shadow')

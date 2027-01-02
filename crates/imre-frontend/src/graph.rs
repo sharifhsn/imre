@@ -23,6 +23,7 @@ pub(super) fn compile(
     file: Input,
     source: Option<Source>,
     p: &mut Program,
+    discovery: super::Discovery<'_>,
 ) -> Result<(), Problem> {
     let owner = ty_python_core::Program::from_settings(db, settings);
     let entry = owner.program_file(db, file);
@@ -47,6 +48,7 @@ pub(super) fn compile(
         origin: None,
     }];
     let mut seen = HashSet::new();
+    let mut later = std::collections::BTreeMap::new();
     let mut main_visible = false;
     let mut star_targets = HashSet::new();
     let mut providers = std::collections::BTreeSet::new();
@@ -82,7 +84,20 @@ pub(super) fn compile(
                 main_visible = true;
                 continue;
             }
+            let delayed = match discovery {
+                super::Discovery::Demand(active)
+                    if targets.deferred.binary_search(target).is_ok()
+                        && !active.contains(target.as_str()) =>
+                {
+                    Some(active)
+                }
+                _ => None,
+            };
             for candidate in target.ancestors().collect::<Vec<_>>().into_iter().rev() {
+                if delayed.is_some_and(|active| !active.contains(candidate.as_str())) {
+                    later.entry(candidate).or_insert(input);
+                    continue;
+                }
                 if !seen.insert(candidate.clone()) {
                     continue;
                 }
@@ -138,6 +153,24 @@ pub(super) fn compile(
                     origin: Some(found),
                 });
             }
+        }
+    }
+    // Resolve the frontier only after the immediate closure is known.
+    // A target may also be required by a different module or as the
+    // ancestor of an eagerly imported child. Do not read, index or
+    // lower deferred sources. Preserve real conditional submodules so
+    // from-list import semantics survive the first solve.
+    for (candidate, input) in later {
+        if !seen.contains(&candidate)
+            && let Some(found) =
+                resolve_real_module_confident(db, input.resolver_environment(db), &candidate)
+            && found.file(db).is_none_or(|f| {
+                f.path(db)
+                    .as_system_path()
+                    .is_some_and(|path| path.as_str().ends_with(".py"))
+            })
+        {
+            p.deferred.insert(p.names.intern(candidate.as_str()));
         }
     }
     // A module can re-export sys under any name. A read in another file

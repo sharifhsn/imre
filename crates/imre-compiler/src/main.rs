@@ -1,7 +1,7 @@
 //! Native compiler driver. Inspection does not certify native support.
 #![forbid(unsafe_code)]
 
-use imre_frontend::Session;
+use imre_frontend::{Discovery, Session};
 use imre_ir::{self as ir, Op, Program};
 use std::{env, process::ExitCode, time::Instant};
 
@@ -68,16 +68,19 @@ fn run() -> Result<(), String> {
                     _ => return Err(HELP.into()),
                 }
             }
-            let mut p = compile(&path, roots, stdlib.as_deref())?;
             if command == "inspect" {
+                let program = project(&path, roots, stdlib.as_deref())?.compile_path(&path)?;
+                let p = verify(program)?;
                 inspect(&p, dump);
                 return Ok(());
             }
-            let start = Instant::now();
-            let a = solve(&mut p, policy, command != "analyze")?;
-            if env::var_os("IMRE_TIMINGS").is_some() {
-                eprintln!("analysis_us={}", start.elapsed().as_micros());
-            }
+            let (p, a) = compile(
+                &path,
+                roots,
+                stdlib.as_deref(),
+                policy,
+                command != "analyze",
+            )?;
             if command == "survey" {
                 if dump {
                     return Err(
@@ -100,31 +103,74 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn compile(
-    path: &str,
-    mut roots: Vec<String>,
-    stdlib: Option<&str>,
-) -> Result<ir::VerifiedProgram, String> {
-    let t = Instant::now();
+fn project(path: &str, mut roots: Vec<String>, stdlib: Option<&str>) -> Result<Session, String> {
     let parent = std::path::Path::new(path)
         .parent()
         .and_then(|p| p.to_str())
         .filter(|p| !p.is_empty())
         .unwrap_or(".");
     roots.insert(0, parent.into());
-    let mut session = Session::project(&roots, stdlib)?;
-    let program = session.compile_path(path)?;
-    let indexed = t.elapsed();
-    let program =
-        ir::VerifiedProgram::new(program).map_err(|err| format!("invalid semantic SSA: {err}"))?;
-    if env::var_os("IMRE_TIMINGS").is_some() {
-        eprintln!(
-            "frontend_us={} verify_us={}",
-            indexed.as_micros(),
-            (t.elapsed() - indexed).as_micros()
-        );
+    Session::project(&roots, stdlib)
+}
+
+fn verify(p: Program) -> Result<ir::VerifiedProgram, String> {
+    ir::VerifiedProgram::new(p).map_err(|err| format!("invalid semantic SSA: {err}"))
+}
+
+fn compile(
+    path: &str,
+    roots: Vec<String>,
+    stdlib: Option<&str>,
+    policy: ir::Policy,
+    optimize: bool,
+) -> Result<(ir::VerifiedProgram, imre_analysis::Analysis), String> {
+    let start = Instant::now();
+    let mut session = project(path, roots, stdlib)?;
+    let mut frontend = start.elapsed();
+    let mut verification = std::time::Duration::ZERO;
+    let mut analysis = std::time::Duration::ZERO;
+    let mut active = std::collections::BTreeSet::new();
+    let eager = env::var_os("IMRE_EAGER_SOURCES").is_some();
+    let mut expansions = 0;
+    loop {
+        let mode = if eager {
+            Discovery::All
+        } else {
+            Discovery::Demand(&active)
+        };
+        let t = Instant::now();
+        let raw = session.discover_path(path, mode)?;
+        frontend += t.elapsed();
+        let t = Instant::now();
+        let mut p = verify(raw)?;
+        verification += t.elapsed();
+        let t = Instant::now();
+        let a = solve(&mut p, policy, optimize)?;
+        analysis += t.elapsed();
+        if a.required_modules.is_empty() {
+            if env::var_os("IMRE_TIMINGS").is_some() {
+                eprintln!(
+                    "frontend_us={} verify_us={} analysis_us={} expansions={} deferred={}",
+                    frontend.as_micros(),
+                    verification.as_micros(),
+                    analysis.as_micros(),
+                    expansions,
+                    p.deferred.len()
+                );
+            }
+            return Ok((p, a));
+        }
+        // Grow monotonically within one Salsa snapshot. Discard every
+        // provisional assumption (including module and alias facts).
+        // Opening one edge must not expose syntax errors in unrelated
+        // functions' imports.
+        let old = active.len();
+        active.extend(a.required_modules.iter().map(|&n| p.name(n).to_owned()));
+        if active.len() == old {
+            return Err("source graph incomplete after expansion".into());
+        }
+        expansions += 1;
     }
-    Ok(program)
 }
 
 fn inspect(p: &Program, dump: bool) {

@@ -417,3 +417,60 @@ fn a_new_global_name_reaches_transitive_wildcards() {
     );
     assert!(frame.may_write(slot(file, "x")));
 }
+
+#[test]
+fn deferred_imports_skip_unread_bodies_and_track_scope_edits() {
+    use imre_frontend::Discovery;
+    let mut session = Session::new().unwrap();
+    let root = "__main__.py";
+    session
+        .update("deferred.py", "this is invalid syntax!")
+        .unwrap();
+    for (source, called) in [
+        ("def f(): import deferred\n", false),
+        ("def f(): import deferred\nf()", true),
+        ("def f(): import deferred\n", false),
+    ] {
+        session.update(root, source).unwrap();
+        let p = session
+            .discover_path("/src/__main__.py", Discovery::Demand(&Default::default()))
+            .unwrap();
+        assert_eq!(p.files.len(), 1);
+        let n = p.names.find("deferred").unwrap();
+        assert!(p.deferred.contains(&n));
+        let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
+        assert_eq!(a.required_modules.contains(&n), called);
+        assert_eq!(a.issues.is_empty(), !called);
+    }
+    session
+        .update(root, "class Body:\n import deferred")
+        .unwrap();
+    let error = session
+        .discover_path("/src/__main__.py", Discovery::Demand(&Default::default()))
+        .unwrap_err();
+    assert!(error.contains("deferred.py"), "{error}");
+}
+
+#[test]
+fn eager_paths_override_deferred_ancestors_and_keep_real_children() {
+    use imre_frontend::Discovery;
+    let mut session = Session::new().unwrap();
+    session.update("pkg/__init__.py", "flag=2").unwrap();
+    session.update("pkg/sub.py", "value=4").unwrap();
+    session.update("pkg/late.py", "value=9").unwrap();
+    session.update("eager.py", "import pkg.sub").unwrap();
+    session.update("__main__.py",
+        "def load():\n import pkg\n from pkg import late, flag\n return late.value+flag\nimport eager\nprint(load())",
+    ).unwrap();
+    let p = session
+        .discover_path("/src/__main__.py", Discovery::Demand(&Default::default()))
+        .unwrap();
+    let late = p.names.find("pkg.late").unwrap();
+    assert_eq!(p.deferred.iter().copied().collect::<Vec<_>>(), [late]);
+    let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
+    assert!(a.required_modules.contains(&late));
+    let p = session.compile_path("/src/__main__.py").unwrap();
+    assert!(p.deferred.is_empty());
+    let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+}

@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. This snapshot introduces the survey on top of `52cd90f90`.
+tree. This snapshot includes demand discovery after `68ff53754`.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -12,7 +12,7 @@ physical plan requires the complete program to pass layout verification.
 |---|---:|---:|---:|---:|---:|
 | Black 26.12.0 safe format | 180 / 24 | 407 / 81 | 2,672 / 3,274 | 1,044 | 0 |
 | pytest 9.2.0 fixture and parameters | 218 / 24 | 564 / 107 | 2,798 / 6,382 | 1,320 | 0 |
-| ast.parse | 3 / 1 | 4 / 2 | 11 / 0 | 2 | 0 |
+| ast.parse | 3 / 1 | 4 / 2 | 10 / 0 | 2 | 0 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
 Imre. No end-to-end speed comparison is available. A separate native
@@ -22,6 +22,30 @@ sys and time), each with partial coverage. Both have unresolved itertools,
 platform and threading imports. Class creation accounts for 178 and
 233 reported sites respectively. Module discovery is especially expensive
 for the AST probe, where 288 modules and 10,069 functions are discovered.
+
+## Demand discovery
+
+One control pair per input on CPU 4 using the same local edit binary,
+Ruff `48a1d8baa`, CPython sources even for Go and TAQ, and no concurrent
+build. Each pair shows eager then demand, with order reversed for three
+inputs. Set `IMRE_EAGER_SOURCES=1` for the control. Times cover the
+survey process, including analysis. These single observations are useful
+for triage. In particular pytest showed no wall time improvement.
+
+| Input | Functions built | Wall s | Peak KiB |
+|---|---:|---:|---:|
+| ast.parse | 10,069 → 35 | 3.35 → 0.04 | 163,172 → 16,488 |
+| Go | 10,111 → 511 | 3.68 → 0.40 | 165,112 → 24,348 |
+| TAQ | 10,086 → 1,631 | 4.77 → 2.15 | 168,020 → 46,272 |
+| Black | 12,356 → 8,198 | 10.05 → 8.57 | 217,832 → 157,852 |
+| pytest | 13,082 → 8,898 | 12.67 → 12.76 | 239,084 → 175,784 |
+
+Live function and module counts and issue counts agree for all five.
+TAQ needed one expansion. AST has one fewer unresolved value and Go's
+block count changed. The remaining cost on both applications is mostly
+analysis. Compiling the optimized local ty dependency took 106 s once.
+A driver rebuild with warm dependencies took under eight seconds including
+lock wait. Keep that dependency graph stable between edits.
 
 ## Codon
 

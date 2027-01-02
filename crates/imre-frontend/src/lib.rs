@@ -84,6 +84,14 @@ pub(crate) fn span(node: impl Ranged) -> Span {
 const ENTRY: File = File::new(0);
 const PATH: &str = "/src/__main__.py";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discovery<'a> {
+    /// Imports in initializers and any modules requested by a previous
+    /// solve. Names, unlike local symbol IDs, survive graph expansion.
+    Demand(&'a std::collections::BTreeSet<String>),
+    All,
+}
+
 impl Session {
     pub fn new() -> Result<Self, String> {
         let system = InMemorySystem::default();
@@ -173,11 +181,22 @@ impl Session {
                 .map_err(|s| Problem::new(ENTRY, Span::default(), s))?;
             self.current = Some(source.text.clone());
         }
-        self.compile_input(PATH, Some(source))
+        self.compile_input(PATH, Some(source), Discovery::All)
     }
 
     pub fn compile_path(&mut self, path: &str) -> Result<Program, String> {
-        self.compile_input(path, None).map_err(|e| {
+        self.discover_path(path, Discovery::All)
+    }
+
+    /// Reachability-driven consumers can start from initializer imports.
+    /// Reuse the Salsa snapshot for any expansion, without carrying over
+    /// program-local IDs or analysis facts.
+    pub fn discover_path(
+        &mut self,
+        path: &str,
+        discovery: Discovery<'_>,
+    ) -> Result<Program, String> {
+        self.compile_input(path, None, discovery).map_err(|e| {
             if let Some(source) = self.sources.get(e.file.index()) {
                 let (line, col) = source.position(e.span.start);
                 format!("{}:{line}:{col}: Imre: {}", source.name, e.message)
@@ -187,13 +206,18 @@ impl Session {
         })
     }
 
-    fn compile_input(&mut self, path: &str, source: Option<Source>) -> Result<Program, Problem> {
+    fn compile_input(
+        &mut self,
+        path: &str,
+        source: Option<Source>,
+        discovery: Discovery<'_>,
+    ) -> Result<Program, Problem> {
         let mut ir = Program::default();
         let db = &self.db;
         let absolute = SystemPath::absolute(path, db.system.as_system().current_directory());
         let result = system_path_to_file(db, &absolute)
             .map_err(|e| Problem::new(ENTRY, Span::default(), e.to_string()))
-            .and_then(|file| graph::compile(db, &self.settings, file, source, &mut ir));
+            .and_then(|file| graph::compile(db, &self.settings, file, source, &mut ir, discovery));
         if let Err(problem) = result {
             self.sources = ir.files;
             return Err(problem);

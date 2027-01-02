@@ -278,6 +278,10 @@ pub struct Analysis {
     pub observed_functions: BTreeSet<Func>,
     /// Each store in this map initializes its lexical binding once per invocation.
     pub immutable_cells: BTreeMap<Site, Value>,
+    /// Resolved import boundaries reached in this revision. Consumers
+    /// must discard provisional facts on expansion, including alias and
+    /// deletion proofs that depended on the previous set of bodies.
+    pub required_modules: BTreeSet<Symbol>,
     pub issues: Vec<Problem>,
     pub(crate) issue_sites: Vec<Site>,
     pub stats: Statistics,
@@ -318,6 +322,7 @@ impl Analysis {
             unique_functions: BTreeSet::new(),
             observed_functions: BTreeSet::new(),
             immutable_cells: BTreeMap::new(),
+            required_modules: BTreeSet::new(),
             issues: vec![],
             issue_sites: vec![],
             stats: Statistics::default(),

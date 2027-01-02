@@ -694,3 +694,27 @@ CPU 3 used `--skip-instructions`. The four candidate executables have
 identical `.text` sections (SHA-256 prefix `73a409f860e98` from
 `objcopy -O binary -j .text`). The differences between policy rows
 illustrate host variation. Compare paired measurements within each row.
+
+## Read-only views and the recovery checkpoint
+
+Supply `--previous` with the division comparison output on CPU 4 to
+pair a new build with that candidate. The harness checks source, policy,
+arguments, result, compiler driver and both saved executable digests.
+On spectral norm, forwarding copies used only for length reduces calls
+to GC_malloc_kind from 16,199 to 8,199 and executable size from 20,904
+to 16,808 bytes. The CPU samples give little evidence for a time gain
+over the division change alone.
+
+| Policy | Division ms | Current ms | Codon ms | Wins vs division | Wins vs Codon | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](borrow-views/spectral_norm/python/summary.json) | 429.09 | 414.91 | 545.59 | 10/18 | 18/18 | 3,587,891,168 |
+| [wrap64](borrow-views/spectral_norm/wrap64/summary.json) | 399.44 | 401.54 | 518.21 | 10/18 | 17/18 | 3,587,895,063 |
+
+A separate [recovery checkpoint run](baseline-spectral/spectral_norm/summary.json)
+used the initial harness on CPU 2 with the preserved compiler, runtime and
+same sources (`--case spectral_norm --rounds 12`). Its default and wrap64
+medians were 155.39 and 140.46 ms against 2077.41 ms for Codon. Compare
+instruction counts across these batches. The old compiler required
+350,620,063 and 310,099,982 instructions respectively. Its repeated
+reduction pass could reuse a private invariant computation across the
+outer loop. The view optimization still repeats that work 100 times.

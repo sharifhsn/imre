@@ -23,6 +23,29 @@ def lines(*rows):
 
 
 SAME = {
+    "copy-observations": """
+        def mutate(a):
+            a[0]=10
+            return 0
+        a=[7,8]
+        print(len(list(a)),bool(a.copy()),list(a)[-1])
+        print(a.copy()[mutate(a)],a[0])
+        print(list(a) is a,a.copy() is a)
+        it=iter(a)
+        print(len(list(it)),next(it,-1))
+        b=list(a)
+        a.clear()
+        print(len(b),len(a))
+    """,
+    "copy-reduction": """
+        def f(xs):
+            n=len(list(xs))
+            total=0
+            for i in range(1,n):
+                if n%i==0:total+=1
+            return total==0
+        print(f([1,2,3]), f([1]))
+    """,
     "division-signs": """
         def parts(i,j):
             return i//j, i%j, 1.0/j,-0.0/j

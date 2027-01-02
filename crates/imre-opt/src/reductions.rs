@@ -6,7 +6,6 @@ use imre_analysis::loops::{CursorLoop, offsets};
 use imre_analysis::{Analysis, Frame, Interval, Kind};
 use imre_ir::{
     BlockId, Body, Builder, Compare, EdgeId, Func, Graph, Op, Program, Term, Unary, Value,
-    verify_body,
 };
 
 #[derive(Debug)]
@@ -16,31 +15,36 @@ struct Stop {
     result: bool,
 }
 
-pub(super) fn rewrite(p: &Program, a: &Analysis, f: Func) -> Result<Option<(Body, usize)>, String> {
+pub(super) fn rewrite(
+    p: &Program,
+    a: &Analysis,
+    f: Func,
+    graph: &Graph,
+    revision: &mut Option<Builder>,
+) -> usize {
     let body = &p.function(f).body;
     if !body.values().any(|v| body.op(v) == Op::Advance) {
-        return Ok(None);
+        return 0;
     }
-    let graph = verify_body(body)?;
     let frame = a.frame(f);
     let mut stops = vec![];
     let mut changes = 0;
     for b in body.blocks().filter(|&b| frame.live(b)) {
-        let Some(region) = CursorLoop::discover(body, &graph, a, f, b) else {
+        let Some(region) = CursorLoop::discover(body, graph, a, f, b) else {
             continue;
         };
         if region.source != Kind::Range {
             continue;
         }
-        if let Some(edges) = short_circuit(body, &graph, frame, &region, a.policy.wrap()) {
+        if let Some(edges) = short_circuit(body, graph, frame, &region, a.policy.wrap()) {
             stops.extend(edges);
             changes += 1;
         }
     }
     if stops.is_empty() {
-        return Ok(None);
+        return 0;
     }
-    let mut edit = Builder::edit(body);
+    let edit = revision.get_or_insert_with(|| Builder::edit(body));
     for Stop {
         edge,
         count,
@@ -64,7 +68,7 @@ pub(super) fn rewrite(p: &Program, a: &Analysis, f: Func) -> Result<Option<(Body
         let value = edit.emit(terminal, Op::Bool(result), &[], loc);
         edit.end(terminal, Term::Return(value), loc);
     }
-    Ok(Some((edit.finish()?, changes)))
+    changes
 }
 
 fn short_circuit(

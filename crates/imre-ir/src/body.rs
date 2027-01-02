@@ -306,6 +306,33 @@ impl Builder {
         self.body.op(v)
     }
 
+    /// Redirect a proved single operand and retire its original producer.
+    /// Keep row IDs and source locations stable for independent rewrites.
+    /// A local handler edge cannot be silently orphaned.
+    pub fn forward(
+        &mut self,
+        producer: Value,
+        source: Value,
+        consumer: Value,
+    ) -> Result<(), String> {
+        let inst = self.body.inst(producer);
+        if matches!(inst.unwind, Unwind::Handler(_)) || matches!(inst.op, Op::Param) {
+            return Err("cannot retire a parameter or a local handler".into());
+        }
+        let args = self.body.inst(consumer).args;
+        let inputs = &mut self.body.pool[args.start as usize..args.end as usize];
+        let Some(arg) = inputs.iter_mut().find(|v| **v == producer) else {
+            return Err("missing use of forwarded definition".into());
+        };
+        *arg = source;
+        self.body.insts[producer.index()] = Instruction {
+            op: Op::None,
+            args: Slice { start: 0, end: 0 },
+            unwind: Unwind::Infallible,
+        };
+        Ok(())
+    }
+
     pub fn finish(mut self) -> Result<Body, String> {
         let body = &mut self.body;
         for (i, block) in self.blocks.into_iter().enumerate() {

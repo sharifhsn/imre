@@ -6,10 +6,19 @@ struct Point {
     order: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Use {
+    #[default]
+    Unused,
+    Once(Value),
+    Shared,
+}
+
 /// Success and failure after an invoke are distinct dominance regions.
 /// The success-only result lives at the beginning of the continuation.
 /// A propagated failure has no local successors, so needs no extra region.
 pub struct Graph {
+    users: Vec<Use>,
     predecessors: Vec<Vec<EdgeId>>,
     sources: Vec<BlockId>,
     definition: Vec<Point>,
@@ -21,6 +30,23 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// An edge, a terminator, or a second use disqualifies forwarding.
+    /// Include structurally present dead rows so the proof survives edits.
+    pub fn sole_user(&self, v: Value) -> Option<Value> {
+        match self.users[v.index()] {
+            Use::Once(user) => Some(user),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn note_use(&mut self, v: Value, user: Option<Value>) {
+        let slot = &mut self.users[v.index()];
+        *slot = match (*slot, user) {
+            (Use::Unused, Some(v)) => Use::Once(v),
+            _ => Use::Shared,
+        };
+    }
+
     pub fn incoming(&self, b: BlockId) -> &[EdgeId] {
         &self.predecessors[b.index()]
     }
@@ -54,6 +80,7 @@ impl Graph {
     pub(crate) fn compute(body: &Body) -> Result<Self, String> {
         let blocks = body.blocks().len();
         let mut g = Graph {
+            users: vec![Use::Unused; body.values().len()],
             predecessors: vec![vec![]; blocks],
             sources: vec![Body::ENTRY; body.edges().len()],
             definition: vec![Point::default(); body.values().len()],

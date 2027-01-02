@@ -41,12 +41,30 @@ def run(opts, case, policy):
     expected = ref["expected"].encode()
     source = opts.apps / case / "python.py"
     saved = base / mode
+    baseline_sha = ref["native"][mode]["sha256"]
+    if opts.previous is not None:
+        prior = opts.previous / case / policy
+        manifest = json.loads((prior / "summary.json").read_bytes())
+        identity = {
+            "source": ref["python_source"],
+            "case": case,
+            "policy": policy,
+            "args": ref["args"],
+            "expected": ref["expected"],
+            "codon": ref["native"]["codon"]["sha256"],
+            "clang": digest(opts.clang),
+        }
+        for key, value in identity.items():
+            if manifest[key] != value:
+                raise ValueError(f"incompatible prior run for {case}/{policy}: {key}")
+        saved = prior / mode
+        baseline_sha = manifest["candidate"]["sha256"]
     codon = base / "codon"
     work = opts.output / case / policy
     work.mkdir(parents=True)
     for path, sha in [
         (source, ref["python_source"]),
-        (saved, ref["native"][mode]["sha256"]),
+        (saved, baseline_sha),
         (codon, ref["native"]["codon"]["sha256"]),
     ]:
         if digest(path) != sha:
@@ -146,6 +164,11 @@ def main():
         action="append",
         required=True,
         choices=[*CASES, *APPLICATIONS],
+    )
+    parser.add_argument(
+        "--previous",
+        type=lambda p: Path(p).absolute(),
+        help="Use a verified candidate from a prior compare.py output for the paired baseline",
     )
     parser.add_argument("--mode", action="append", choices=["python", "wrap64"])
     parser.add_argument("--rounds", type=int, default=12)

@@ -52,23 +52,25 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
         return Err("orphan edge".into());
     }
 
-    let graph = Graph::compute(body)?;
+    let mut graph = Graph::compute(body)?;
     for e in body.edges() {
         for &v in body.inputs(e) {
             if !valid(v) || !graph.available_on(v, e) {
                 return Err(format!("{v:?} does not dominate {e:?}"));
             }
+            graph.note_use(v, None);
         }
     }
     for b in body.blocks() {
-        let preds = graph.incoming(b);
         for &v in body.ops(b) {
             let args = body.args(v);
             for &arg in args {
                 if !valid(arg) || !graph.available_before(arg, v) {
                     return Err(format!("{arg:?} does not dominate {v:?}"));
                 }
+                graph.note_use(arg, Some(v));
             }
+            let preds = graph.incoming(b);
             match body.op(v) {
                 Op::Exception if preds.is_empty() || !preds.iter().all(|e| handler[e.index()]) => {
                     return Err(format!("exception outside handler in {b:?}"));
@@ -85,10 +87,11 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
                 _ => (),
             }
         }
-        if let Some(v) = body.term(b).operand()
-            && (!valid(v) || !graph.available_at_end(v, b))
-        {
-            return Err(format!("{v:?} does not dominate terminator of {b:?}"));
+        if let Some(v) = body.term(b).operand() {
+            if !valid(v) || !graph.available_at_end(v, b) {
+                return Err(format!("{v:?} does not dominate terminator of {b:?}"));
+            }
+            graph.note_use(v, None);
         }
     }
     Ok(graph)

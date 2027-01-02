@@ -55,7 +55,7 @@ impl CursorGate {
         let source = a.slot(Place::IteratorSource(site)).kind()?;
         if body.op(cursor) != Op::Iter
             || !a.exposure.get(&site)?.frame_local()
-            || !unique_use(body, cursor, advance)
+            || g.sole_user(cursor) != Some(advance)
             || body.ops(header).contains(&cursor)
         {
             return None;
@@ -146,16 +146,6 @@ impl CursorLoop {
             order,
         })
     }
-}
-
-fn unique_use(body: &Body, cursor: Value, advance: Value) -> bool {
-    !body
-        .values()
-        .any(|v| v != advance && body.args(v).contains(&cursor))
-        && !body.edges().any(|e| body.inputs(e).contains(&cursor))
-        && !body
-            .blocks()
-            .any(|b| body.term(b).operand() == Some(cursor))
 }
 
 /// Removing feedback to this header must leave a finite DAG. Reject a

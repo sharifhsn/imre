@@ -5,6 +5,7 @@
 use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
+mod copies;
 mod guards;
 mod specialize;
 pub use specialize::{Budget, specialize};
@@ -13,6 +14,7 @@ mod reductions;
 #[derive(Default, Debug)]
 pub struct Statistics {
     pub shortened_reductions: usize,
+    pub forwarded_copies: usize,
     pub revised_bodies: usize,
     pub versions: usize,
     pub guarded_regions: usize,
@@ -37,10 +39,20 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         if !a.frame(f).reachable() {
             continue;
         }
-        if let Some((body, n)) = reductions::rewrite(p, &a, f)? {
-            edits.push((index, body));
+        let code = &p.function(f).body;
+        if !code
+            .values()
+            .any(|v| matches!(code.op(v), imre_ir::Op::Advance | imre_ir::Op::Call))
+        {
+            continue;
+        }
+        let graph = imre_ir::verify_body(code)?;
+        let mut revision = None;
+        report.shortened_reductions += reductions::rewrite(p, &a, f, &graph, &mut revision);
+        report.forwarded_copies += copies::rewrite(code, a.frame(f), &graph, &mut revision)?;
+        if let Some(edit) = revision {
             report.revised_bodies += 1;
-            report.shortened_reductions += n;
+            edits.push((index, edit.finish()?));
         }
     }
     if edits.is_empty() {

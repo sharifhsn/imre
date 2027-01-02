@@ -746,3 +746,20 @@ eight unsupported assertions from the earlier run. Analysis reaches
 bases, platform imports and three raises with explicit causes. This
 remains a failing analysis. The safety and idempotence checks in the
 unmodified formatter remain mandatory.
+
+### Class observations and narrowing
+
+The Black 26.12.0 probe reaches 359 functions and 1,580 blocks and
+reports 931 issues at 872 distinct sites, compared with 1,016 at 966
+before these changes. The 54 unresolved native `type` calls, 21
+`object` calls and 30 unhandled Ellipsis expressions no longer appear.
+The program still fails analysis. Remaining blockers include class
+keywords and control flow in class bodies, wildcard imports, missing
+native modules, generic aliases and generators.
+
+The 402 single-file CPython comparisons passed. The first package
+run exposed an obsolete verifier rule in 22 cases. A source module
+has a distinct static identity with an empty runtime payload. Its
+import and its parent slot must have that same token. All 24 package
+comparisons passed after fixing the verifier. Both suites use both
+integer policies at O0 and O3 with undefined behavior checks.

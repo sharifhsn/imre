@@ -446,3 +446,49 @@ The physical verifier rejects a call that cannot supply a demanded
 argument. Callers pass the address of a live stack value synchronously.
 Exception values returned to the program are copies preserving identity.
 Suspended calls require storage with an independent lifetime.
+
+## Logical classes and conditional metadata
+
+The kind of a value, the class object returned by `type(x)` and the
+representation of either one are distinct. A Python int uses one class
+token with word, checked, wide and wrapping layouts. A bool has a
+different token but passes an int subclass check. A user record returns
+the actual class token, regardless of the class defining an inherited
+method. A singleton class is statically represented. A choice among
+classes needs a tag. A caught error already has a class name, so its
+class value can carry the name span without a class dictionary.
+
+`Hierarchy::check` is shared by interpretation of semantic IR, predicate
+refinement and native code generation. It uses the same C3 order as
+method lookup. `type(x) is T` tests exact identity and `isinstance(x,T)`
+admits subclasses. The solver looks at the callable binding, including
+aliases and shadowing. Refine only the tested SSA value and its local
+aliases. A second field or global read may observe a mutation. A
+classinfo tuple evaluates all its expressions before the call but stops
+checking after the first match. If the bounded static search runs out
+of evidence, preserve the runtime checks and both possible outcomes.
+This differs from an exception handler tuple, which validates all the
+types before matching. The current closed hierarchy excludes custom
+metaclass tests, virtual subclasses and general descriptor overrides.
+
+An empty `object()` is a distinct identity, without fields. An alias
+group that never exposes identity or stores a reference can omit the
+serial number. This case requires no object allocation. `Ellipsis` and
+`NotImplemented` are singleton tokens. The spelling `...` continues to
+produce Ellipsis when its builtin name is shadowed. Truth conversion of
+NotImplemented raises TypeError on the target Python 3.14 semantics.
+
+A cursor's Python class depends on its source, even when its item layout
+is shared. The solver records the class alternatives at observed origins
+only. An ASCII test can read the original immutable text when necessary.
+A range cursor updates its start in place, so a late observation must see
+a decision made before the first step. Reserve one flag for the ambiguous
+observed case. The constructor considers all three arguments, the length
+and CPython's conservative last-step overflow condition. The ordinary
+one-argument word range has a statically known class.
+
+A set cursor scans occupied buckets and also visits the zero side bit
+of a packed set. Construction checks no elements. Each step checks the
+initial size and exhaustion is permanent. Conversion to a list uses
+the same occupied-key primitive. Set order is unspecified and need not
+match a particular CPython hash seed or table layout.

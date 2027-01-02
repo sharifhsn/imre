@@ -219,6 +219,24 @@ impl Emit<'_> {
             return self.tuple_compare(op, (x, xs), (y, ys));
         }
         if equality && let (L::Target(l, _), L::Target(r, _)) = (left, right) {
+            use imre_analysis::Kind;
+            if *l == Kind::Object && *r == Kind::Object {
+                if self.p.types.payload(x.ty).empty() || self.p.types.payload(y.ty).empty() {
+                    return Err("comparison needs an observed object identity".into());
+                }
+                return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            if *l == Kind::ExceptionType || *r == Kind::ExceptionType {
+                let name = |k: &Kind, input: &str| match k {
+                    Kind::ExceptionType => Some(format!("({input}).p")),
+                    Kind::Native(Builtin::Error(e)) => Some(quoted(e.name())),
+                    _ => None,
+                };
+                return Ok(match (name(l, a), name(r, b)) {
+                    (Some(x), Some(y)) => format!("(strcmp({x},{y}){symbol}0)"),
+                    _ => (!equal).to_string(),
+                });
+            }
             if l != r {
                 return Ok((!equal).to_string());
             }

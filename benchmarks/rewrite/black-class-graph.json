@@ -1,0 +1,161 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "c15890dcd792db72854363457cd0c5e5ca6ba361672ad0ec28cb20c1907b2b26",
+    "after": "31bc05d4794ae4095da47eeddf2e92259adc5f40e7bb9494a29210180475f582"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=341/12291 blocks=1425 calls=1932 slots=11490 issues=1016",
+      "diagnostics": "a6ca47b88731583281a1621ac87c89bc6084127b79c7146e5f3a699ca2a414b8",
+      "dump": "0d0a6d2dee30c18bbcf4059c24f060a536a9062f776b2d3084acecd0a99e8112",
+      "dump_bytes": 66343955,
+      "statistics": "{ transfers: 2831, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 46693, subscriptions: 34749, widenings: 16, peak_queue: 269 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=359/12292 blocks=1580 calls=1961 slots=11557 issues=931",
+      "diagnostics": "799fdc9e1fb90a542cd991c26e150119af128a20060661085675f8cefb9e8ed9",
+      "dump": "fdbce32098c1ed47565d9508c52cd155f0759dab6cd1536e1ccb2599f18bd26e",
+      "dump_bytes": 69964833,
+      "statistics": "{ transfers: 3119, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 48193, subscriptions: 35887, widenings: 16, peak_queue: 268 }"
+    }
+  },
+  "rounds": [
+    {
+      "before": {
+        "frontend_us": 3534721,
+        "verify_us": 706432,
+        "analysis_us": 2591203,
+        "graph_rss_kib": 191092,
+        "wall_ns": 7040725486
+      },
+      "after": {
+        "frontend_us": 3544969,
+        "verify_us": 703670,
+        "analysis_us": 3534338,
+        "graph_rss_kib": 192848,
+        "wall_ns": 8007236666
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 3147933,
+        "verify_us": 529173,
+        "analysis_us": 2358108,
+        "graph_rss_kib": 192748,
+        "wall_ns": 6231323342
+      },
+      "before": {
+        "frontend_us": 2657549,
+        "verify_us": 495245,
+        "analysis_us": 2217680,
+        "graph_rss_kib": 191192,
+        "wall_ns": 5603509331
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 2221268,
+        "verify_us": 564044,
+        "analysis_us": 2049008,
+        "graph_rss_kib": 191136,
+        "wall_ns": 4968924538
+      },
+      "after": {
+        "frontend_us": 2508899,
+        "verify_us": 505598,
+        "analysis_us": 2190764,
+        "graph_rss_kib": 193188,
+        "wall_ns": 5341773874
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 2765427,
+        "verify_us": 608828,
+        "analysis_us": 2175974,
+        "graph_rss_kib": 192952,
+        "wall_ns": 5709170394
+      },
+      "before": {
+        "frontend_us": 2723971,
+        "verify_us": 493743,
+        "analysis_us": 2505387,
+        "graph_rss_kib": 190860,
+        "wall_ns": 5884472725
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 2935836,
+        "verify_us": 529723,
+        "analysis_us": 2072541,
+        "graph_rss_kib": 191580,
+        "wall_ns": 5697932932
+      },
+      "after": {
+        "frontend_us": 3738933,
+        "verify_us": 527711,
+        "analysis_us": 2372551,
+        "graph_rss_kib": 192700,
+        "wall_ns": 6786415121
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 2566574,
+        "verify_us": 550391,
+        "analysis_us": 2547554,
+        "graph_rss_kib": 192500,
+        "wall_ns": 5880015951
+      },
+      "before": {
+        "frontend_us": 3071634,
+        "verify_us": 646917,
+        "analysis_us": 2354422,
+        "graph_rss_kib": 191596,
+        "wall_ns": 6335573734
+      }
+    }
+  ],
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "medians": {
+    "before": {
+      "frontend_us": 2829903.5,
+      "verify_us": 546883.5,
+      "analysis_us": 2286051.0,
+      "graph_rss_kib": 191164.0,
+      "wall_ns": 5791202828.5
+    },
+    "after": {
+      "frontend_us": 2956680.0,
+      "verify_us": 539782.0,
+      "analysis_us": 2365329.5,
+      "graph_rss_kib": 192798.0,
+      "wall_ns": 6055669646.5
+    }
+  },
+  "equivalent": false
+}

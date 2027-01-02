@@ -67,6 +67,7 @@ pub enum Action {
     NotCallable(&'static str),
     Parameter,
     Token,
+    Metadata(imre_analysis::Metadata),
     Constant(imre_ir::Constant),
     Flag(bool),
     Integer(Symbol),
@@ -597,6 +598,16 @@ impl Selector<'_> {
         } else {
             Evidence::Proven
         };
+        if let Op::Get(n) = op
+            && let Some(m) = imre_analysis::Metadata::resolve(self.p.name(n), frame.fact(args[0]))
+        {
+            return Ok(Inst {
+                ty,
+                action: Action::Metadata(m),
+                evidence: Evidence::Proven,
+                allocation: crate::Allocation::None,
+            });
+        }
         if matches!(
             op,
             Op::Get(_) | Op::Special(_) | Op::Set(_) | Op::Delete(_) | Op::Call | Op::CallNamed(_)
@@ -689,11 +700,9 @@ impl Selector<'_> {
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
                     Action::Argv
                 }
-                Some(Kind::Native(_) | Kind::ModuleRegistry)
-                    if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) =>
-                {
-                    Action::Token
-                }
+                Some(
+                    Kind::Ellipsis | Kind::NotImplemented | Kind::Native(_) | Kind::ModuleRegistry,
+                ) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => Action::Token,
                 _ => Action::Load(self.field(site, n)?),
             },
             Op::Set(n) => Action::Store(self.field(site, n)?),

@@ -36,6 +36,7 @@ impl Groups {
                 if !matches!(
                     k,
                     Kind::Cell
+                        | Kind::Object
                         | Kind::Tuple(_)
                         | Kind::Slice
                         | Kind::List
@@ -196,10 +197,33 @@ impl<'a> Selector<'a> {
                 let env = self.environment(f)?;
                 self.types.insert(Layout::Target(k, env))
             }
-            Kind::Module(_) | Kind::ModuleRegistry => Ty::ERASED,
-            Kind::Native(_) | Kind::Namespace(_) | Kind::Class(_) => {
-                self.types.insert(Layout::Target(k, Ty::ERASED))
+            Kind::Object => {
+                // Bare sentinel values carry no fields. An identity can be
+                // erased only for an entire connected group of aliases.
+                let erase = fact.sites.as_slice().is_some_and(|sites| {
+                    !sites.is_empty()
+                        && sites.iter().all(|&s| {
+                            self.a.value(s).kind() == Some(k)
+                                && self.groups.members(s).iter().all(|root| {
+                                    self.a
+                                        .exposure
+                                        .get(root)
+                                        .is_some_and(|e| !e.identity && !e.unknown && !e.stored)
+                                })
+                        })
+                });
+                self.types
+                    .insert(Layout::Target(k, if erase { Ty::ERASED } else { Ty::WORD }))
             }
+            Kind::ExceptionType => self.types.insert(Layout::Target(k, Ty::TEXT)),
+            Kind::Implicit(_)
+            | Kind::Ellipsis
+            | Kind::NotImplemented
+            | Kind::Module(_)
+            | Kind::ModuleRegistry
+            | Kind::Native(_)
+            | Kind::Namespace(_)
+            | Kind::Class(_) => self.types.insert(Layout::Target(k, Ty::ERASED)),
             Kind::Member(imre_analysis::Member::Affix(method)) => self
                 .types
                 .insert(Layout::Target(k, Ty::affix_receiver(method))),
@@ -372,7 +396,22 @@ impl<'a> Selector<'a> {
                     ),
                 };
                 self.types.insert(Layout::Step(item));
-                Layout::Iterator { source, item }
+                let mut class: Option<imre_analysis::ClassShape> = None;
+                for &s in self.groups.members(root) {
+                    if let Some(&shape) = self.a.cursor_classes.get(&s) {
+                        class = Some(match class {
+                            None => shape,
+                            Some(other) => other
+                                .combine(shape)
+                                .ok_or("incompatible cursor identities")?,
+                        });
+                    }
+                }
+                Layout::Iterator {
+                    source,
+                    item,
+                    class,
+                }
             }
             _ => return Err("cannot determine aggregate layout".into()),
         };

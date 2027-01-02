@@ -313,11 +313,14 @@ impl Modules {
                     table,
                     ..
                 } => writeln!(out, "struct obj_{id} {{ {} table; }};", t(*table)).unwrap(),
-                Iterator { source, .. } => {
+                Iterator { source, class, .. } => {
                     writeln!(out, "struct obj_{id} {{").unwrap();
+                    if *class == Some(imre_analysis::ClassShape::Range) {
+                        out.push_str(" bool short_range;\n");
+                    }
                     for (i, &input) in source.inputs().iter().enumerate() {
                         writeln!(out, " {} source{i}; word index{i};", t(input)).unwrap();
-                        if p.types.get(input).mapping() {
+                        if p.types.get(input).iterator_checks_size() {
                             writeln!(out, " word size{i};").unwrap();
                         }
                     }
@@ -550,5 +553,24 @@ static inline void clear_{id}({id} r) {{
 }}"#
     )
     .unwrap();
+    if item.is_none() {
+        let zero = if packed {
+            "if (*pos==r->cap && r->has_zero) { ++*pos; *key=0; return true; }"
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            r#"static inline bool next_key_{id}({id} r,word *pos,{k} *key) {{
+    while (*pos<r->cap) {{
+        word i=(*pos)++;
+        if (slot_{id}(r,i)>=0) {{ *key=r->entries[i].key; return true; }}
+    }}
+    {zero}
+    return false;
+}}"#
+        )
+        .unwrap();
+    }
     Ok(())
 }

@@ -1,0 +1,149 @@
+//! Emit only the discriminants the program can observe. Class tokens
+//! normally have no payload. A caught error supplies its own class name.
+use super::*;
+use imre_analysis::{ClassTest, Kind};
+
+impl Emit<'_> {
+    fn logical(&self, x: &View, f: impl Fn(Kind, &View) -> ResultC<String>) -> ResultC<String> {
+        self.each(x, |arm| {
+            if let Layout::Nullable(c) = self.layout(arm.ty) {
+                let yes = f(Kind::Record(*c), arm)?;
+                let no = f(Kind::None, &View::new(Ty::NONE, "0"))?;
+                return Ok(format!("(({}) ? ({yes}) : ({no}))", arm.code));
+            }
+            let kind = self
+                .layout(arm.ty)
+                .exact_kind()
+                .ok_or_else(|| format!("no logical kind for {:?}", self.layout(arm.ty)))?;
+            f(kind, arm)
+        })
+    }
+
+    fn class_of(&self, x: &View, f: impl Fn(Kind, &View) -> ResultC<String>) -> ResultC<String> {
+        self.logical(x, |k, view| {
+            if k != Kind::Iterator {
+                return f(k.python_type().ok_or("missing logical class")?, view);
+            }
+            let Layout::Iterator {
+                class: Some(shape), ..
+            } = self.layout(view.ty)
+            else {
+                return Err("untracked cursor class".into());
+            };
+            let (first, second) = shape.alternatives();
+            let yes = f(first, view)?;
+            let Some(second) = second else { return Ok(yes) };
+            let no = f(second, view)?;
+            if yes == no {
+                return Ok(yes);
+            }
+            let cond = match shape {
+                imre_analysis::ClassShape::Range => format!("({})->short_range", view.code),
+                imre_analysis::ClassShape::Text => format!("ascii_text(({})->source0)", view.code),
+                imre_analysis::ClassShape::Fixed(_) => unreachable!(),
+            };
+            Ok(format!("({cond} ? ({yes}):({no}))"))
+        })
+    }
+
+    pub(super) fn type_of(&self, x: &View, dst: Ty) -> ResultC<String> {
+        if let Layout::Target(k, Ty::ERASED) = self.layout(dst)
+            && k.is_class()
+        {
+            return Ok("0".into());
+        }
+        self.class_of(x, |target, view| {
+            let token = if target == Kind::ExceptionType {
+                let name = format!("({}).name", view.code);
+                format!("(text){{{name},(word)strlen({name})}}")
+            } else {
+                "0".into()
+            };
+            let ty = match self.layout(dst) {
+                Layout::Target(class, _) if *class == target => dst,
+                Layout::Variant(arms) => {
+                    arms.iter()
+                        .find(|(a, _)| *a == target)
+                        .ok_or("missing class alternative")?
+                        .1
+                }
+                _ => return Err("incompatible result of type()".into()),
+            };
+            self.convert(&View::new(ty, token), dst)
+        })
+    }
+
+    pub(super) fn class_name(&self, x: &View) -> ResultC<String> {
+        self.logical(x, |k, arm| {
+            if k == Kind::ExceptionType {
+                return Ok(arm.code.clone());
+            }
+            let name = k.class_name(self.p.program).ok_or("class lacks a name")?;
+            Ok(format!("(text){{{},{}}}", quoted(name), name.len()))
+        })
+    }
+
+    pub(super) fn class_check(&self, x: &View, info: &View, subclass: bool) -> ResultC<String> {
+        if subclass {
+            self.logical(x, |subject, view| {
+                self.class_info(subject, view, info, true)
+            })
+        } else {
+            self.class_of(x, |class, view| self.class_info(class, view, info, false))
+        }
+    }
+
+    fn class_info(&self, subject: Kind, x: &View, info: &View, subclass: bool) -> ResultC<String> {
+        self.logical(info, |target, arm| {
+            if let Layout::Tuple(elements) = self.layout(arm.ty) {
+                let mut result = String::from("false");
+                for (i, &ty) in elements.iter().enumerate() {
+                    let element = View::new(ty, format!("({}).a{i}", arm.code));
+                    let check = self.class_info(subject, x, &element, subclass)?;
+                    write!(result, " || ({check})").unwrap();
+                }
+                return Ok(format!("({result})"));
+            }
+            let name = || format!("({}).{}", x.code, if subclass { "p" } else { "name" });
+            let base = || format!("({}).p", arm.code);
+            let error = |msg: &str| format!("(fail(\"TypeError\",{}),false)", quoted(msg));
+            Ok(
+                match self.p.analysis.hierarchy.check(subject, target, true) {
+                    ClassTest::Known(b) => b.to_string(),
+                    ClassTest::DerivedFrom(c) => unwind::predicate(&name(), |kind| kind.is_a(c)),
+                    ClassTest::BaseOf(c) => unwind::predicate(&base(), |kind| c.is_a(kind)),
+                    ClassTest::Dynamic => dynamic_error_test(&name(), &base()),
+                    ClassTest::InvalidSubject => error("issubclass() arg 1 must be a class"),
+                    ClassTest::InvalidTarget if subclass => {
+                        error("issubclass() arg 2 must be a class, a tuple of classes, or a union")
+                    }
+                    ClassTest::InvalidTarget => {
+                        error("isinstance() arg 2 must be a type, a tuple of types, or a union")
+                    }
+                    ClassTest::Unknown => {
+                        return Err(format!("unresolved runtime class of {subject:?}"));
+                    }
+                },
+            )
+        })
+    }
+}
+
+/// Two independently selected exception types require the ancestor
+/// relation. Emit only if this operation is live in the output program.
+fn dynamic_error_test(name: &str, base: &str) -> String {
+    let mut test = format!("(!strcmp({name},{base})");
+    for &kind in ErrorClass::ALL {
+        if ErrorClass::ALL.iter().any(|k| k.parent() == Some(kind)) {
+            let pred = unwind::predicate(name, |k| k != kind && k.is_a(kind));
+            write!(
+                test,
+                " || (!strcmp({base},{}) && ({pred}))",
+                quoted(kind.name())
+            )
+            .unwrap();
+        }
+    }
+    test.push(')');
+    test
+}

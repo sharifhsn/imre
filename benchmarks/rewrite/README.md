@@ -1091,3 +1091,32 @@ In wrap64 the corresponding numbers were 1,697.066, 1,665.954 and
 1,934.710. Execution and wall wins were identical, 14/24 and 13/24
 against the predecessor, 16/24 and 21/24 against Codon. CPU 0 was
 substantially slower during this trial. Do not pool its times with CPU 4.
+
+### Class observations on unmodified Black
+
+[Six interleaved pairs](black-class-graph.json) on CPU 4 with the edit
+profile compare the synchronous exception build (the local precursor
+of `12365fcff` before sparse context validation was moved to a separate
+loop) with the class-observation build. Use `black_graph.py` as above
+with `--rounds 6` and `--stdlib` pointing to the Python 3.14.5 source
+library. The JSON includes executable and source fingerprints. Both
+graphs failed to compile. The harness reported different facts and
+diagnostics and exited 1 after writing all samples, as required by its
+equivalence check.
+
+| Median or graph count | Earlier | Class observations |
+| --- | ---: | ---: |
+| Live functions | 341 | 359 |
+| Live blocks | 1,425 | 1,580 |
+| Diagnostics | 1,016 | 931 |
+| Frontend ms | 2,829.9 | 2,956.7 |
+| Verification ms | 546.9 | 539.8 |
+| Analysis ms | 2,286.1 | 2,365.3 |
+| Process ms | 5,791.2 | 6,055.7 |
+| Peak RSS KiB | 191,164 | 192,798 |
+
+The new analysis does more work. The 4.6% increase in median process
+time includes host contention from separate builds and tests on other
+cores. This experiment establishes coverage and cost together. It
+does not isolate the cost of an individual compiler pass or measure
+formatter throughput.

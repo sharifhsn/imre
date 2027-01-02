@@ -104,6 +104,7 @@ pub enum Layout {
     },
     Range(Ty),
     Iterator {
+        class: Option<imre_analysis::ClassShape>,
         source: Traversal,
         item: Ty,
     },
@@ -310,8 +311,8 @@ pub enum Occupancy {
 }
 
 impl Layout {
-    pub fn mapping(&self) -> bool {
-        matches!(self, Self::Dict(..) | Self::DictView { .. })
+    pub fn iterator_checks_size(&self) -> bool {
+        matches!(self, Self::Dict(..) | Self::DictView { .. } | Self::Set(_))
     }
     pub fn table(&self) -> Option<(Ty, Option<Ty>, Occupancy)> {
         Some(match *self {

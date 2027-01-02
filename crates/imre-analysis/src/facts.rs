@@ -179,6 +179,7 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     /// Mapping allocations whose key order can be observed by a live consumer.
     pub ordered: BTreeSet<Site>,
+    pub cursor_classes: BTreeMap<Site, crate::ClassShape>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
     pub projections: BTreeMap<Site, Projection>,
     pub sections: BTreeMap<Site, Section>,
@@ -211,6 +212,7 @@ impl Analysis {
             calls: crate::CallGraph::default(),
             frames,
             ordered: BTreeSet::new(),
+            cursor_classes: BTreeMap::new(),
             adapters: BTreeMap::new(),
             projections: BTreeMap::new(),
             sections: BTreeMap::new(),
@@ -240,7 +242,6 @@ impl Analysis {
     pub fn singleton(&self, kind: Kind) -> bool {
         match kind {
             Kind::Function(f) => self.unique_functions.contains(&f),
-            Kind::Native(_) => true,
             _ => kind.singleton(),
         }
     }

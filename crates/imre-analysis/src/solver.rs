@@ -2,6 +2,7 @@ use crate::{Analysis, Fact, Kind, Observation as Obs, Place, Site};
 use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Symbol, Term, Unwind, Value};
 mod comparison;
 mod dependencies;
+mod predicate;
 mod protocol;
 mod sequence;
 use dependencies::{Dependencies, Queue};
@@ -423,6 +424,7 @@ impl<'a> Solver<'a> {
         let f = self.current.function;
         let target = body.target(edge);
         self.out.frames[f.index()].edges[edge.index()] = true;
+        let guard = test.and_then(|(condition, truth)| self.class_guard(body, condition, truth));
         for (&input, &param) in body.inputs(edge).iter().zip(body.params(target)) {
             let mut fact = self.operand(input);
             if let Some((condition, truth)) = test {
@@ -434,6 +436,9 @@ impl<'a> Solver<'a> {
                     condition,
                     truth,
                 );
+            }
+            if let Some(g) = &guard {
+                g.refine(&self.out.hierarchy, body, input, &mut fact);
             }
             self.publish(Key::Value(self.site(param)), &fact);
         }

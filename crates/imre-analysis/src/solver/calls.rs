@@ -340,11 +340,40 @@ impl Solver<'_> {
         Fact::of(Kind::None)
     }
 
+    fn type_of(&mut self, site: Site, x: &Fact) -> Fact {
+        let Some(tags) = x.kinds.as_slice() else {
+            return Fact::unknown();
+        };
+        let mut out = Fact::default();
+        for &k in tags {
+            if k == Kind::Iterator {
+                out.join(&self.cursor_types(site, x), false, self.out.policy.wrap());
+                continue;
+            }
+            let Some(class) = k.python_type() else {
+                return self.unknown(site, format!("unresolved Python type for {k:?}"));
+            };
+            out.join(&Fact::of(class), false, self.out.policy.wrap());
+        }
+        out
+    }
+
     fn builtin(&mut self, site: Site, b: Builtin, args: &[Fact]) -> Fact {
         use Builtin::*;
         let wrap = self.out.policy.wrap();
         let int = || Fact::int(Interval::full(wrap));
         match b {
+            Object if args.is_empty() => {
+                self.effect(Obs::Allocate(site));
+                Fact::object(Kind::Object, site)
+            }
+            Type if args.len() == 1 => self.type_of(site, &args[0]),
+            IsInstance | IsSubclass if args.len() == 2 => {
+                if b == IsInstance && args[0].has(Kind::Iterator) {
+                    self.cursor_types(site, &args[0]);
+                }
+                self.check_class(&args[0], &args[1], b == IsSubclass)
+            }
             SysException if args.is_empty() => {
                 let mut value = Fact::of(Kind::Exception);
                 if self
@@ -474,7 +503,7 @@ impl Solver<'_> {
                 self.items(&args[0]);
                 Fact::boolean(None)
             }
-            Bool | IsFinite | IsInstance => Fact::boolean(None),
+            Bool | IsFinite => Fact::boolean(None),
             Str | Repr | Ascii => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)

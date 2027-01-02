@@ -102,6 +102,8 @@ pub enum Builtin {
     Error(crate::ErrorClass),
     Print,
     Object,
+    Ellipsis,
+    NotImplemented,
     Range,
     Len,
     Int,
@@ -136,6 +138,7 @@ pub enum Builtin {
     Id,
     Type,
     IsInstance,
+    IsSubclass,
     Argv,
     SysException,
     Time,
@@ -197,6 +200,8 @@ impl Builtin {
         Some(match name {
             "print" => Print,
             "object" => Object,
+            "Ellipsis" => Ellipsis,
+            "NotImplemented" => NotImplemented,
             "range" => Range,
             "len" => Len,
             "int" => Int,
@@ -231,7 +236,33 @@ impl Builtin {
             "id" => Id,
             "type" => Type,
             "isinstance" => IsInstance,
+            "issubclass" => IsSubclass,
             _ => Error(crate::ErrorClass::named(name)?),
+        })
+    }
+
+    /// Callable constructors that are themselves class objects. Other
+    /// functions, including repr and len, are invalid classinfo targets.
+    pub fn class_name(self) -> Option<&'static str> {
+        use Builtin::*;
+        Some(match self {
+            Error(e) => e.name(),
+            Object => "object",
+            Type => "type",
+            Bool => "bool",
+            Int => "int",
+            Float => "float",
+            Str => "str",
+            Bytes => "bytes",
+            Range => "range",
+            List => "list",
+            Tuple => "tuple",
+            Slice => "slice",
+            Set => "set",
+            Dict => "dict",
+            Enumerate => "enumerate",
+            Zip => "zip",
+            _ => return None,
         })
     }
 

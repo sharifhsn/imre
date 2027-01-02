@@ -151,6 +151,13 @@ pub enum Member {
 pub enum Kind {
     Unbound,
     Exception,
+    /// A class selected by the tag of a caught exception.
+    ExceptionType,
+    /// A Python class lacking a named constructor in builtins.
+    Implicit(crate::Implicit),
+    Object,
+    Ellipsis,
+    NotImplemented,
     None,
     Bool,
     Int,
@@ -186,6 +193,9 @@ impl Kind {
     /// A record may define __call__ on its class and needs resolution.
     pub fn noncallable(self) -> Option<&'static str> {
         Some(match self {
+            Self::Object => "object",
+            Self::Ellipsis => "ellipsis",
+            Self::NotImplemented => "NotImplementedType",
             Self::None => "NoneType",
             Self::Bool => "bool",
             Self::Int => "int",
@@ -212,7 +222,14 @@ impl Kind {
     pub fn singleton(self) -> bool {
         matches!(
             self,
-            Self::Module(_) | Self::ModuleRegistry | Self::Namespace(_) | Self::Class(_)
+            Self::Module(_)
+                | Self::ModuleRegistry
+                | Self::Namespace(_)
+                | Self::Class(_)
+                | Self::Native(_)
+                | Self::Implicit(_)
+                | Self::Ellipsis
+                | Self::NotImplemented
         )
     }
     pub fn integer(self) -> bool {
@@ -326,7 +343,11 @@ impl Fact {
     pub fn truth(&self) -> Option<bool> {
         match self.kind()? {
             Kind::None => Some(false),
-            Kind::Exception => Some(true),
+            Kind::Exception
+            | Kind::ExceptionType
+            | Kind::Implicit(_)
+            | Kind::Ellipsis
+            | Kind::Object => Some(true),
             Kind::Int | Kind::Bool => {
                 if self.interval.excludes(0) {
                     Some(true)

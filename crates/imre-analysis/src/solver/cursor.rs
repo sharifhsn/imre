@@ -129,3 +129,73 @@ impl Solver<'_> {
         Fact::object(Kind::Iterator, site)
     }
 }
+
+impl Solver<'_> {
+    fn cursor_class(&mut self, root: Site) -> Option<crate::ClassShape> {
+        use crate::{ClassShape as S, Implicit as I};
+        use imre_ir::Builtin;
+        if let Some(adapter) = self.out.adapters.get(&root) {
+            return Some(S::Fixed(Kind::Native(match adapter {
+                Adapter::Zip(_) => Builtin::Zip,
+                Adapter::Enumerate => Builtin::Enumerate,
+            })));
+        }
+        let source = self.read(Place::IteratorSource(root));
+        let fixed = match source.kind()? {
+            Kind::Bytes => I::BytesIterator,
+            Kind::List | Kind::Argv => I::ListIterator,
+            Kind::Tuple(_) => I::TupleIterator,
+            Kind::Set => I::SetIterator,
+            Kind::Dict => I::DictIterator(crate::ProjectionKind::Keys),
+            Kind::DictView(view) => I::DictIterator(view),
+            Kind::Str => {
+                if let Some(name) = source.text() {
+                    I::TextIterator {
+                        ascii: self.p.name(name).is_ascii(),
+                    }
+                } else {
+                    return Some(S::Text);
+                }
+            }
+            Kind::Range => {
+                // range(stop) with a machine-sized stop has unit stride.
+                // All other forms may select CPython's long cursor.
+                for &site in source.sites.as_slice()? {
+                    let body = &self.p.function(site.function).body;
+                    let &[_, stop] = body.args(site.value) else {
+                        return Some(S::Range);
+                    };
+                    let key = Site::new(site.function, stop);
+                    self.watch(super::Key::Value(key));
+                    if !self.out.value(key).interval.word() {
+                        return Some(S::Range);
+                    }
+                }
+                I::RangeIterator { long: false }
+            }
+            _ => return None,
+        };
+        Some(S::Fixed(Kind::Implicit(fixed)))
+    }
+
+    pub(super) fn cursor_types(&mut self, site: Site, x: &Fact) -> Fact {
+        let Some(roots) = x.sites.as_slice() else {
+            return self.unknown(site, "unbounded observed cursor origins");
+        };
+        let mut result = Fact::default();
+        for &root in roots {
+            if !self.out.value(root).has(Kind::Iterator) {
+                continue;
+            }
+            let Some(shape) = self.cursor_class(root) else {
+                return self.unknown(site, "unresolved observed cursor class");
+            };
+            self.out.cursor_classes.insert(root, shape);
+            let (a, b) = shape.alternatives();
+            for k in std::iter::once(a).chain(b) {
+                result.join(&Fact::of(k), false, self.out.policy.wrap());
+            }
+        }
+        result
+    }
+}

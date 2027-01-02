@@ -10,6 +10,7 @@ impl Emit<'_> {
         match self.layout(x.ty) {
             Layout::Range(_)
             | Layout::List(..)
+            | Layout::Set(_)
             | Layout::Dict(..)
             | Layout::DictView { .. }
             | Layout::Tuple(_)
@@ -50,6 +51,10 @@ impl Emit<'_> {
             Layout::List(elem, _) => {
                 let apply = emit(*elem, format!("({s})->data[i]"))?;
                 writeln!(out, " for(word i=0;i<{};i++) {{ {apply} }}", limit()?).unwrap();
+            }
+            Layout::Set(key) => {
+                let apply = emit(*key, "key".into())?;
+                writeln!(out," word pos=0; {} key; for(word i=0;next_key_{}({s},&pos,&key);++i) {{ {apply} }}",t(*key),t(x.ty)).unwrap();
             }
             Layout::Dict(..) | Layout::DictView { .. } => {
                 let item = self.mapping_item(x, "i")?;

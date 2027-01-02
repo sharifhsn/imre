@@ -12,6 +12,16 @@ impl Emit<'_> {
                 Ty::FLOAT => format!("print_float({s})"),
                 Ty::BYTES => format!("print_text(quote_bytes({s}))"),
                 Ty::TEXT => format!("print_text({s})"),
+                _ if matches!(
+                    self.layout(x.ty),
+                    Layout::Target(
+                        imre_analysis::Kind::Ellipsis | imre_analysis::Kind::NotImplemented,
+                        _
+                    )
+                ) =>
+                {
+                    format!("print_text({})", self.formatted(Presentation::Str, x)?)
+                }
                 Ty::EXCEPTION => format!("print_text(({s}).detail)"),
                 _ => return Err(format!("no print support for {:?}", self.layout(x.ty))),
             })
@@ -82,6 +92,10 @@ impl Emit<'_> {
         }
         let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
         Ok(match (b, args) {
+            (Type, [x]) => self.type_of(x, ty)?,
+            (Object, []) if self.p.types.payload(ty).empty() => "0".into(),
+            (Object, []) => "fresh_object()".into(),
+            (IsInstance | IsSubclass, [x, info]) => self.class_check(x, info, b == IsSubclass)?,
             (Error(k), []) => unwind::error(k, "(text){\"\",0}"),
             (Error(k), [x]) => {
                 let mode = if k == ErrorClass::KeyError {

@@ -193,6 +193,28 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("unpacking lacks an exact size".into()));
                             }
                         }
+                        Action::Metadata(m) => {
+                            let Op::Get(n) = body.op(v) else {
+                                return Err(err("metadata without an attribute".into()));
+                            };
+                            let source = frame.fact(args[0]);
+                            if imre_analysis::Metadata::resolve(p.program.name(n), source)
+                                != Some(*m)
+                                || !m.covers(a, source, frame.fact(v))
+                            {
+                                return Err(err("inconsistent intrinsic class metadata".into()));
+                            }
+                        }
+                        Action::Native(imre_ir::Builtin::Type)
+                            if args.len() == 2
+                                && !imre_analysis::Metadata::Class.covers(
+                                    a,
+                                    frame.fact(args[1]),
+                                    frame.fact(v),
+                                ) =>
+                        {
+                            return Err(err("inconsistent type() alternatives".into()));
+                        }
                         Action::ActiveError
                             if body.op(v) != Op::ActiveError
                                 || inst.ty != Ty::EXCEPTION
@@ -284,13 +306,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             conditional,
                         } => {
                             let m = &p.program.modules[module];
-                            if p.bodies[m.init.index()].is_none() || inst.ty != Ty::ERASED {
+                            if p.bodies[m.init.index()].is_none() {
                                 return Err(err("module has no native initializer".into()));
+                            }
+                            // Import tokens need their logical identity for type() and
+                            // is, even though a module carries no dynamic payload.
+                            if p.types.get(inst.ty)
+                                != &Layout::Target(Kind::Module(*module), Ty::ERASED)
+                            {
+                                return Err(err("import does not produce its module token".into()));
                             }
                             if let Some((parent, leaf)) = m.parent {
                                 let place = Place::Global(parent, leaf);
-                                if p.slots.get(&place) != Some(&Ty::ERASED) || !p.needs_flag(place)
-                                {
+                                if p.slots.get(&place) != Some(&inst.ty) || !p.needs_flag(place) {
                                     return Err(err(
                                         "submodule publication requires a distinct binding".into(),
                                     ));
@@ -769,9 +797,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Iterator => {
                             use crate::Traversal;
                             use imre_analysis::Adapter;
-                            let Layout::Iterator { source, item } = p.types.get(inst.ty) else {
+                            let Layout::Iterator {
+                                source,
+                                item,
+                                class,
+                            } = p.types.get(inst.ty)
+                            else {
                                 return Err(err("invalid iterator storage".into()));
                             };
+                            if let Some(obs) = a.cursor_classes.get(&site)
+                                && class.is_none_or(|c| c.combine(*obs) != Some(c))
+                            {
+                                return Err(err("cursor loses an observable class".into()));
+                            }
                             let lanes = match (a.adapters.get(&site), source) {
                                 (None, Traversal::Sequence(_)) => &args[args.len() - 1..],
                                 (Some(Adapter::Zip(n)), Traversal::Zip(inputs))

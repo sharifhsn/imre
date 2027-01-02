@@ -24,6 +24,261 @@ def lines(*rows):
 
 
 SAME = {
+    "cursor-set": """
+        s={0,1,-4,5,6,7,8,9,10,120,421,0,-4}
+        print(sum(s),len(s),all(s),any(s))
+        copy=list(s)
+        print(len(copy),sum(copy),sum(set(s)))
+        s.clear()
+        print(sum(s),len(s))
+        for i in range(100):
+            s.add(i)
+        print(sum(s),len(list(s)))
+        print(sum({0}),sum({1}),sum({10,0}))
+    """,
+    "cursor-set-checked": """
+        s={"a","b","c"}
+        it=iter(s)
+        print(next(it) in s)
+        s.add("d")
+        for n in range(2):
+            try: print(next(it))
+            except RuntimeError as e:print(e)
+        empty=iter(s)
+        for x in empty: pass
+        s.add("e")
+        print(next(empty, "end"))
+    """,
+    "cursor-set-zip": """
+        print(sum({1,2,3}))
+        total=0
+        for i,n in enumerate({0,1,2,3,4,5}):
+            total+=i+n
+        print(total)
+        print(sum(list({False,True})))
+    """,
+    "type-iterator": """
+        print(type(iter(b"")).__name__, type(iter("")).__name__, type(iter("ü")).__name__)
+        print(type(iter([])).__name__,type(iter(())).__name__,type(iter(set())).__name__)
+        print(type(iter({})).__name__,type(iter({}.keys())).__name__)
+        print(type(iter({}.items())).__name__,type(iter({}.values())).__name__)
+        print(type(iter(zip())) is zip, type(iter(enumerate([]))) is enumerate)
+        print(type(iter({})) is type(iter({}.keys())),type(range(4)).__name__)
+    """,
+    "type-text-iterator": """
+        def test(s):
+            it=iter(s)
+            cls=type(it)
+            print(cls.__name__,isinstance(it,type(iter(""))),it.__class__ is cls)
+            print(next(it,"empty"))
+            print(type(it).__name__,isinstance(it,cls))
+        for x in ["abc","ϕ","aé",""]:
+            test(x)
+    """,
+    "type-range-observed": """
+        def f(start,stop,step):
+            it=iter(range(start,stop,step))
+            old=type(it)
+            print(old.__name__,isinstance(it,type(iter(range(1)))))
+            print(next(it,None))
+            print(it.__class__.__name__,old is type(it),isinstance(it,old))
+        big=9223372036854775807
+        f(0,10,3)
+        f(0,0,-1)
+        f(big-1,big,3)
+        f(-big,-big-1,-4)
+        f(-big-1,big,1)
+        f(0,-3,-big-1)
+    """,
+    "type-iterator-name": """
+        import sys
+        for i in range(3):
+            x=iter(range(i))
+            print(x.__class__.__name__,type(x) is type(iter(range(10))))
+        print(type(sys.implementation).__name__)
+    """,
+    "type-view": """
+        print(type({}.keys()).__name__,type({}.values()).__name__,type({}.items()).__name__)
+        print(type({}.keys()) is type({}.items()))
+    """,
+    "type-instance-refine": """
+        class Base:
+            def size(self):return 99
+        class First(Base):pass
+        class Second(Base):
+            def size(self):return 42
+        for v in [First(),3,Second(),9]:
+            if isinstance(v,Base):
+                print(v.size())
+            else:
+                print(v+1)
+    """,
+    "type-exact-refine": """
+        for v in [1,True,"hello"]:
+            if type(v) is int:
+                print(v+2)
+            elif str is type(v):
+                print(v.startswith("h"))
+            else:
+                print(not v)
+    """,
+    "type-tuple-refine": """
+        def run(check, value):
+            alias=value
+            if check(value, (int,(float,))):
+                print(alias+2)
+            else:
+                print(alias.startswith("q"))
+        for x in [42,1.5,"qwerty"]:
+            run(isinstance,x)
+    """,
+    "type-negated-refine": """
+        class Item:
+            def score(self):return 3
+        for obj in [Item(),7]:
+            if type(obj) is not Item:
+                print(obj+1)
+            else:
+                print(obj.score())
+    """,
+    "type-subclass-refine": """
+        class A:
+            value=3
+        class B(A):pass
+        class Other:
+            label="other"
+        for cls in [B,Other]:
+            if issubclass(cls,A):
+                print(cls.value)
+            else:
+                print(cls.label)
+    """,
+    "type-known-unreachable": """
+        class A:pass
+        def f(x):
+            if isinstance(x, (A,str)):
+                return mystery(x)
+            if issubclass(type(x),int):return x+1
+            return missing(x)
+        print(f(41))
+    """,
+    "type-late-identity": """
+        def test(x):
+            t=type(x)
+            if t is float: print("float")
+            elif t is bool: print("bool")
+            elif t is int: print("integer")
+            else: print("other")
+        for x in [False,1,2.3,None]:test(x)
+    """,
+    "type-scalars": """
+        print(type(True) is bool,isinstance(True,int),isinstance(1,bool))
+        print(type(1) is int,type(1.5) is float,type(False) is int)
+        print(isinstance(b"t",bytes),isinstance("t",str),type(()) is tuple,type([]) is list)
+        print(type({}) is dict,type({1}) is set,type(slice(1)) is slice,type(range(3)) is range)
+        print(type(1).__name__,type(None).__name__,isinstance(None,type(None)))
+        print(type(1)("35")+1,issubclass(bool,int),issubclass(int,bool))
+    """,
+    "type-hierarchy": """
+        class Base: pass
+        class Left(Base): pass
+        class Right(Base): pass
+        class Child(Left,Right): pass
+        x=Child()
+        print(type(x).__name__,type(x) is Child,x.__class__ is Child,type(Child) is type)
+        print(issubclass(Child,Right),issubclass(Base,Child),isinstance(x,Base))
+        print(isinstance(x,(int,(str,Right))),isinstance(x,type),isinstance(Child,type),isinstance(x,object))
+        print(issubclass(type,type),issubclass(type,object),isinstance(int,type),isinstance(str,object))
+    """,
+    "type-select": """
+        import sys
+        a = 9 if len(sys.argv)>0 else "f"
+        print(type(a).__name__,type(a) is int,isinstance(a,(str,int)),isinstance(a,float))
+        cls=str if len(sys.argv)>1 else int
+        print(isinstance(a,cls),issubclass(cls,object),cls.__name__,type(cls) is type)
+        for x in [True, 2, "a", None]:
+            print(type(x).__name__,type(x) is int,isinstance(x,(int,str)))
+    """,
+    "type-optional": """
+        class Box:pass
+        def show(obj):
+            print(obj.__class__.__name__,type(obj) is Box, isinstance(obj,Box))
+        for a in [Box(), None]:
+            show(a)
+    """,
+    "type-identity": """
+        def make(): return object()
+        a=make()
+        b=a
+        c=make()
+        print(a is b,a is c,a==c,b!=c,type(a) is object,isinstance(a, object),type(a).__name__)
+        for i in range(4):
+            current=make()
+            print(current is a)
+            a=current
+    """,
+    "type-singletons": """
+        from builtins import Ellipsis as dots
+        print(... is dots, ... is Ellipsis, ... is not None)
+        print(type(...).__name__,type(NotImplemented).__name__,...,NotImplemented)
+        print(str(...),repr(NotImplemented),bool(...))
+        try:print(bool(NotImplemented))
+        except TypeError as e: print(e)
+        Ellipsis=None
+        print(... is Ellipsis, ... is dots)
+    """,
+    "type-functions": """
+        import sys
+        def f():pass
+        class A:
+            def bound(self):return 1
+        print(type(A.bound).__name__,type(A().bound).__name__,type(f).__name__)
+        print(type(len).__name__,type([1].append).__name__,type(sys).__name__)
+        print(isinstance(f,type(A.bound)),isinstance(len,type(sys.exception)))
+    """,
+    "type-invalid": """
+        print(isinstance(1,(int,4)),issubclass(int,(int,4)),issubclass(3,()))
+        try: print(isinstance(1,(str,4,int)))
+        except TypeError as e:print(e)
+        try: print(isinstance(1,len))
+        except TypeError as e:print(e)
+        try: print(issubclass(3,()))
+        except TypeError as e:print(e)
+        try: print(issubclass(3,int))
+        except TypeError as e:print(e)
+        try: print(issubclass(int,2))
+        except TypeError as e:print(e)
+    """,
+    "type-exception": """
+        for i in range(2):
+            try:
+                if i==0: raise IndexError("index")
+                raise KeyError("key")
+            except LookupError as e:
+                print(type(e).__name__,e.__class__ is IndexError,type(e) is KeyError)
+                print(isinstance(e,IndexError),isinstance(e,LookupError),isinstance(e,Exception))
+                cls=type(e)
+                print(issubclass(cls,KeyError),issubclass(IndexError,cls),issubclass(cls,cls))
+                print(type(cls) is type,isinstance(cls,type),e.__class__ is cls)
+        print(issubclass(KeyError, LookupError),issubclass(BaseException,Exception))
+    """,
+    "type-shadow": """
+        import builtins
+        def check(isinstance,type):
+            print(isinstance("4"),type("6"))
+        check(int,int)
+        print(builtins.isinstance("4",str),builtins.type("6") is str)
+    """,
+    "type-evaluation": """
+        def source():
+            print("value")
+            return 1
+        def test():
+            print("class")
+            return int
+        print(type(source()) is int)
+        print(isinstance(source(),(test(),test())))
+    """,
     "exception-scoped-recursion": """
         import sys
         def outer(n):
@@ -2863,6 +3118,18 @@ def signed_order():
 
 
 CASES = {
+    "type-wide-range-cursor": (
+        """
+        big=1<<1000
+        for start,stop,step in [(0,big,1),(big,0,-1),(0,1,big),(big,big,1)]:
+            try:
+                it=iter(range(start,stop,step))
+                print(type(it).__name__)
+            except ValueError: print("zero")
+        """,
+        (),
+        lines(*[("range_iterator",),("range_iterator",),("zero",),("range_iterator",)]),
+    ),
     "table-float-wide": (
         """
         keys={2**99,-2**63,0}

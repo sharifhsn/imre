@@ -35,18 +35,29 @@ impl Emit<'_> {
                     _=>return Ok("(fail(\"TypeError\",\"catching classes that do not inherit from BaseException is not allowed\"),false)".into()),
                 }
             }
-            // Emit only the smaller side of a closed set. Common broad
-            // handlers need at most a handful of exclusions.
-            let (matched,other):(Vec<_>,Vec<_>)=ErrorClass::ALL.iter().copied().partition(|&kind|names.iter().any(|&k|kind.is_a(k)));
-            let invert=other.len()<matched.len();
-            let keys=if invert{other}else{matched};
-            if keys.is_empty(){return Ok(invert.to_string());}
-            let tests=keys.iter().map(|k|format!("!strcmp(({}).name,{})",ex.code,quoted(k.name()))).collect::<Vec<_>>().join(" || ");
-            Ok(format!("{}({tests})",if invert{"!"}else{""}))
+            Ok(predicate(&format!("({}).name",ex.code),|kind|names.iter().any(|&k|kind.is_a(k))))
         })
     }
 }
 
 pub(super) fn error(kind: ErrorClass, message: &str) -> String {
     format!("make_error({},{message})", quoted(kind.name()))
+}
+
+/// Compare the smaller side of a closed set. A broad check often needs
+/// only a few exclusions. Both handlers and class predicates use this.
+pub(super) fn predicate(name: &str, accepts: impl Fn(ErrorClass) -> bool) -> String {
+    let (matched, other): (Vec<_>, Vec<_>) =
+        ErrorClass::ALL.iter().copied().partition(|&k| accepts(k));
+    let invert = other.len() < matched.len();
+    let keys = if invert { other } else { matched };
+    if keys.is_empty() {
+        return invert.to_string();
+    }
+    let tests = keys
+        .iter()
+        .map(|k| format!("!strcmp({name},{})", quoted(k.name())))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    format!("{}({tests})", if invert { "!" } else { "" })
 }

@@ -56,6 +56,13 @@ static inline word signed_bits(bits u) {
     memcpy(&result, &u, sizeof(result));
     return result;
 }
+// A fieldless object has no addressable storage in the source language.
+// Allocate a distinct identity only in code using this constructor.
+static inline word fresh_object(void) {
+    static bits serial;
+    if (serial==UINT64_MAX) fail("MemoryError","object identity space exhausted");
+    return signed_bits(++serial);
+}
 static inline word add64(word a, word b) { return signed_bits((bits)a + (bits)b); }
 static inline word sub64(word a, word b) { return signed_bits((bits)a - (bits)b); }
 static inline word mul64(word a, word b) { return signed_bits((bits)a * (bits)b); }
@@ -71,6 +78,18 @@ static inline bits range_count(word start,word stop,word step) {
     bits distance=step>0 ? (bits)stop-(bits)start : (bits)start-(bits)stop;
     bits stride=step>0 ? (bits)step : 0-(bits)step;
     return (distance-1)/stride+1;
+}
+// CPython's visible cursor class depends on the conservative one-past
+// bound at creation. Advancing the cursor must never change this decision.
+static inline bool short_range(word start,word stop,word step) {
+    bits n=range_count(start,stop,step);
+    if (!n) return true;
+    if (n>INT64_MAX) return false;
+    return step>0 ? stop<=INT64_MAX-(step-1) : stop>=INT64_MIN+(-1-step);
+}
+static inline bool ascii_text(text s) {
+    for (word i=0;i<s.n;i++) if ((unsigned char)s.p[i]>=128) return false;
+    return true;
 }
 static inline word range_length(word start, word stop, word step) {
     bits n=range_count(start,stop,step);

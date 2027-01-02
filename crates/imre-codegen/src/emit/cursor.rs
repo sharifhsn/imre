@@ -12,7 +12,7 @@ impl Emit<'_> {
     }
 
     pub(super) fn iterator(&self, args: &[View], dst: &View, out: &mut String) -> ResultC<()> {
-        let Layout::Iterator { source, .. } = self.layout(dst.ty) else {
+        let Layout::Iterator { source, class, .. } = self.layout(dst.ty) else {
             return Err("expected an iterator".into());
         };
         let v = &dst.code;
@@ -46,17 +46,33 @@ impl Emit<'_> {
                 .unwrap();
             }
             writeln!(out, " {v}->source{i}={};", self.convert(lane, ty)?).unwrap();
-            if self.layout(ty).mapping() {
+            if self.layout(ty).iterator_checks_size() {
                 let source = View::new(ty, format!("{v}->source{i}"));
                 writeln!(out, " {v}->size{i}={};", self.length(&source)?).unwrap();
             }
+        }
+        if let Some(imre_analysis::ClassShape::Range) = class {
+            let Traversal::Sequence(input) = source else {
+                return Err("invalid range iterator".into());
+            };
+            let src = format!("{v}->source0");
+            let check = match self.layout(*input) {
+                Layout::Range(Ty::WORD) => {
+                    format!("short_range({src}.start,{src}.stop,{src}.step)")
+                }
+                Layout::Range(Ty::INTEGER) => format!(
+                    "fits({src}.start)&&fits({src}.stop)&&fits({src}.step)&&short_range({src}.start.w,{src}.stop.w,{src}.step.w)"
+                ),
+                _ => return Err("invalid range iterator input".into()),
+            };
+            writeln!(out, " {v}->short_range={check};").unwrap();
         }
         Ok(())
     }
 
     pub(super) fn cursor_helpers(&self, out: &mut String) -> ResultC<()> {
         for (ty, layout) in self.p.types.rows() {
-            let Layout::Iterator { source, item } = layout else {
+            let Layout::Iterator { source, item, .. } = layout else {
                 continue;
             };
             let cursor = t(ty);
@@ -116,6 +132,14 @@ impl Emit<'_> {
                 } else {
                     writeln!(out, " {s}.start=int_add({s}.start,{s}.step);").unwrap();
                 }
+            }
+            Layout::Set(key) => {
+                let next = value(*key, format!("key{lane}"))?;
+                writeln!(out,r#" if (!{s}) return step;
+ if (x->size{lane}!={s}->n) {{ x->size{lane}=-1; fail("RuntimeError","Set changed size during iteration"); }}
+ {} key{lane};
+ if (!next_key_{}({s},&{i},&key{lane})) {{ {s}=NULL; return step; }}
+ {v}={next};"#,t(*key),t(input)).unwrap();
             }
             Layout::Dict(..) | Layout::DictView { .. } => {
                 let source = View::new(input, &s);

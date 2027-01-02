@@ -1502,3 +1502,51 @@ fn lexical_binding_cuts_ambient_dependency_even_inside_a_recursive_component() {
         a.calls.component(Func::at(2))
     );
 }
+
+#[test]
+fn class_guards_refine_both_edges_and_distinguish_exact_classes() {
+    let p = program(
+        "def f(x):\n if type(x) is int: return x+1\n if isinstance(x,int): return 20\n return 30\nfor obj in [True,1,'s']: print(f(obj))",
+    );
+    let a = solve(&p, Integers::Python);
+    let f = a.frame(Func::at(1));
+    let b = &p.function(Func::at(1)).body;
+    let add = b
+        .values()
+        .find(|&v| b.op(v) == Op::Binary(Binary::Add))
+        .unwrap();
+    assert_eq!(f.fact(b.args(add)[0]).kind(), Some(Kind::Int));
+    assert!(f.result.interval.min.is_some_and(|v| v == 2));
+    assert_eq!(f.result.interval.max, Some(30));
+}
+
+#[test]
+fn class_observations_enable_only_required_cursor_and_object_state() {
+    use imre_layout::{Layout, Ty};
+    let p = program(
+        "x=object()\nprint(type(x).__name__)\ny=object()\nprint(y==object())\nit=iter(range(10))\nprint(next(it))\nother=iter(range(1,30,3))\nprint(type(other).__name__)",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    for payload in [Ty::WORD, Ty::ERASED] {
+        assert!(
+            plan.types
+                .lookup(&Layout::Target(Kind::Object, payload))
+                .is_some()
+        );
+    }
+    let shapes = plan
+        .types
+        .rows()
+        .filter_map(|(_, l)| {
+            if let Layout::Iterator { class, .. } = l {
+                Some(*class)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert!(shapes.contains(&None));
+    assert!(shapes.contains(&Some(ClassShape::Range)));
+    assert_eq!(a.cursor_classes.len(), 1);
+}

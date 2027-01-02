@@ -48,7 +48,7 @@ impl Solver<'_> {
                 literal: Some(crate::Literal::Text(s)),
                 ..Fact::of(Kind::Str)
             },
-            Op::Builtin(b) => Fact::of(Kind::Native(b)),
+            Op::Builtin(b) => Fact::of(Kind::builtin(b)),
             Op::Function(f) => {
                 let def = self.p.function(f);
                 let (defaults, cells) = args.split_at(def.defaults.len());
@@ -165,6 +165,11 @@ impl Solver<'_> {
             Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
             Op::Set(n) | Op::Delete(n) => {
                 for &k in alternatives(&args[0]) {
+                    if self.p.name(n) == "__class__"
+                        || (k.is_class() && matches!(self.p.name(n), "__name__" | "__qualname__"))
+                    {
+                        return self.unknown(site, "mutation of intrinsic class metadata");
+                    }
                     let slot = match k {
                         Kind::Record(class) => Place::Field(class, n),
                         Kind::Class(class) => Place::ClassMember(class, n),
@@ -201,6 +206,9 @@ impl Solver<'_> {
                 if matches!(c, Compare::Is | Compare::IsNot | Compare::Eq | Compare::Ne) {
                     for arg in args {
                         self.observe_functions(arg);
+                        if matches!(c, Compare::Eq | Compare::Ne) && arg.has(Kind::Object) {
+                            self.observe_roots(arg, Obs::Identity);
+                        }
                     }
                 }
                 if matches!(c, Compare::Is | Compare::IsNot) {
@@ -478,6 +486,10 @@ impl Solver<'_> {
         };
         for &k in tags {
             let item = match k {
+                Kind::Iterator if label == "__class__" => self.cursor_types(site, object),
+                k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
+                    Fact::of(result)
+                }
                 Kind::Module(m) if self.p.modules.contains_key(&m) => {
                     self.read(Place::Global(self.p.modules[&m].file, name))
                 }
@@ -496,7 +508,7 @@ impl Solver<'_> {
                     ("sys", "argv") => Fact::of(Kind::Argv),
                     ("sys", "modules") => Fact::of(Kind::ModuleRegistry),
                     (module, label) => match Builtin::exported(module, label) {
-                        Some(b) => Fact::of(Kind::Native(b)),
+                        Some(b) => Fact::of(Kind::builtin(b)),
                         None => {
                             self.unknown(site, format!("unresolved module member {module}.{label}"))
                         }

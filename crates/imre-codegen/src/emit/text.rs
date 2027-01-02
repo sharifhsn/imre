@@ -5,6 +5,20 @@ impl Emit<'_> {
         self.each(x, |x| {
             let s = &x.code;
             Ok(match x.ty {
+                _ if matches!(
+                    self.layout(x.ty),
+                    Layout::Target(imre_analysis::Kind::Ellipsis, _)
+                ) =>
+                {
+                    "(text){\"Ellipsis\",8}".into()
+                }
+                _ if matches!(
+                    self.layout(x.ty),
+                    Layout::Target(imre_analysis::Kind::NotImplemented, _)
+                ) =>
+                {
+                    "(text){\"NotImplemented\",14}".into()
+                }
                 Ty::NONE => "(text){\"None\",4}".into(),
                 Ty::BOOL => format!("(({s}) ? (text){{\"True\",4}} : (text){{\"False\",5}})"),
                 Ty::WORD => format!("word_text({s})"),
@@ -45,16 +59,11 @@ impl Emit<'_> {
     fn result_kind(&self, ty: Ty) -> ResultC<&str> {
         use imre_analysis::Kind;
         let layout = self.layout(ty);
-        match layout.exact_kind() {
-            Some(Kind::Record(c)) => Ok(self.p.program.name(self.p.program.class(c).name)),
-            Some(Kind::Function(_)) => Ok("function"),
-            Some(Kind::Class(_)) => Ok("type"),
-            Some(Kind::Method(..)) => Ok("method"),
-            Some(Kind::Native(_) | Kind::Member(_)) => Ok("builtin_function_or_method"),
-            k => k
-                .and_then(Kind::noncallable)
-                .ok_or_else(|| format!("unresolved result type {layout:?}")),
-        }
+        layout
+            .exact_kind()
+            .and_then(Kind::python_type)
+            .and_then(|k| k.class_name(self.p.program))
+            .ok_or_else(|| format!("unresolved result type {layout:?}"))
     }
 
     pub(super) fn require(&self, rule: Contract, input: &View) -> ResultC<String> {

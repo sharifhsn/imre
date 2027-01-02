@@ -846,3 +846,29 @@ resumption. [CPython 152151](https://github.com/python/cpython/pull/152151)
 discusses multiple failures during exit callbacks. The current ambient
 input solves synchronous observation and re-raising. Chaining, suppression
 and suspended handler stacks require their own semantic state.
+
+## Exact class identity and class tests
+
+[ty 32006](https://github.com/astral-sh/ruff/pull/32006) relates an
+impossible narrowing to the truth of the condition itself.
+[ty 30393](https://github.com/astral-sh/ruff/pull/30393) discusses
+class equality with a hypothetical metaclass override. A compiler must
+justify the excluded path by runtime semantics. For exact class tests
+use identity. [ty 29405](https://github.com/astral-sh/ruff/pull/29405)
+distinguishes a runtime generic alias from a class, which matters to
+`isinstance`. [mypyc 19957](https://github.com/python/mypy/pull/19957)
+describes a closed-subclass optimization invalidated by interpreted
+subclasses. Only apply the static relation to supported hierarchies.
+[Codon 892](https://github.com/exaloop/codon/pull/892) motivates
+preserving flow facts beyond a single syntactic pattern. Explicit
+operands and dependency subscriptions let the same predicate apply
+after aliasing a builtin or introducing a new join.
+
+[CPython 27938](https://github.com/python/cpython/pull/27938) discusses
+range iterator state near integer limits. Compare
+[range_iter](https://github.com/python/cpython/blob/v3.14.5/Objects/rangeobject.c)
+and [unicode_iter](https://github.com/python/cpython/blob/v3.14.5/Objects/unicodeobject.c)
+against the target interpreter. A short range can still need a long
+cursor because of the potential one-past update. The visible class of
+a Unicode iterator distinguishes compact ASCII. Test the program both
+before and after advancing the same iterator.

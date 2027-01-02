@@ -205,6 +205,11 @@ pub enum Kind {
     Class(Class),
     Record(Class),
     Function(Func),
+    /// Raw wrappers can escape into variables before or after class creation.
+    StaticMethod(Func),
+    ClassMethod(Func),
+    /// The owner is statically carried by the target alternative.
+    BoundClass(Func, Class),
     /// Target function and concrete receiver. The defining class may differ.
     Method(Func, Class),
     Native(Builtin),
@@ -221,6 +226,7 @@ impl Kind {
     pub fn noncallable(self) -> Option<&'static str> {
         Some(match self {
             Self::Object => "object",
+            Self::ClassMethod(_) => "classmethod",
             Self::Ellipsis => "ellipsis",
             Self::NotImplemented => "NotImplementedType",
             Self::None => "NoneType",
@@ -257,7 +263,9 @@ impl Kind {
             | Self::Slice
             | Self::Module(_) => self.noncallable(),
             Self::Function(_) => Some("function"),
-            Self::Method(..) => Some("method"),
+            Self::StaticMethod(_) => Some("staticmethod"),
+            Self::ClassMethod(_) => Some("classmethod"),
+            Self::Method(..) | Self::BoundClass(..) => Some("method"),
             _ => None,
         }
     }
@@ -405,6 +413,9 @@ impl Fact {
             Kind::Class(_)
             | Kind::Slice
             | Kind::Function(_)
+            | Kind::StaticMethod(_)
+            | Kind::ClassMethod(_)
+            | Kind::BoundClass(..)
             | Kind::Method(..)
             | Kind::Native(_)
             | Kind::Member(_)

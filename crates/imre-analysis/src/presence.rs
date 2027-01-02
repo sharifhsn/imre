@@ -273,7 +273,9 @@ impl Proof<'_> {
                 };
                 // Generator creation publishes the input to a suspended
                 // frame. A write in its body has not happened yet.
-                if self.p.function(call.callee).body.is_generator() {
+                if frame.fact(body.args(v)[0]).kind() != Some(call.target)
+                    || self.p.function(call.callee).body.is_generator()
+                {
                     observed.extend(&*remaining);
                     return;
                 }

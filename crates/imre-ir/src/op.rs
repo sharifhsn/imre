@@ -119,6 +119,8 @@ pub enum Presentation {
 pub enum Builtin {
     Error(crate::ErrorClass),
     Print,
+    StaticMethod,
+    ClassMethod,
     Object,
     Ellipsis,
     NotImplemented,
@@ -219,6 +221,8 @@ impl Builtin {
         Some(match name {
             "print" => Print,
             "object" => Object,
+            "staticmethod" => StaticMethod,
+            "classmethod" => ClassMethod,
             "Ellipsis" => Ellipsis,
             "NotImplemented" => NotImplemented,
             "range" => Range,
@@ -268,6 +272,8 @@ impl Builtin {
         Some(match self {
             Error(e) => e.name(),
             Object => "object",
+            StaticMethod => "staticmethod",
+            ClassMethod => "classmethod",
             Type => "type",
             Bool => "bool",
             Int => "int",

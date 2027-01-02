@@ -102,7 +102,8 @@ impl Solver<'_> {
                     if value.has(Kind::Unbound) {
                         self.effect(Obs::Delete(key));
                     }
-                    let published = value.without(Kind::Unbound);
+                    let published = crate::FunctionView::publish(self.p.name(n))
+                        .project(value.without(Kind::Unbound), None);
                     if !published.bottom() {
                         self.observe_roots(&published, Obs::Escape);
                         self.write(key, &published);
@@ -506,26 +507,20 @@ impl Solver<'_> {
 
     /// Read in MRO order. The same path feeds physical lookup. Subscribe
     /// even to absent members so later writes can introduce a shadow.
-    pub(super) fn class_member(&mut self, c: Class, n: Symbol, instance: Option<&Fact>) -> Fact {
+    pub(super) fn raw_member(&mut self, c: Class, n: Symbol) -> Fact {
         let mut value = Fact::default();
         for key in self.out.class_path(self.p, c, n) {
-            let mut binding = self.read(key);
-            if let Some(receiver) = instance {
-                let kinds = binding.kinds.clone();
-                for &kind in kinds.as_slice().unwrap_or_default() {
-                    if let Kind::Function(f) = kind {
-                        binding = binding.without(kind);
-                        let bound = Fact {
-                            sites: receiver.sites.clone(),
-                            ..Fact::of(Kind::Method(f, c))
-                        };
-                        binding.join(&bound, false, self.out.policy.wrap());
-                    }
-                }
-            }
-            value.join(&binding, false, self.out.policy.wrap());
+            value.join(&self.read(key), false, self.out.policy.wrap());
         }
         value
+    }
+
+    pub(super) fn class_member(&mut self, c: Class, n: Symbol, instance: Option<&Fact>) -> Fact {
+        crate::FunctionView::Access {
+            owner: c,
+            instance: instance.is_some(),
+        }
+        .project(self.raw_member(c, n), instance)
     }
 
     pub(super) fn get(&mut self, site: Site, object: &Fact, name: Symbol) -> Fact {
@@ -537,6 +532,13 @@ impl Solver<'_> {
         for &k in tags {
             let item = match k {
                 Kind::Iterator if label == "__class__" => self.cursor_types(site, object),
+                k if let Some(view) = crate::FunctionView::attribute(k, label) => {
+                    let mut result = Fact::of(view.apply(k));
+                    if matches!(result.kind(), Some(Kind::Record(_))) {
+                        result.sites = object.sites.clone();
+                    }
+                    result
+                }
                 k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
                     Fact::of(result)
                 }
@@ -621,6 +623,10 @@ impl Solver<'_> {
                     }
                 }
                 Kind::None => continue,
+                k if crate::FunctionView::missing(k, label) => {
+                    self.effect(Obs::Raise);
+                    continue;
+                }
                 _ => self.unknown(site, format!("unresolved {k:?}.{label}")),
             };
             out.join(&item, false, self.out.policy.wrap());
@@ -638,7 +644,7 @@ impl Solver<'_> {
                     })
                 }
                 Kind::None => true,
-                _ => false,
+                _ => crate::FunctionView::missing(*k, label),
             })
         {
             self.unresolved.insert(site, super::Pending::Failure);

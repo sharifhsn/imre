@@ -248,6 +248,16 @@ impl Emit<'_> {
             {
                 return Ok(format!("(({a}){symbol}({b}))"));
             }
+            if let imre_analysis::Kind::BoundClass(f, _) = *l
+                && matches!(op, Eq | Ne)
+            {
+                if self.p.environment(f).is_some() {
+                    return Ok(format!("(({a}){symbol}({b}))"));
+                }
+                if self.p.analysis.unique_functions.contains(&f) {
+                    return Ok(equal.to_string());
+                }
+            }
             if let imre_analysis::Kind::Method(f, _) = *l
                 && matches!(op, Eq | Ne)
             {

@@ -79,6 +79,7 @@ fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> 
         ),
         Input::Receiver => match frame.fact(callee).kind()? {
             Kind::Method(_, c) => Some(Shape::Kind(Kind::Record(c))),
+            Kind::BoundClass(_, c) => Some(Shape::Kind(Kind::Class(c))),
             _ => None,
         },
         Input::Instance => match frame.fact(callee).kind()? {

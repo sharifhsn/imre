@@ -1191,3 +1191,48 @@ no unconditional promise of termination, freedom from exceptions or
 absence of memory effects. If signal handlers, adjustable recursion limits
 or tracing become observable, include those dependencies or disable
 reuse before supporting those features.
+
+## Binding a function is a separate operation
+
+* [ty #26778](https://github.com/astral-sh/ruff/pull/26778) preserves
+  the original signature through generic attributes and revisits the
+  distinction between instance storage and a class declaration.
+  [#27030](https://github.com/astral-sh/ruff/pull/27030) is a concrete
+  example of double-counting the receiver of `__new__`. A constructor
+  can supply another argument after descriptor binding.
+  [#28207](https://github.com/astral-sh/ruff/pull/28207) discusses the
+  extra owner information required by cached generic class methods.
+  These cases argue for separating how the descriptor binds from how
+  its signature is specialized.
+* The owner of an inherited class method is the class through which it
+  was accessed. [CPython's function implementation](https://github.com/python/cpython/blob/v3.14.5/Objects/funcobject.c)
+  uses the supplied owner, recovering it from the instance only when
+  absent. [#29634](https://github.com/python/cpython/pull/29634)
+  documents that raw static methods are also callable. The
+  [chained classmethod experiment](https://github.com/python/cpython/pull/27115)
+  and [its removal](https://github.com/python/cpython/pull/110163)
+  rule out recursively invoking arbitrary descriptors inside the
+  modern wrapper. Represent an unsupported wrapper explicitly as a
+  compilation issue.
+* [ty #31780](https://github.com/astral-sh/ruff/pull/31780) needs the
+  selected `__get__` overload even for deprecation diagnostics.
+  [mypyc #22155](https://github.com/python/mypy/pull/22155) shows how
+  inferring a property accessor signature can lead to a wrong native
+  call when class access returns the property itself. Keep the value
+  stored in a namespace separate from its class and instance access
+  results. [Codon's attribute lowering](https://github.com/exaloop/codon/blob/develop/codon/parser/visitors/typecheck/access.cpp)
+  also has a direct property-call path. Imre must first prove the
+  receiver and the effective class slot.
+* A single callee union can accept different argument names
+  ([ty #30218](https://github.com/astral-sh/ruff/pull/30218)).
+  Derive a binding per alternative. Preserve the identity of each
+  definition across result refinement, a related termination concern
+  in [ty #29553](https://github.com/astral-sh/ruff/pull/29553).
+  A rejected signature does not activate the body or contribute a
+  fictitious normal result. Defer a static diagnostic until the
+  alternative set is closed. For runtime errors follow the precedence
+  and reporting of [CPython 3.14 argument binding](https://github.com/python/cpython/blob/v3.14.5/Python/ceval.c)
+  and its [bounded spelling suggestions](https://github.com/python/cpython/blob/v3.14.5/Python/suggestions.c).
+  Keyword conflicts precede excess positional arguments. Positional
+  omissions precede keyword-only omissions. The receiver counts as an
+  argument even if its complete physical representation is erased.

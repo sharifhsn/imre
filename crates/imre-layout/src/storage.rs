@@ -201,24 +201,17 @@ impl Types {
         }
     }
     pub fn receiver(&self, ty: Ty) -> Ty {
+        if let Layout::Target(Kind::BoundClass(_, owner), _) = self.get(ty) {
+            return self
+                .lookup(&Layout::Target(Kind::Class(*owner), Ty::ERASED))
+                .expect("owner interned with class method");
+        }
         let payload = self.payload(ty);
         match self.get(payload) {
             Layout::Bound { receiver, .. } => *receiver,
             _ => payload,
         }
     }
-    /// Binding projects a function alternative onto the corresponding
-    /// method alternative in the logical result. Both use the same
-    /// environment. Other namespace values pass through unchanged.
-    pub fn method_arm(&self, result: Ty, function: Func, receiver: Class) -> Option<Ty> {
-        let method = Kind::Method(function, receiver);
-        match self.get(result) {
-            Layout::Target(k, _) if *k == method => Some(result),
-            Layout::Variant(arms) => arms.iter().find_map(|&(k, t)| (k == method).then_some(t)),
-            _ => None,
-        }
-    }
-
     pub fn lookup(&self, key: &Layout) -> Option<Ty> {
         self.intern.get(key).copied()
     }

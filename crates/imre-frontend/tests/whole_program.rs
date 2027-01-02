@@ -2080,3 +2080,62 @@ fn exhaustion_is_distinct_from_a_yielded_none() {
     assert!(a.slot(Place::Yielded(Func::new(1))).bottom());
     assert!(a.slot(Place::Yielded(Func::new(2))).has(Kind::None));
 }
+
+#[test]
+fn inherited_methods_use_the_access_owner_without_storing_an_instance() {
+    use imre_layout::{Action, Layout, Ty};
+    let p = program(
+        "class Root:\n @classmethod\n def who(cls): return cls\n @staticmethod\n def same(n): return n\nclass Child(Root): pass\nf = Child().who\nprint(f() is Child, Child.same(4))",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let main = &p.function(Program::ENTRY).body;
+    let caller = plan.body(Program::ENTRY);
+    let mut seen = (false, false);
+    for v in main.values() {
+        let Op::Get(n) = main.op(v) else { continue };
+        let result = caller.ty(v);
+        match (p.name(n), plan.types.get(result)) {
+            ("who", Layout::Target(Kind::BoundClass(_, owner), Ty::ERASED)) => {
+                assert_eq!(p.name(p.class(*owner).name), "Child");
+                assert_eq!(
+                    *plan.types.get(plan.types.receiver(result)),
+                    Layout::Target(Kind::Class(*owner), Ty::ERASED)
+                );
+                seen.0 = true;
+            }
+            ("same", Layout::Target(Kind::Function(_), Ty::ERASED)) => seen.1 = true,
+            _ => panic!("unexpected lookup result {:?}", plan.types.get(result)),
+        }
+        let Action::Lookup { candidates, .. } = &caller.inst(v).action else {
+            panic!("missing lookup")
+        };
+        let [Place::ClassMember(defining, _)] = &**candidates else {
+            panic!("missing source member")
+        };
+        assert_eq!(p.name(p.class(*defining).name), "Root");
+    }
+    assert_eq!(seen, (true, true));
+}
+
+#[test]
+fn raw_descriptors_do_not_bind_from_instance_storage() {
+    let p = program(
+        "class A: pass\ndef run(n): return n\na = A()\na.s = staticmethod(run)\na.c = classmethod(run)\nprint(a.s(1), type(a.c).__name__)",
+    );
+    let a = solve(&p, Integers::Python);
+    let main = &p.function(Program::ENTRY).body;
+    let mut values = Vec::new();
+    for v in main.values() {
+        if let Op::Get(n) = main.op(v)
+            && matches!(p.name(n), "s" | "c")
+        {
+            values.push(a.frame(Program::ENTRY).fact(v).kind().unwrap());
+        }
+    }
+    assert!(matches!(
+        &values[..],
+        [Kind::StaticMethod(_), Kind::ClassMethod(_)]
+    ));
+    imre_layout::lower(&p, &a).unwrap();
+}

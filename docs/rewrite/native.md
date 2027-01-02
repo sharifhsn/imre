@@ -828,3 +828,44 @@ update its own private records. It must return an integer or boolean.
 The proof targets the supported synchronous runtime. Recursion limits
 that can change between calls, tracing and asynchronous Python callbacks
 are outside that model.
+
+## Function descriptors
+
+The `ty_python_algorithms::descriptor` rules in the flat Ruff checkout
+are also used by ty's callable and implicit class attribute analysis.
+The binder accepts an instance and a lazy owner query. It preserves the
+original function on class access, supplies an instance for an ordinary
+bound method, strips a static wrapper and supplies the access class for
+a class method. The implementation's defining class can differ from that
+access class.
+
+Imre models raw `staticmethod` and `classmethod` objects as distinct
+values. Constructor lookup and decorator execution use ordinary bindings,
+so aliases and shadowing matter. Only plain functions at class creation
+receive implicit wrappers for `__new__`, `__init_subclass__` and
+`__class_getitem__`. A subsequent write to a class applies no implicit
+wrapper. A function stored in an instance passes through unchanged.
+
+1. The solver reads the class path and applies `FunctionView` once to
+   each original alternative. It retains the instance roots for bound
+   methods. Explicit `__func__`, `__self__` and wrapper
+   `__wrapped__` projections use the same logical targets.
+2. A class-bound target carries its owner as a class ID. Its payload is
+   just the function environment, erased when empty. An instance method
+   retains its receiver and, when necessary, the environment. No
+   per-access allocation is required. The verifier and backend share
+   the payload projection in `Types::binding`.
+3. Each alternative binds independently, including defaults, nested
+   environments, variadic inputs and the implicit receiver. An invalid
+   signature in a finite set takes a native TypeError edge after
+   argument evaluation. A single unhandled invalid signature still
+   produces a static diagnostic. A miss on a supported descriptor
+   attribute raises AttributeError, with missing method attributes
+   delegated to the function.
+
+The wrappers currently require a known set of Python functions. A
+callable instance wrapped by `classmethod`, mutable function dictionaries,
+custom metaclass lookup and general identity of a freshly created bound
+method require more capabilities. Supporting the implicit wrapper for
+`__new__` does not authorize bypassing a custom allocator during a
+constructor call. The existing construction checks still apply.

@@ -969,3 +969,35 @@ compare the work against the preceding rewrite, the saved compiler and
 Codon. The compiler recovers the saved default's ability to reuse calls
 when an unused tuple argument changes. No arbitrary precision argument
 or result is truncated to fit a key.
+
+## Shared method binding and signature failures
+
+All 26 Ruff and ty packages in the lockfile, including 12 direct
+dependencies, resolve to the [same fork revision](https://github.com/sharifhsn/ruff/commit/d3f33ea23632e7ea91629524f7cdc59784b498fd).
+The ty callable query and Imre both use its function descriptor rules.
+The fork passed all 1,346 Markdown tests, nine algorithm tests and
+changed-file checks. See the [native representation](native.md#function-descriptors)
+and [binding tradeoffs](research.md#binding-a-function-is-a-separate-operation).
+
+The descriptor change added 23 differential cases. ASan and UBSan
+passed together with both policies at O0/O3 using the local fork.
+A later assignment and a shadowed decorator exposed a missing ability
+to reject just one alternative at a dynamic call. A negative test also
+caught an incorrect attribute error that named a method instead of its
+function. Both mechanisms have regression coverage.
+
+The pinned build passed 198 Rust tests. The previous 14 non-tree
+application executables remained byte-identical to `dce7767b5`. Black
+analysis reaches 367 of 12,371 functions, up from 361. The nine
+unresolved classmethod names and two staticmethod names are gone. There
+are now 903 issues, 853 distinct diagnostic lines, up from 889 and 843.
+Two wrappers still lack an exact set of underlying functions. New paths
+reach enum class creation and related dependencies. There are 23
+unresolved property names. Native Black is still blocked.
+
+The active Rust suite targets the rewrite crates. A separate attempt at
+`clippy --all-targets` on the driver stops at the preserved
+`inferred_containers` integration test, which imports the removed
+compiler library. Seven files in the old driver tests still use that API.
+Their behavioral coverage and the release workflows remain restoration
+work. No legacy integration test is counted in the 198.

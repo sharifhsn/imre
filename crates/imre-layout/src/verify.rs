@@ -142,6 +142,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             Action::Direct(call) => call.target == kind,
                             Action::Native(b) => kind == Kind::Native(*b),
+                            Action::FunctionAttribute(view) => matches!(body.op(v), Op::Get(n)
+                                if imre_analysis::FunctionView::attribute(kind, p.program.name(n)) == Some(*view)),
                             Action::Member(m) => kind == Kind::Member(*m),
                             Action::Load(Place::Field(c, _))
                             | Action::Store(Place::Field(c, _))
@@ -151,9 +153,14 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             Action::Lookup { .. } => {
                                 matches!(kind, Kind::Record(_) | Kind::Class(_))
                             }
-                            Action::MissingAttribute(_) => {
+                            Action::MissingAttribute(n) => {
                                 matches!(kind, Kind::None | Kind::Record(_) | Kind::Class(_))
+                                    || imre_analysis::FunctionView::missing(
+                                        kind,
+                                        p.program.name(*n),
+                                    )
                             }
+                            Action::Rejected(target) => *target == kind,
                             Action::NotCallable(name) => kind.noncallable() == Some(name),
                             _ => false,
                         };
@@ -508,6 +515,53 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 conversion(p, plan.ty(v), *dst).map_err(err)?;
                             }
                         }
+                        Action::Rejected(target) => {
+                            if !matches!(body.op(v), Op::Call | Op::CallNamed(_))
+                                || !a.rejected.contains_key(&(site, *target))
+                                || !matches!(p.types.get(input_type()), Layout::Target(kind, _) if kind == target)
+                            {
+                                return Err(err("invalid rejected signature".into()));
+                            }
+                        }
+                        Action::FunctionAttribute(view) => {
+                            let (Op::Get(n), Layout::Target(k, _)) =
+                                (body.op(v), p.types.get(input_type()))
+                            else {
+                                return Err(err("invalid descriptor attribute".into()));
+                            };
+                            if imre_analysis::FunctionView::attribute(*k, p.program.name(n))
+                                != Some(*view)
+                            {
+                                return Err(err("inconsistent descriptor attribute".into()));
+                            }
+                            let binding =
+                                p.types.binding(*view, input_type(), inst.ty).map_err(err)?;
+                            conversion(p, binding.ty, inst.ty).map_err(err)?;
+                        }
+                        Action::Native(b)
+                            if let Some(view) = imre_analysis::FunctionView::constructor(*b) =>
+                        {
+                            let [_, value] = args else {
+                                return Err(err("method wrapper requires one argument".into()));
+                            };
+                            let check = |part| {
+                                if !matches!(
+                                    p.types.get(part),
+                                    Layout::Target(Kind::Function(_), _)
+                                ) {
+                                    return Err(err("method wrapper requires a function".into()));
+                                }
+                                let binding = p.types.binding(view, part, inst.ty).map_err(err)?;
+                                conversion(p, binding.ty, inst.ty).map_err(err)
+                            };
+                            if let Layout::Variant(arms) = p.types.get(plan.ty(*value)) {
+                                for &(_, part) in arms {
+                                    check(part)?;
+                                }
+                            } else {
+                                check(plan.ty(*value))?;
+                            }
+                        }
                         Action::DefineClass(c) => {
                             if !frame.single_visit(b) {
                                 return Err(err(
@@ -535,7 +589,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     let Some(&storage) = p.slots.get(&key) else {
                                         return Err(err("missing class member storage".into()));
                                     };
-                                    conversion(p, part, storage).map_err(err)
+                                    let view =
+                                        imre_analysis::FunctionView::publish(p.program.name(n));
+                                    let binding =
+                                        p.types.binding(view, part, storage).map_err(err)?;
+                                    conversion(p, binding.ty, storage).map_err(err)
                                 };
                                 if let Layout::Variant(arms) = p.types.get(plan.ty(v)) {
                                     for &(_, part) in arms {
@@ -554,9 +612,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     return Err(err("protocol on non-record".into()));
                                 };
                                 if candidates.len() != 1
-                                    || candidates[0].bind.is_none()
                                     || a.protocol(p.program, *c, op)
-                                        != imre_analysis::Resolution::Fixed(candidates[0].slot)
+                                        != imre_analysis::Resolution::Fixed(candidates[0])
                                 {
                                     return Err(err(
                                         "implicit method does not match its class slot".into(),
@@ -567,30 +624,23 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("empty lookup".into()));
                             }
                             for step in candidates {
-                                let Some(&ty) = p.slots.get(&step.slot) else {
+                                let Some(&ty) = p.slots.get(step) else {
                                     return Err(err("unallocated lookup candidate".into()));
                                 };
                                 let check = |part| {
-                                    let (Some(c), Layout::Target(Kind::Function(function), env)) =
-                                        (step.bind, p.types.get(part))
-                                    else {
-                                        return conversion(p, part, inst.ty).map_err(err);
-                                    };
-                                    let bound = p
+                                    let binding = p
                                         .types
-                                        .method_arm(inst.ty, *function, c)
-                                        .ok_or_else(|| err("missing bound alternative".into()))?;
-                                    let receiver = p.types.receiver(bound);
-                                    let actual = match p.types.get(p.types.payload(bound)) {
-                                        Layout::Bound { env, .. } => *env,
-                                        _ => Ty::ERASED,
-                                    };
-                                    if actual != *env || p.types.get(receiver) != &Layout::Record(c)
-                                    {
-                                        return Err(err("incompatible descriptor binding".into()));
+                                        .member_binding(*step, input_type(), part, inst.ty)
+                                        .map_err(err)?;
+                                    if matches!(
+                                        binding.operand,
+                                        crate::FunctionOperand::Instance
+                                            | crate::FunctionOperand::Pair
+                                    ) {
+                                        conversion(p, input_type(), p.types.receiver(binding.ty))
+                                            .map_err(err)?;
                                     }
-                                    conversion(p, input_type(), receiver).map_err(err)?;
-                                    conversion(p, bound, inst.ty).map_err(err)
+                                    conversion(p, binding.ty, inst.ty).map_err(err)
                                 };
                                 if let Layout::Variant(arms) = p.types.get(ty) {
                                     for &(_, part) in arms {

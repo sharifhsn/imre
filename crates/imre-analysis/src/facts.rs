@@ -218,8 +218,17 @@ pub struct Statistics {
     pub peak_queue: usize,
 }
 
+/// A rejected signature has no normal return edge. Preserve the native
+/// exception independently of a possible static diagnostic.
+#[derive(Debug, Clone)]
+pub struct BindingError {
+    pub diagnostic: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Analysis {
+    pub rejected: BTreeMap<(Site, Kind), BindingError>,
     pub calls: crate::CallGraph,
     pub policy: Policy,
     pub hierarchy: crate::Hierarchy,
@@ -267,6 +276,7 @@ impl Analysis {
             cursor_classes: BTreeMap::new(),
             adapters: BTreeMap::new(),
             projections: BTreeMap::new(),
+            rejected: BTreeMap::new(),
             sections: BTreeMap::new(),
             memory: BTreeMap::new(),
             constructors: BTreeMap::new(),

@@ -502,3 +502,28 @@ With two Cargo jobs on CPUs 2 and 3, the first IR profile change and
 relink took 20.46 s at 264,180 KiB. Subsequent IR changes took 8.86 and
 12.07 s in this environment. This is a warm edit workflow. The time
 saved depends on how many programs run per compiler edit.
+
+## Checking descriptor changes across both repositories
+
+The shared descriptor edit at Ruff `d3f33ea23` exercised both a new
+small algorithm module and edits to ty's inference code. The following
+are individual elapsed times on the shared runner, with concurrent
+background work. The measurements describe different edit scopes.
+
+| Operation | Seconds |
+| --- | ---: |
+| Rebuild Imre after changing the local fork and method representation | 79.91 |
+| Rebuild after editing Imre's argument binder | 21.38 |
+| Two following Imre-only edits | 14.96, 13.02 |
+| Rebuild the optimized ty test binary with a single build CPU | 1,037 |
+| Full ty Markdown run with two test threads | 587.15 |
+| Update the Git revision in the pinned Imre build, two CPUs | 468 |
+
+The ty build includes a 70-second pause for benchmark isolation.
+Use the [private lockfile workflow](#editing-imre-and-the-flat-ruff-checkout-together)
+until a complete change is ready to pin. The last row changes the
+source identity for all 26 Ruff and ty packages in Cargo, even when
+only one dependency's source has changed. Reuse the same target
+directory and pin once. The ty algorithm tests and one descriptor
+Markdown file were the first checks. The full Markdown run remained
+a separate integration check because this change also affects ty users.

@@ -6,6 +6,8 @@ mod calls;
 mod effects;
 pub use effects::{EffectIter, Effects};
 mod classes;
+mod descriptor;
+pub use descriptor::FunctionView;
 mod reflection;
 pub use reflection::{ClassShape, ClassTest, Implicit, Metadata};
 mod constraint;

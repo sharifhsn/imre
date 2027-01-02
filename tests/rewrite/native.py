@@ -25,6 +25,308 @@ def lines(*rows):
 
 
 SAME = {
+    "descriptor-not-present": """
+        def run(x):
+            return x
+        class C:
+            work = run
+        try:
+            print(C.work.__self__)
+        except AttributeError as exc:
+            print(exc)
+        try:
+            print(C().work.__wrapped__)
+        except AttributeError as exc:
+            print(exc)
+        try:
+            print(staticmethod(run).__self__)
+        except AttributeError as exc:
+            print(exc)
+    """,
+    "call-arity-variant": """
+        def one(x):
+            return x + 1
+        def two(x, y):
+            return x * y
+        def effect():
+            print("argument")
+            return 41
+        for i in range(4):
+            f = two if i % 2 else one
+            try:
+                print(f(effect()))
+            except TypeError as exc:
+                print(exc)
+    """,
+    "call-keyword-variant": """
+        def left(a):
+            return a * 2
+        def right(b):
+            return b * 3
+        for f in [left, right]:
+            try:
+                print(f(a=9))
+            except TypeError as exc:
+                print(exc)
+    """,
+    "call-wrong-count": """
+        def f(a, b, /, c=3, *, n):
+            print("body")
+        try: f()
+        except TypeError as e: print(e)
+        try: f(a=1)
+        except TypeError as e: print(e)
+        try: f(1, b=2, a=1)
+        except TypeError as e: print(e)
+        try: f(1, 2)
+        except TypeError as e: print(e)
+        try: f(1, 2, c=3, cc=2)
+        except TypeError as e: print(e)
+        try: f(1, 2, 4, 4, 5, n=2)
+        except TypeError as e: print(e)
+        try: f(1, 2, 4, c=5)
+        except TypeError as e: print(e)
+    """,
+    "call-missing-keywords": """
+        def f(*, a, b=2, c, d, e):
+            return a
+        try:
+            f(c=2)
+        except TypeError as exc:
+            print(exc)
+        def g():
+            return 7
+        try:
+            g(1)
+        except TypeError as e:
+            print(e)
+    """,
+    "call-invalid-bound": """
+        class A:
+            def f(self, item):
+                print(item)
+            @classmethod
+            def g(cls):
+                return cls
+            @staticmethod
+            def h():
+                print("error")
+        try: A().f()
+        except TypeError as e: print(e)
+        try: A.g(3)
+        except TypeError as e: print(e)
+        try: A.h(1)
+        except TypeError as e: print(e)
+    """,
+    "factory-owner": """
+        class Root:
+            value = 2
+            @classmethod
+            def scale(cls, x=3):
+                return cls.value * x
+        class Child(Root):
+            value = 7
+        print(Root.scale(), Child.scale(x=6))
+        print(Root().scale(9), Child().scale())
+        print(Child.scale.__self__ is Child, Child().scale.__self__ is Child)
+        print(Child.scale == Child().scale, Child.scale == Root.scale)
+    """,
+    "factory-subclass": """
+        class Parent:
+            def __init__(self, x):
+                self.x = x
+            @classmethod
+            def make(cls, x):
+                return cls(x)
+        class Derived(Parent):
+            def get(self):
+                return self.x + 1
+        a = Parent.make(13)
+        b = Derived.make(41)
+        print(type(a).__name__, a.x, type(b).__name__, b.get())
+    """,
+    "factory-stored": """
+        class Base:
+            @classmethod
+            def answer(cls):
+                return cls.__name__
+        class A(Base):
+            pass
+        class B(Base):
+            pass
+        def choose(x):
+            if x:
+                return A.answer
+            return B().answer
+        for k in range(4):
+            f = choose(k % 2)
+            print(f(), f.__self__.__name__, f.__func__.__name__)
+    """,
+    "descriptor-static": """
+        class Test:
+            @staticmethod
+            def calc(x, y=4):
+                return x + y
+            raw = calc(5)
+        class Sub(Test):
+            pass
+        print(Test.raw, Test.calc(6), Sub().calc(1, y=9))
+        print(Test.calc is Sub.calc, Test.calc is Sub().calc)
+        print(Test.calc.__qualname__, type(Test.calc).__name__)
+    """,
+    "descriptor-alias": """
+        import builtins
+        stat = builtins.staticmethod
+        cl = classmethod
+        class C:
+            @stat
+            def identity(x):
+                return x
+            @cl
+            def owner(cls):
+                return cls
+        print(C().identity(8), C.owner() is C, C().owner() is C)
+    """,
+    "descriptor-raw": """
+        def f(x):
+            return x * 2
+        s = staticmethod(f)
+        c = classmethod(f)
+        print(s(4), s.__name__, c.__qualname__)
+        print(s.__func__ is f, c.__func__ is f)
+        print(s.__wrapped__ is f, c.__wrapped__ is f)
+        print(type(s) is staticmethod, type(c) is classmethod)
+        print(isinstance(s, staticmethod), isinstance(c, classmethod))
+    """,
+    "descriptor-cell": """
+        def build(n):
+            class Scale:
+                factor = 5
+                @classmethod
+                def one(cls, x=2):
+                    return x + n * cls.factor
+                @staticmethod
+                def two(x):
+                    return x + n
+                def three(self):
+                    return self.factor + n
+            return Scale
+        C = build(9)
+        x = C()
+        print(x.one(), C.two(100), x.three())
+        f = x.one
+        print(f(3), f.__func__(C), f.__self__ is C)
+        g = x.three
+        print(g.__self__ is x, g.__func__(x))
+    """,
+    "descriptor-fields": """
+        def f(x):
+            return x + 1
+        class Box:
+            @classmethod
+            def run(cls, x):
+                return x * 10
+        a = Box()
+        b = Box()
+        a.run = f
+        print(a.run(7), b.run(7), Box.run(7))
+        del a.run
+        print(a.run(7))
+        a.run = staticmethod(f)
+        print(type(a.run).__name__, a.run(8))
+    """,
+    "descriptor-plain": """
+        class A:
+            def run(self, z=2):
+                return self.x * z
+        class B(A):
+            x = 6
+        b = B()
+        x = b.run
+        print(x.__self__ is b, x.__func__ is A.run, x.__func__(b, 5))
+        print(x(), x.__qualname__)
+    """,
+    "descriptor-switch": """
+        class C:
+            def f(self, x):
+                return x + 1
+        a = C()
+        def g(x):
+            return x + 2
+        def h(owner, x):
+            return x + 3
+        print(a.f(3))
+        C.f = staticmethod(g)
+        print(a.f(4))
+        C.f = classmethod(h)
+        print(a.f(5))
+    """,
+    "descriptor-alternatives": """
+        class C:
+            pass
+        def f(x):
+            return x + 1
+        def g(x):
+            return x * 3
+        for k in range(3):
+            C.m = staticmethod(f if k else g)
+            print(C().m(10))
+    """,
+    "descriptor-implicit": """
+        def build(cls, x):
+            return cls.__name__ + x
+        class A:
+            __class_getitem__ = build
+        class B(A):
+            pass
+        print(B.__class_getitem__("!"), A().__class_getitem__("?"))
+        print(B.__class_getitem__.__self__ is B)
+        B.__class_getitem__ = build
+        print(B().__class_getitem__.__self__.__class__.__name__)
+    """,
+    "descriptor-implicit-new": """
+        class A:
+            def __new__(cls, k):
+                return cls.__name__ + k
+        class B(A):
+            pass
+        print(type(A.__new__).__name__, B.__new__(B, "*"))
+    """,
+    "descriptor-shadowed": """
+        def staticmethod(f):
+            return f
+        class C:
+            x = 13
+            @staticmethod
+            def run(self, n):
+                return n + self.x
+        print(C().run(42))
+    """,
+    "descriptor-saved-owner": """
+        class Left:
+            x = 5
+            @classmethod
+            def f(cls):
+                return cls.x
+        class Right:
+            x = 7
+            other = Left.f
+        print(Right().other(), Right.other.__self__ is Left)
+    """,
+    "descriptor-no-chain": """
+        class C:
+            value = 3
+            def one(self, x):
+                return self.value + x
+        a = C()
+        def f(z):
+            return z + 10
+        x = a.one
+        a.one = f
+        print(x(3), a.one(3))
+        C.one = staticmethod(f)
+        print(x(3), C().one(3))
+    """,
     "reuse-loop": """
         def rec(n):
             if n <= 1: return n
@@ -5822,6 +6124,12 @@ CASES = {
     ),
 }
 ERRORS = {
+    "descriptor-class-raw-call": ("""
+        def f(cls):
+            return cls
+        raw = classmethod(f)
+        raw()
+    """, "TypeError"),
     "power-zero-negative": ("""
         x=-0.0
         print(x**-0.5)

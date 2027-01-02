@@ -1,20 +1,17 @@
 use super::{Key, Obs, Solver, Task};
-use crate::{Call, Fact, Input, Interval, Kind, Member, Place, Site, alternatives};
+use crate::{BindingError, Call, Fact, Input, Interval, Kind, Member, Place, Site, alternatives};
 use imre_ir::{Binary, Body, Builtin, Func, Op, Program, Symbol, Value};
 
-pub fn bind(
+fn bind(
     p: &Program,
     target: Kind,
     callee: Func,
     receiver: Option<Input>,
     operands: &[Value],
     keywords: &[Symbol],
-) -> Result<Call, String> {
+) -> Result<Call, BindingError> {
     let f = p.function(callee);
-    let name = p.name(f.name);
-    let Some(n) = operands.len().checked_sub(keywords.len()) else {
-        return Err(format!("invalid keyword count for {name}"));
-    };
+    let n = operands.len() - keywords.len(); // checked by semantic IR verification
     use imre_ir::ParamMode;
     let mut positional = receiver
         .into_iter()
@@ -36,9 +33,7 @@ pub fn bind(
             _ => positional.next(),
         });
     }
-    if positional.next().is_some() {
-        return Err(format!("too many positional arguments to {name}"));
-    }
+    let excess = positional.next().is_some();
     for (&k, &v) in keywords.iter().zip(&operands[n..]) {
         // The names of positional-only and variadic parameters are valid
         // keys in **kwargs. They never bind those parameters by name.
@@ -48,26 +43,31 @@ pub fn bind(
             .position(|param| param.mode.keyword() && param.name == k)
         {
             if inputs[i].replace(Input::Value(v)).is_some() {
-                return Err(format!("multiple values for {} in {name}", p.name(k)));
+                return Err(BindingError::duplicate(p.name(f.name), p.name(k)));
             }
         } else if has_kwargs {
             rest.keywords.push((k, v));
         } else {
-            return Err(format!("unexpected keyword {} for {name}", p.name(k)));
+            return Err(BindingError::unexpected(p, f, k, keywords));
         }
     }
-    let inputs = inputs
-        .into_iter()
-        .zip(&f.params)
-        .map(|(arg, param)| {
-            arg.or_else(|| {
-                f.defaults
-                    .contains(&param.name)
-                    .then_some(Input::Default(param.name))
-            })
-            .ok_or_else(|| format!("missing argument {} for {name}", p.name(param.name)))
-        })
-        .collect::<Result<_, _>>()?;
+    if excess {
+        return Err(BindingError::excess(
+            p,
+            f,
+            n + usize::from(receiver.is_some()),
+            &inputs,
+        ));
+    }
+    for (input, param) in inputs.iter_mut().zip(&f.params) {
+        if input.is_none() && f.defaults.contains(&param.name) {
+            *input = Some(Input::Default(param.name));
+        }
+    }
+    if inputs.iter().any(Option::is_none) {
+        return Err(BindingError::missing(p, f, &inputs));
+    }
+    let inputs = inputs.into_iter().flatten().collect();
     let rest = (!rest.positional.is_empty() || !rest.keywords.is_empty()).then(|| Box::new(rest));
     Ok(Call {
         target,
@@ -89,6 +89,12 @@ impl Solver<'_> {
             Op::CallNamed(k) => p.keywords[k.index()].as_slice(),
             _ => &[],
         };
+        // A previous visit may have seen only failing alternatives.
+        // Recompute this obligation when the target set grows.
+        if kinds.len() > 1 {
+            self.unresolved.remove(&site);
+        }
+        let mut failed = 0usize;
         let mut results = Fact::default();
         for &kind in kinds {
             let result = match kind {
@@ -98,7 +104,7 @@ impl Solver<'_> {
                     let initializer = p
                         .names
                         .find("__init__")
-                        .map_or_else(Fact::default, |n| self.class_member(c, n, None));
+                        .map_or_else(Fact::default, |n| self.raw_member(c, n));
                     if let Some(Kind::Function(f)) = initializer.kind() {
                         if p.function(f).body.is_generator() {
                             return self
@@ -108,7 +114,7 @@ impl Solver<'_> {
                             Ok(call) => {
                                 self.invoke(site, call, &instance);
                             }
-                            Err(e) => return self.unknown(site, e),
+                            Err(e) => return self.unknown(site, e.diagnostic),
                         }
                     } else if !initializer.bottom() {
                         return self.unknown(site, "unresolved initializer descriptor");
@@ -123,7 +129,7 @@ impl Solver<'_> {
                     let Some(n) = p.names.find("__call__") else {
                         return self.unknown(site, "record has no __call__");
                     };
-                    let hook = self.class_member(c, n, None);
+                    let hook = self.raw_member(c, n);
                     if hook.bottom() {
                         continue;
                     }
@@ -136,18 +142,22 @@ impl Solver<'_> {
                     };
                     match bind(p, kind, f, Some(Input::Receiver), operands, keywords) {
                         Ok(call) => self.invoke(site, call, &value),
-                        Err(e) => return self.unknown(site, e),
+                        Err(e) => return self.unknown(site, e.diagnostic),
                     }
                 }
                 _ if kind.noncallable().is_some() => {
                     self.effect(Obs::Raise);
-                    if kinds.iter().all(|k| k.noncallable().is_some()) {
-                        self.unresolved.insert(site, super::Pending::Failure);
-                    }
+                    failed += 1;
                     continue;
                 }
-                Kind::Function(f) | Kind::Method(f, _) => {
+                Kind::Function(f)
+                | Kind::Method(f, _)
+                | Kind::BoundClass(f, _)
+                | Kind::StaticMethod(f) => {
                     let (receiver, value) = match kind {
+                        Kind::BoundClass(_, class) => {
+                            (Some(Input::Receiver), Fact::of(Kind::Class(class)))
+                        }
                         Kind::Method(_, class) => (
                             Some(Input::Receiver),
                             Fact {
@@ -159,12 +169,24 @@ impl Solver<'_> {
                     };
                     match bind(p, kind, f, receiver, operands, keywords) {
                         Ok(call) => self.invoke(site, call, &value),
-                        Err(e) => return self.unknown(site, e),
+                        Err(e) => {
+                            // Another alternative can still return normally.
+                            // A rejected signature cannot contribute a value.
+                            self.out.rejected.insert((site, kind), e);
+                            self.effect(Obs::Raise);
+                            failed += 1;
+                            continue;
+                        }
                     }
                 }
-                Kind::Native(Builtin::Zip | Builtin::Next | Builtin::Iter | Builtin::Slice)
-                    if !keywords.is_empty() =>
-                {
+                Kind::Native(
+                    Builtin::Zip
+                    | Builtin::Next
+                    | Builtin::Iter
+                    | Builtin::Slice
+                    | Builtin::ClassMethod
+                    | Builtin::StaticMethod,
+                ) if !keywords.is_empty() => {
                     return self.unknown(site, "unexpected keyword on a positional builtin");
                 }
                 Kind::Native(Builtin::Enumerate)
@@ -215,6 +237,9 @@ impl Solver<'_> {
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
             };
             results.join(&result, false, self.out.policy.wrap());
+        }
+        if failed != 0 && failed == kinds.len() {
+            self.unresolved.insert(site, super::Pending::Failure);
         }
         results
     }
@@ -376,6 +401,18 @@ impl Solver<'_> {
         let wrap = self.out.policy.wrap();
         let int = || Fact::int(Interval::full(wrap));
         match b {
+            ClassMethod | StaticMethod if let [value] = args => {
+                if !value
+                    .kinds
+                    .as_slice()
+                    .is_some_and(|kinds| kinds.iter().all(|k| matches!(k, Kind::Function(_))))
+                {
+                    return self.unknown(site, "method wrapper requires a finite set of functions");
+                }
+                crate::FunctionView::constructor(b)
+                    .unwrap()
+                    .project(value.clone(), None)
+            }
             Object if args.is_empty() => {
                 self.effect(Obs::Allocate(site));
                 Fact::object(Kind::Object, site)

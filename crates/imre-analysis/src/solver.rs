@@ -5,6 +5,7 @@ mod dependencies;
 mod predicate;
 mod protocol;
 mod sequence;
+mod signature;
 use dependencies::{Dependencies, Queue};
 
 mod calls;
@@ -141,6 +142,19 @@ fn propagate(
                     Pending::Failure => s.publish(Key::Value(site), &Fact::of(Kind::None)),
                 }
             }
+        }
+    }
+    // Delay diagnostics until the target set stops growing. An invalid
+    // alternative raises only when selected and after the arguments run.
+    for (&(site, target), failure) in &s.out.rejected {
+        let body = &p.function(site.function).body;
+        let callee = body.args(site.value)[0];
+        if s.out.frame(site.function).fact(callee).kind() == Some(target)
+            && !matches!(body.inst(site.value).unwind, Unwind::Handler(_))
+        {
+            s.out
+                .issues
+                .push(p.at(site.function, site.value, failure.diagnostic.clone()));
         }
     }
     // A cycle without a grounded return, or an unbound slot read, must
@@ -481,7 +495,7 @@ impl<'a> Solver<'a> {
 
     fn observe_functions(&mut self, fact: &Fact) {
         for &k in crate::alternatives(fact) {
-            if let Kind::Function(f) | Kind::Method(f, _) = k {
+            if let Some(f) = k.definition() {
                 self.out.observed_functions.insert(f);
             }
         }

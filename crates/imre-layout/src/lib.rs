@@ -3,7 +3,9 @@
 //! is the shared solve.
 #![forbid(unsafe_code)]
 
+mod descriptor;
 mod numeric;
+pub use descriptor::{FunctionBinding, FunctionOperand};
 mod physical;
 mod placement;
 mod predication;

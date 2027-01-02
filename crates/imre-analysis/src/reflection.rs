@@ -89,7 +89,9 @@ impl Kind {
             Self::Record(c) => Self::Class(c),
             Self::Exception => Self::ExceptionType,
             Self::Function(_) => Self::Implicit(I::Function),
-            Self::Method(..) => Self::Implicit(I::Method),
+            Self::Method(..) | Self::BoundClass(..) => Self::Implicit(I::Method),
+            Self::StaticMethod(_) => Self::Native(B::StaticMethod),
+            Self::ClassMethod(_) => Self::Native(B::ClassMethod),
             Self::Module(_) => Self::Implicit(I::Module),
             Self::Native(b) if b.class_name().is_none() => Self::Implicit(I::NativeFunction),
             Self::Member(_) => Self::Implicit(I::NativeFunction),
@@ -186,7 +188,7 @@ pub enum Metadata {
 
 impl Kind {
     pub fn has_name(self) -> bool {
-        self.is_class() || matches!(self, Self::Function(_) | Self::Method(..))
+        self.is_class() || self.definition().is_some()
     }
 
     pub fn metadata(self, label: &str) -> Option<Metadata> {
@@ -211,7 +213,11 @@ impl Metadata {
     }
     pub fn text(self, kind: Kind, p: &Program) -> Option<&str> {
         match kind {
-            Kind::Function(f) | Kind::Method(f, _) => {
+            Kind::Function(f)
+            | Kind::Method(f, _)
+            | Kind::BoundClass(f, _)
+            | Kind::ClassMethod(f)
+            | Kind::StaticMethod(f) => {
                 let def = p.function(p.versions.definition(f));
                 let qualified = p.name(def.name);
                 match self {

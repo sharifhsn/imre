@@ -1,6 +1,26 @@
 use super::*;
 
 impl Emit<'_> {
+    fn function_view(
+        &self,
+        binding: FunctionBinding,
+        source: &View,
+        instance: Option<&View>,
+        dst: Ty,
+    ) -> ResultC<String> {
+        use FunctionOperand::*;
+        let object = || instance.map(|x| x.code.as_str()).ok_or("missing instance");
+        let code = match binding.operand {
+            Value => source.code.clone(),
+            Erased => "0".into(),
+            Instance => object()?.into(),
+            Pair => format!("({}){{{}, {}}}", t(binding.ty), object()?, source.code),
+            Receiver => format!("({}).receiver", source.code),
+            Environment => format!("({}).env", source.code),
+        };
+        self.convert(&View::new(binding.ty, code), dst)
+    }
+
     fn missing_message(&self, receiver: &View, name: Symbol) -> String {
         let name = self.p.program.name(name);
         let program = self.p.program;
@@ -14,6 +34,16 @@ impl Emit<'_> {
                 "'{}' object has no attribute '{name}'",
                 program.name(program.class(*c).name)
             ),
+            // A method forwards unresolved attributes to its function.
+            Layout::Target(
+                imre_analysis::Kind::Method(..) | imre_analysis::Kind::BoundClass(..),
+                _,
+            ) => format!("'function' object has no attribute '{name}'"),
+            Layout::Target(k, _)
+                if let Some(label) = k.python_type().and_then(|ty| ty.class_name(program)) =>
+            {
+                format!("'{label}' object has no attribute '{name}'")
+            }
             _ => format!("'NoneType' object has no attribute '{name}'"),
         }
     }
@@ -126,6 +156,12 @@ impl Emit<'_> {
             }
             Handles => self.handles(&args[0], &args[1])?,
             Dispatch(_) => return Err("nested dispatch in physical plan".into()),
+            Rejected(kind) => {
+                let site = imre_analysis::Site::new(self.f, v);
+                let message = quoted(&self.p.analysis.rejected[&(site, *kind)].message);
+                writeln!(out, " fail(\"TypeError\",{message});").unwrap();
+                return Ok(());
+            }
             NotCallable(name) => {
                 let message = quoted(&format!("'{name}' object is not callable"));
                 writeln!(out, " fail(\"TypeError\",{message});").unwrap();
@@ -153,17 +189,22 @@ impl Emit<'_> {
                     }
                     let s = slot(key);
                     let storage = self.p.slot(key);
+                    let publish = |arm: &View| {
+                        let view = imre_analysis::FunctionView::publish(text(n));
+                        let binding = self.p.types.binding(view, arm.ty, storage)?;
+                        self.function_view(binding, arm, None, storage)
+                    };
                     if self.p.needs_flag(key) {
                         let present = self.each(value, |arm| {
                             if arm.ty == Ty::UNBOUND {
                                 return Ok("false".into());
                             }
-                            let rhs = self.convert(arm, storage)?;
+                            let rhs = publish(arm)?;
                             Ok(format!("(({s}=({rhs})),true)"))
                         })?;
                         writeln!(out, " has_{s}={present};").unwrap();
                     } else {
-                        let rhs = self.convert(value, storage)?;
+                        let rhs = self.each(value, publish)?;
                         writeln!(out, " {s}={rhs};").unwrap();
                     }
                 }
@@ -183,8 +224,7 @@ impl Emit<'_> {
                     )
                     .unwrap();
                 }
-                for step in candidates {
-                    let key = step.slot;
+                for &key in candidates {
                     let prefix = if matches!(key, Place::Field(..)) {
                         format!("{}->", receiver.code)
                     } else {
@@ -192,31 +232,10 @@ impl Emit<'_> {
                     };
                     let s = slot(key);
                     let raw = View::new(self.p.slot(key), format!("{prefix}{s}"));
-                    let rhs = if let Some(c) = step.bind {
-                        self.each(&raw, |arm| {
-                            let Layout::Target(imre_analysis::Kind::Function(f), _) =
-                                self.layout(arm.ty)
-                            else {
-                                return self.convert(arm, dst);
-                            };
-                            let bound = self
-                                .p
-                                .types
-                                .method_arm(dst, *f, c)
-                                .ok_or("missing method projection")?;
-                            let value = if matches!(
-                                self.layout(self.p.types.payload(bound)),
-                                Layout::Bound { .. }
-                            ) {
-                                format!("({}){{{}, {}}}", t(bound), receiver.code, arm.code)
-                            } else {
-                                receiver.code.clone()
-                            };
-                            self.convert(&View::new(bound, value), dst)
-                        })?
-                    } else {
-                        self.convert(&raw, dst)?
-                    };
+                    let rhs = self.each(&raw, |arm| {
+                        let binding = self.p.types.member_binding(key, receiver.ty, arm.ty, dst)?;
+                        self.function_view(binding, arm, Some(receiver), dst)
+                    })?;
                     if self.p.needs_flag(key) {
                         write!(out, " if ({prefix}has_{s}) {{ {dest}={rhs}; }} else").unwrap();
                     } else {
@@ -574,6 +593,15 @@ impl Emit<'_> {
                 }
             }
             Truncate => format!("(word)({})", args[1].code),
+            FunctionAttribute(view) => {
+                let binding = self.p.types.binding(*view, args[0].ty, dst)?;
+                self.function_view(binding, &args[0], None, dst)?
+            }
+            Native(b) if let Some(view) = imre_analysis::FunctionView::constructor(*b) => self
+                .each(&args[1], |arm| {
+                    let binding = self.p.types.binding(view, arm.ty, dst)?;
+                    self.function_view(binding, arm, None, dst)
+                })?,
             Native(b) => {
                 let named = match self.code().op(v) {
                     Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
@@ -702,6 +730,9 @@ impl Emit<'_> {
         let actual = |arg| match arg {
             Input::Value(v) => self.view(v),
             Input::Instance => instance.clone(),
+            Input::Receiver if matches!(binding.target, imre_analysis::Kind::BoundClass(..)) => {
+                View::new(self.p.types.receiver(receiver.ty), "0")
+            }
             Input::Receiver if context == Some(Context::Bound) => View::new(
                 self.p.types.receiver(receiver.ty),
                 format!("({}).receiver", receiver.code),

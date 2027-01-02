@@ -193,7 +193,14 @@ impl<'a> Selector<'a> {
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
             Kind::Method(f, c) => self.method(f, c)?,
-            Kind::Function(f) => {
+            Kind::Function(f)
+            | Kind::ClassMethod(f)
+            | Kind::StaticMethod(f)
+            | Kind::BoundClass(f, _) => {
+                if let Kind::BoundClass(_, c) = k {
+                    self.types
+                        .insert(Layout::Target(Kind::Class(c), Ty::ERASED));
+                }
                 let env = self.environment(f)?;
                 self.types.insert(Layout::Target(k, env))
             }

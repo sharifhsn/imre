@@ -50,14 +50,6 @@ impl Hint {
     }
 }
 
-/// Storage precision and descriptor binding are independent. A Python
-/// function in a class binds self, the same value in a field does not.
-#[derive(Clone, Copy, Debug)]
-pub struct Candidate {
-    pub slot: Place,
-    pub bind: Option<Class>,
-}
-
 #[derive(Clone, Debug)]
 pub enum Action {
     /// One checked action per tag of the already evaluated first operand.
@@ -65,6 +57,7 @@ pub enum Action {
     Dispatch(Box<[Inst]>),
     MissingAttribute(Symbol),
     NotCallable(&'static str),
+    Rejected(Kind),
     Parameter,
     Token,
     Metadata(imre_analysis::Metadata),
@@ -84,9 +77,10 @@ pub enum Action {
     Fallback,
     Loaded(Symbol),
     DefineClass(Class),
+    FunctionAttribute(imre_analysis::FunctionView),
     Lookup {
         name: Symbol,
-        candidates: Box<[Candidate]>,
+        candidates: Box<[Place]>,
     },
     Import {
         module: Symbol,
@@ -248,7 +242,9 @@ impl Plan<'_> {
         let f = self.program.versions.definition(call.callee);
         let expected = Layout::Target(Kind::Function(f), env);
         match call.target {
-            Kind::Function(_) if self.types.get(receiver) == &expected => {
+            Kind::Function(source) | Kind::StaticMethod(source) | Kind::BoundClass(source, _)
+                if source == f && *self.types.get(receiver) == Layout::Target(call.target, env) =>
+            {
                 Ok(Some(Context::Function))
             }
             Kind::Method(source, _)
@@ -417,10 +413,7 @@ impl Selector<'_> {
         };
         Ok(Action::Lookup {
             name,
-            candidates: Box::new([Candidate {
-                slot,
-                bind: Some(c),
-            }]),
+            candidates: Box::new([slot]),
         })
     }
     fn attribute(&mut self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
@@ -433,10 +426,7 @@ impl Selector<'_> {
             if self.a.initialized.contains(&field) {
                 return Ok(Action::Load(field));
             }
-            candidates.push(Candidate {
-                slot: field,
-                bind: None,
-            });
+            candidates.push(field);
         }
         for slot in self.a.class_path(self.p, c, name) {
             if !self.a.memory.contains_key(&slot) {
@@ -445,19 +435,11 @@ impl Selector<'_> {
             if !instance && self.a.has_hook(self.p, slot, "__get__") {
                 return Err("class member requires descriptor dispatch".into());
             }
-            candidates.push(Candidate {
-                slot,
-                bind: instance.then_some(c),
-            });
+            candidates.push(slot);
         }
         match candidates.as_slice() {
             [] => Ok(Action::MissingAttribute(name)),
-            [
-                Candidate {
-                    slot: slot @ Place::Field(..),
-                    ..
-                },
-            ] => Ok(Action::Load(*slot)),
+            [slot @ Place::Field(..)] => Ok(Action::Load(*slot)),
             _ => Ok(Action::Lookup {
                 name,
                 candidates: candidates.into_boxed_slice(),
@@ -512,6 +494,9 @@ impl Selector<'_> {
 
     fn call_action(&self, site: Site, kind: Kind) -> Result<Action, String> {
         let body = &self.p.function(site.function).body;
+        if self.a.rejected.contains_key(&(site, kind)) {
+            return Ok(Action::Rejected(kind));
+        }
         if let Some(name) = kind.noncallable() {
             return Ok(Action::NotCallable(name));
         }
@@ -531,7 +516,7 @@ impl Selector<'_> {
                 }
                 Action::Direct(call)
             }
-            Kind::Function(_) | Kind::Method(..) => {
+            Kind::Function(_) | Kind::StaticMethod(_) | Kind::BoundClass(..) | Kind::Method(..) => {
                 Action::Direct(self.binding(site, kind)?.ok_or("missing call binding")?)
             }
             Kind::Class(c) => {
@@ -594,7 +579,11 @@ impl Selector<'_> {
                 }
                 (
                     Op::Call | Op::CallNamed(_),
-                    Kind::Record(_) | Kind::Function(_) | Kind::Method(..),
+                    Kind::Record(_)
+                    | Kind::Function(_)
+                    | Kind::StaticMethod(_)
+                    | Kind::BoundClass(..)
+                    | Kind::Method(..),
                 ) => self.call_action(site, kind)?,
                 (Op::Call | Op::CallNamed(_), Kind::Class(c)) => {
                     ty = self.types.insert(Layout::Record(c));
@@ -608,6 +597,15 @@ impl Selector<'_> {
                         .find_map(|name| self.p.names.find(name))
                         .ok_or("missing special name")?,
                 ),
+                (Op::Get(n), k)
+                    if let Some(view) =
+                        imre_analysis::FunctionView::attribute(k, self.p.name(n)) =>
+                {
+                    Action::FunctionAttribute(view)
+                }
+                (Op::Get(n), k) if imre_analysis::FunctionView::missing(k, self.p.name(n)) => {
+                    Action::MissingAttribute(n)
+                }
                 (Op::Get(n), Kind::Record(c)) => self.attribute(c, n, true)?,
                 (Op::Get(n), Kind::Class(c)) => self.attribute(c, n, false)?,
                 (Op::Get(n) | Op::Set(n) | Op::Delete(n), Kind::None) => {
@@ -739,6 +737,19 @@ impl Selector<'_> {
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Get(n)
+                if let Some(k) = frame.fact(args[0]).kind()
+                    && let Some(view) =
+                        imre_analysis::FunctionView::attribute(k, self.p.name(n)) =>
+            {
+                Action::FunctionAttribute(view)
+            }
+            Op::Get(n)
+                if let Some(k) = frame.fact(args[0]).kind()
+                    && imre_analysis::FunctionView::missing(k, self.p.name(n)) =>
+            {
+                Action::MissingAttribute(n)
+            }
             Op::Get(n) | Op::From(n) if matches!(frame.fact(args[0]).kind(),Some(Kind::Module(m)) if self.p.modules.contains_key(&m)) => {
                 Action::Load(self.field(site, n)?)
             }

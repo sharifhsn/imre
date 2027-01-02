@@ -25,6 +25,254 @@ def lines(*rows):
 
 
 SAME = {
+    "doc-module-builtin": """
+        "module source"
+        import builtins
+        print(__doc__,__name__,__package__)
+        del __doc__
+        del __name__
+        del __package__
+        print(__doc__==builtins.__doc__, __name__==builtins.__name__, __package__==builtins.__package__)
+        print(__name__,repr(__package__),len(__doc__))
+    """,
+    "doc-nonleading": """
+        print(__doc__)
+        "later"
+        def other():
+            print(__doc__)
+        other()
+    """,
+    "doc-function": """
+        def f():
+            "  Hello world"
+            return 1
+        def blank():
+            ""
+        def missing():
+            x="not a doc"
+            return x
+        print(f.__doc__,repr(blank.__doc__),missing.__doc__)
+        print((lambda x:x).__doc__)
+    """,
+    "doc-multiline": """
+        def f():
+            '''  First
+              second
+                inner
+
+              end
+            '''
+        def joined():
+            " Hello\\n" "    child\\n" "      leaf\\n"
+        def tabs():
+            "\\tπ\\tend\\r\\n\\tline\\n   "
+        def embedded():
+            " x\\n  y\\x00z\\n"
+        print(repr(f.__doc__))
+        print(repr(joined.__doc__))
+        print(repr(tabs.__doc__))
+        print(repr(embedded.__doc__))
+    """,
+    "doc-inert": """
+        def f():
+            if True:
+                "not first"
+            return None
+        def g():
+            b"bytes do not count"
+        def gen():
+            "generator docs"
+            yield 1
+        print(f.__doc__,g.__doc__,gen.__doc__)
+    """,
+    "doc-method": """
+        class A:
+            def f(self):
+                "method"
+            @classmethod
+            def cls(cls):
+                "cls"
+            @staticmethod
+            def static():
+                "static"
+        print(A.f.__doc__,A().f.__doc__)
+        print(A.cls.__doc__,A().cls.__doc__)
+        print(A.static.__doc__,A().static.__doc__)
+    """,
+    "doc-module": """
+        ''' This is the module
+            With a margin
+        '''
+        def info(): return __doc__
+        print(repr(__doc__),repr(info()))
+    """,
+    "doc-module-mutable": """
+        "source"
+        def info(): return __doc__
+        print(__doc__,info())
+        __doc__="changed"
+        print(__doc__,info())
+        del __doc__
+        try: print(info())
+        except NameError as e: print(e)
+    """,
+    "doc-mutable": """
+        def f():
+            "initial"
+        alias=f
+        print(f.__doc__)
+        alias.__doc__=4
+        print(f.__doc__)
+        del f.__doc__
+        print(alias.__doc__)
+        del alias.__doc__
+        print(f.__doc__)
+        f.__doc__="later"
+        print(alias.__doc__)
+    """,
+    "doc-bound-write": """
+        class A:
+            def f(self):
+                "initial"
+        m=A().f
+        print(m.__doc__)
+        A.f.__doc__="new"
+        print(m.__doc__)
+        try: m.__doc__=1
+        except AttributeError as e: print(e)
+        try: del m.__doc__
+        except AttributeError as e: print(e)
+        del m.__func__.__doc__
+        print(m.__doc__)
+    """,
+    "doc-repeated": """
+        def make(n):
+            def f():
+                "base"
+                return n
+            if n: f.__doc__=n
+            return f
+        x=make(0)
+        y=make(1)
+        z=make(2)
+        print(x.__doc__,y.__doc__,z.__doc__,x(),y(),z())
+        del z.__doc__
+        print(x.__doc__,y.__doc__,z.__doc__)
+    """,
+    "func-tag": """
+        def stamp(f):
+            f.author="alice"
+            return f
+        @stamp
+        def times(x):return 3*x
+        print(times.author,times(5))
+        a=times
+        a.author=7
+        print(times.author)
+        del times.author
+        try: print(a.author)
+        except AttributeError as e:print(e)
+        try: del times.author
+        except AttributeError as e:print(e)
+    """,
+    "func-bound-tag": """
+        class A:
+            def f(self): return 4
+        A.f.marker=3
+        m=A().f
+        print(m.marker,m.__func__.marker)
+        try: m.marker=2
+        except AttributeError as e:print(e)
+        try: del m.marker
+        except AttributeError as e:print(e)
+        m.__func__.marker=11
+        print(m.marker,A.f.marker)
+    """,
+    "func-class-tag": """
+        class A:
+            @classmethod
+            def f(cls):return cls
+        A.f.__func__.mark=9
+        print(A.f.mark,A().f.mark,A.f() is A)
+        del A.f.__func__.mark
+        try: print(A.f.mark)
+        except AttributeError as e: print(e)
+    """,
+    "func-wrap": """
+        def tracer(f):
+            def wrapper(x): return f(x)+3
+            wrapper.__wrapped__=f
+            wrapper.__doc__=f.__doc__
+            return wrapper
+        @tracer
+        def twice(x):
+            "double"
+            return 2*x
+        print(twice(4),twice.__wrapped__(4),twice.__doc__)
+        print(twice.__wrapped__.__doc__)
+    """,
+    "func-mark-aliased": """
+        def mk(x):
+            def f(n):
+                return n+x
+            f.tag=[x]
+            return f
+        a=mk(3)
+        b=mk(4)
+        a.tag.append(9)
+        c=b
+        c.tag.append(5)
+        print(a.tag,b.tag,a(2),b(7),a is b,c is b)
+    """,
+    "func-mark-empty": """
+        def make(i):
+            def f():return 5
+            f.tag=i
+            return f
+        x=make(3)
+        y=make(8)
+        print(x.tag,y.tag,x(),y(),x is y)
+        del y.tag
+        try: print(y.tag)
+        except AttributeError as e: print(e)
+        print(x.tag)
+    """,
+    "func-initially-empty": """
+        def inner(): return 2
+        try: print(inner.later)
+        except AttributeError as e: print(e)
+        inner.later=10
+        print(inner.later)
+        try: del inner.missing
+        except AttributeError as e: print(e)
+        try: print(inner.never)
+        except AttributeError as e: print(e)
+    """,
+    "func-mark-property": """
+        def mark(f):
+            f.__isabstractmethod__=True
+            return f
+        class A:
+            @property
+            @mark
+            def value(self):
+                "datum"
+                return 2
+        print(A.value.fget.__isabstractmethod__,A.value.fget.__doc__)
+        print(A().value)
+    """,
+    "func-dispatch": """
+        def a(x):
+            "a doc"
+            return x
+        def b(x):return -x
+        a.tag="abc"
+        b.tag=6
+        for f in [a,b]:
+            print(f.tag,f.__doc__,f(4))
+            f.done=True
+        print(a.done,b.done)
+    """,
     "delegate-callback-helper": """
         def bottom(x):
             if x>=3:raise StopIteration(x*4)

@@ -1631,3 +1631,25 @@ multiplicity. The optimizer needs six fewer function versions. More
 property slots receive concrete values. A separate 31-getter example
 with a decorator that sets a function attribute resolves all 31 getters
 but still needs writable function storage to generate an executable.
+
+### Observed function fields
+
+Repeat the graph inventory with `9bd704e7b` and the revision adding
+[black-function-fields.json](black-function-fields.json). An intermediate
+compiler with just the new Ruff dependency produced the same 953 issues
+as the earlier revision. The saved before compiler uses this pin so the
+inventory isolates the Imre changes.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions | 400 | 400 |
+| Calls | 2,038 | 2,038 |
+| Slots | 13,960 | 14,169 |
+| Issues | 953 | 930 |
+| Distinct diagnostic lines | 900 | 877 |
+
+The removed diagnostics cover 15 `__doc__` lookups, four
+`__isabstractmethod__` lookups, two `__click_params__` lookups and two
+`close` lookups. None appeared or changed multiplicity. Some function
+keys can legitimately be absent. A resolved lookup may therefore raise
+an exception. This inventory measures analysis alone.

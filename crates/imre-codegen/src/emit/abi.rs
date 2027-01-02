@@ -381,8 +381,16 @@ impl Modules {
                     for field in fields {
                         writeln!(out, " {} {};", t(p.slot(field)), slot(field)).unwrap();
                     }
-                    if def.defaults.is_empty() && def.captures.is_empty() {
+                    let first = Place::FunctionField(*f, Symbol::new(0));
+                    let last = Place::FunctionField(*f, Symbol::new(u32::MAX));
+                    let mut attrs = p.slots.range(first..=last).peekable();
+                    if def.defaults.is_empty() && def.captures.is_empty() && attrs.peek().is_none()
+                    {
                         out.push_str(" uint8_t identity;\n");
+                    }
+                    for (&key, &ty) in attrs {
+                        let name = slot(key);
+                        writeln!(out, " {} {name}; bool has_{name};", t(ty)).unwrap();
                     }
                     out.push_str("};\n");
                 }
@@ -479,7 +487,7 @@ static inline {id} im_stop_value(im_error e) {{
         }
         for (&key, &ty) in &p.slots {
             if !matches!(key, Place::Field(..) | Place::Capture(..))
-                && !matches!(key,Place::Default(f,_) if p.environment(f).is_some())
+                && !matches!(key,Place::Default(f,_)|Place::FunctionField(f,_) if p.environment(f).is_some())
             {
                 let s = slot(key);
                 writeln!(out, "static {} {s};", t(ty)).unwrap();

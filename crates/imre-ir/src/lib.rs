@@ -163,6 +163,9 @@ pub struct Program {
     pub files: Vec<Source>,
     pub modules: std::collections::BTreeMap<Symbol, Module>,
     pub functions: Vec<Function>,
+    /// Initial docstrings of lexical definitions and module initializers.
+    /// Optimizer-created versions inherit the original metadata.
+    pub docstrings: std::collections::BTreeMap<Func, Symbol>,
     pub versions: Versions,
     pub classes: Vec<ClassDef>,
     /// Keyword names in source order, following all positional arguments.
@@ -174,6 +177,9 @@ impl Program {
 
     pub fn function(&self, f: Func) -> &Function {
         &self.functions[f.index()]
+    }
+    pub fn docstring(&self, f: Func) -> Option<Symbol> {
+        self.docstrings.get(&self.versions.definition(f)).copied()
     }
     pub fn module_name(&self, file: File) -> Option<&str> {
         self.modules

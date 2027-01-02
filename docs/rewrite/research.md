@@ -1323,3 +1323,35 @@ exception chaining on generator return. The tested oracle here is
 CPython 3.14.5. Neither proposed change is a specification. The native
 payload retains value identity across rethrows but does not implement
 exception chaining or monitoring.
+
+## Function storage and runtime documentation
+
+CPython [#106411](https://github.com/python/cpython/pull/106411)
+discusses removing indentation from source literals at compilation,
+preserving code samples and restricting the strip to spaces. The
+implementation in [3.14.5](https://github.com/python/cpython/blob/v3.14.5/Python/compile.c#L1511)
+retains blank lines. Replacing it with a renderer or applying a second
+dedent would produce different values. [#126101](https://github.com/python/cpython/pull/126101)
+also explains why looking at an arbitrary first constant is insufficient.
+Use the declaration's initial literal before lowering, including implicit
+concatenation, and track its presence separately from its contents.
+
+On the Ruff fork, [#26679](https://github.com/astral-sh/ruff/pull/26679)
+provided a reusable tab expansion routine with a no-tab fast path.
+The new `ty_python_core::definition::runtime_docstring` works directly
+on an arena suite. It keeps the raw source API available to language
+services. The semantic pre-index still encodes ordinals, including
+external file handles. One serializer handles all such encodings.
+The existing wire format and stale input checks are unchanged.
+
+For function attributes, [#29386](https://github.com/astral-sh/ruff/pull/29386)
+discusses why an arbitrary callable need not permit assignment.
+[#29461](https://github.com/astral-sh/ruff/pull/29461) shows that
+writing through a custom attribute hook need not predict a later read.
+[#29233](https://github.com/astral-sh/ruff/pull/29233) discusses a
+different mistake, deriving presence from an annotation. Imre requires
+an exact native function kind and a known key, and tracks actual
+initialization. Bound methods can forward reads to the original
+function after their own descriptors have taken precedence, as in
+[method_getattro](https://github.com/python/cpython/blob/v3.14.5/Objects/classobject.c#L140).
+They cannot forward writes.

@@ -28,7 +28,38 @@ pub struct Catalog {
     modules: BTreeMap<Symbol, DataId>,
     data: Vec<Data>,
 }
+// Source metadata for the native builtins module (CPython 3.14.5,
+// Python/bltinmodule.c, distributed under licenses/CPython.txt).
+const BUILTIN_TEXT: [(&str, &str); 3] = [
+    ("__name__", "builtins"),
+    ("__package__", ""),
+    (
+        "__doc__",
+        "Built-in functions, types, exceptions, and other objects.
+
+This module provides direct access to all 'built-in'
+identifiers of Python; for example, builtins.len is
+the full name for the built-in function len().
+
+This module is not normally accessed explicitly by most
+applications, but can be useful in modules that provide
+objects with the same name as a built-in value, but in
+which the built-in of that name is also needed.",
+    ),
+];
+
 impl Catalog {
+    pub fn builtin_text(name: &str) -> Option<&'static str> {
+        BUILTIN_TEXT
+            .into_iter()
+            .find_map(|(n, text)| (n == name).then_some(text))
+    }
+    pub fn builtins(&mut self, names: &mut Names) {
+        let fields = BUILTIN_TEXT.map(|(name, text)| (name, Constant::Text(names.intern(text))));
+        let id = self.add(names, false, &fields);
+        self.modules.insert(names.intern("builtins"), id);
+    }
+
     pub fn module(&self, module: Symbol) -> Option<DataId> {
         self.modules.get(&module).copied()
     }

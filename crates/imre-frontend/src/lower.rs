@@ -155,6 +155,17 @@ impl<'ast> Unit<'ast, '_> {
             self.qualified(scope)
                 .ok_or_else(|| Problem::new(self.file, loc, "missing callable name"))?
         };
+        let doc = match code {
+            Code::Module(body) => ty_python_core::definition::runtime_docstring(body),
+            Code::Function(f) => ty_python_core::definition::runtime_docstring(f.body()),
+            Code::Lambda(_) => None,
+        };
+        let documented = doc.is_some();
+        if let Some(text) = doc {
+            let f = Func::at(self.ir.functions.len());
+            let id = self.ir.names.intern(&text);
+            self.ir.docstrings.insert(f, id);
+        }
         let mut ssa = Ssa::new();
         use ty_python_core::scope::FunctionExecutionKind;
         let execution = if module {
@@ -216,7 +227,7 @@ impl<'ast> Unit<'ast, '_> {
                 && (self.shared.as_ref().is_none_or(|s| s.contains(&key))
                     || matches!(
                         symbol.name().as_str(),
-                        "__name__" | "__package__" | "__file__"
+                        "__name__" | "__package__" | "__file__" | "__doc__"
                     ))
             {
                 continue;
@@ -233,7 +244,7 @@ impl<'ast> Unit<'ast, '_> {
         if module {
             // Bind before evaluating source, even for a private script
             // that can reassign or delete importer-supplied metadata.
-            for key in ["__name__", "__package__", "__file__"] {
+            for key in ["__name__", "__package__", "__file__", "__doc__"] {
                 if self.stable_outer(key) {
                     continue;
                 }
@@ -263,8 +274,8 @@ impl<'ast> Unit<'ast, '_> {
             lower.unsupported(loc, "async function entry");
         }
         match code {
-            Code::Module(suite) => lower.suite(suite),
-            Code::Function(f) => lower.suite(f.body()),
+            Code::Module(suite) => lower.source_body(suite, documented),
+            Code::Function(f) => lower.source_body(f.body(), documented),
             Code::Lambda(node) => {
                 let value = lower.expr(node.body());
                 lower.ssa.terminate(Term::Return(value), span(node.body()));
@@ -308,6 +319,10 @@ impl<'ast> Unit<'ast, '_> {
     fn module_constant(&mut self, key: &str) -> Option<Op> {
         Some(match key {
             "__name__" => Op::Str(self.module_name),
+            "__doc__" => self
+                .ir
+                .docstring(self.ir.modules[&self.module_name].init)
+                .map_or(Op::None, Op::Str),
             "__file__" => Op::Str(self.ir.names.intern(&self.ir.files[self.file.index()].name)),
             "__package__" => {
                 let module = self.ir.modules[&self.module_name];
@@ -472,7 +487,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 return self.ssa.emit(Op::Builtin(builtin), &[], at);
             }
         }
-        let outer = Builtin::named(name).map(|b| self.ssa.emit(Op::Builtin(b), &[], at));
+        let fallback = Builtin::named(name)
+            .map(Op::Builtin)
+            .or_else(|| Catalog::builtin_text(name).map(|s| Op::Str(self.intern(s))));
+        let outer = fallback.map(|op| self.ssa.emit(op, &[], at));
         self.ssa.emit(Op::LoadGlobal(key), outer.as_slice(), at)
     }
 

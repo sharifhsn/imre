@@ -1,0 +1,75 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "a27e0b1cc2fea9a3e192151dbad43061d4170df3b425f620d8b87837de93cc48",
+    "after": "f77395209de98b05c7892e67493466604a1cb8b573385cda8cb83d6feadeb2b0"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=400/12368 blocks=1890 calls=2038 slots=13960 issues=953",
+      "diagnostics": "a07d6081e3c0591625c09331b0948c8ebd9ee2b1e02e04771b56a095388d874e",
+      "statistics": "{ transfers: 3562, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 59511, subscriptions: 39850, widenings: 16, peak_queue: 271 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=400/12368 blocks=1890 calls=2038 slots=14169 issues=930",
+      "diagnostics": "19d486e623e9ef9c73692a906c5bc9caf1c8d08778e6a148dbb6fdf7b58ec15e",
+      "statistics": "{ transfers: 3565, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 59866, subscriptions: 40074, widenings: 16, peak_queue: 271 }"
+    }
+  },
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "mode": "diagnostic inventory",
+  "changes": {
+    "distinct_before": 900,
+    "distinct_after": 877,
+    "unchanged_distinct": 877,
+    "disappeared": {
+      "<site>/click/decorators.py:318:16: Imre: unresolved Function(Func(2736)).__click_params__": 1,
+      "<site>/click/decorators.py:321:9: Imre: unresolved Function(Func(2736)).__click_params__": 1,
+      "<stdlib>/_collections_abc.py:97:1: Imre: unresolved Function(Func(3340)).close": 1,
+      "<stdlib>/ntpath.py:249:20: Imre: unresolved Function(Func(8137)).__doc__": 1,
+      "<stdlib>/posixpath.py:126:20: Imre: unresolved Function(Func(8137)).__doc__": 1,
+      "<stdlib>/reprlib.py:28:27: Imre: unresolved Function(Func(649)).__doc__": 1,
+      "<stdlib>/types.py:211:31: Imre: unresolved Function(Func(1001)).__doc__": 1,
+      "<stdlib>/types.py:211:31: Imre: unresolved Function(Func(1015)).__doc__": 1,
+      "<stdlib>/types.py:211:31: Imre: unresolved Function(Func(1016)).__doc__": 1,
+      "<stdlib>/types.py:211:31: Imre: unresolved Function(Func(977)).__doc__": 1,
+      "<stdlib>/types.py:214:42: Imre: unresolved Function(Func(1001)).__isabstractmethod__": 1,
+      "<stdlib>/types.py:214:42: Imre: unresolved Function(Func(1015)).__isabstractmethod__": 1,
+      "<stdlib>/types.py:214:42: Imre: unresolved Function(Func(1016)).__isabstractmethod__": 1,
+      "<stdlib>/types.py:214:42: Imre: unresolved Function(Func(977)).__isabstractmethod__": 1,
+      "<stdlib>/types.py:36:5: Imre: unresolved Function(Func(3307)).close": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1503)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1504)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1505)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1506)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1507)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1508)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1509)).__doc__": 1,
+      "<stdlib>/typing.py:532:24: Imre: unresolved Function(Func(1511)).__doc__": 1
+    },
+    "appeared": {},
+    "changed_multiplicity": {}
+  }
+}

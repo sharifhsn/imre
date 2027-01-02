@@ -178,6 +178,14 @@ pub fn verify(program: &Program) -> Result<(), String> {
             return Err("invalid module initializer or parent".into());
         }
     }
+    for (&f, &doc) in &program.docstrings {
+        if f.index() >= program.functions.len()
+            || program.versions.definition(f) != f
+            || !names.contains(doc)
+        {
+            return Err("invalid docstring declaration".into());
+        }
+    }
     for class in &program.classes {
         let mut seen = std::collections::HashSet::new();
         if !names.contains(class.name)

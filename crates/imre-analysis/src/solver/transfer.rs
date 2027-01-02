@@ -192,6 +192,24 @@ impl Solver<'_> {
                         return self.unknown(site, "mutation of intrinsic class metadata");
                     }
                     let slot = match k {
+                        k if let Some(f) = crate::FunctionView::field(k, self.p.name(n)) => {
+                            if !matches!(k, Kind::Function(_)) {
+                                // A method only forwards reads, never writes.
+                                self.effect(Obs::Raise);
+                                continue;
+                            }
+                            let slot = Place::FunctionField(f, n);
+                            if args.len() == 1 && self.p.name(n) == "__doc__" {
+                                self.out.observed_functions.insert(f);
+                                self.write(slot, &Fact::of(Kind::None));
+                                continue;
+                            }
+                            if let Some(value) = args.get(1) {
+                                self.out.observed_functions.insert(f);
+                                self.observe_roots(value, Obs::Escape);
+                            }
+                            slot
+                        }
                         Kind::Record(class) => Place::Field(class, n),
                         Kind::Class(class) => Place::ClassMember(class, n),
                         Kind::Module(m) if self.p.modules.contains_key(&m) => {
@@ -559,6 +577,22 @@ impl Solver<'_> {
                     }
                     result
                 }
+                k if let Some(f) = crate::FunctionView::field(k, label) => {
+                    let mut value = self.read(Place::FunctionField(f, name));
+                    if label == "__doc__" {
+                        let default = match self.p.docstring(f) {
+                            Some(doc) => Fact {
+                                literal: Some(crate::Literal::Text(doc)),
+                                ..Fact::of(Kind::Str)
+                            },
+                            None => Fact::of(Kind::None),
+                        };
+                        value.join(&default, false, self.out.policy.wrap());
+                    } else {
+                        self.effect(Obs::Raise);
+                    }
+                    value
+                }
                 k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
                     Fact::of(result)
                 }
@@ -664,7 +698,10 @@ impl Solver<'_> {
                     })
                 }
                 Kind::None => true,
-                _ => crate::FunctionView::missing(*k, label),
+                _ => {
+                    crate::FunctionView::field(*k, label).is_some()
+                        || crate::FunctionView::missing(*k, label)
+                }
             })
         {
             self.unresolved.insert(site, super::Pending::Failure);

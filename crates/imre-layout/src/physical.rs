@@ -78,6 +78,8 @@ pub enum Action {
     Loaded(Symbol),
     DefineClass(Class),
     FunctionAttribute(imre_analysis::FunctionView),
+    /// Dictionary key or mutable docstring on a resolved function.
+    FunctionField(Func),
     MakeProperty(imre_analysis::Property),
     PropertyMember(imre_analysis::PropertyMember),
     PropertyAccess {
@@ -376,6 +378,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
                 | Place::Field(_, _)
                 | Place::Capture(..)
                 | Place::Default(..)
+                | Place::FunctionField(..)
                 | Place::Registered(_)
         ) {
             slots.insert(slot, select.choose(fact).map_err(global)?);
@@ -690,6 +693,11 @@ impl Selector<'_> {
                 {
                     Action::FunctionAttribute(view)
                 }
+                (Op::Get(n) | Op::Set(n) | Op::Delete(n), k)
+                    if let Some(f) = imre_analysis::FunctionView::field(k, self.p.name(n)) =>
+                {
+                    Action::FunctionField(f)
+                }
                 (Op::Get(n), k) if imre_analysis::FunctionView::missing(k, self.p.name(n)) => {
                     Action::MissingAttribute(n)
                 }
@@ -852,6 +860,12 @@ impl Selector<'_> {
                         imre_analysis::FunctionView::attribute(k, self.p.name(n)) =>
             {
                 Action::FunctionAttribute(view)
+            }
+            Op::Get(n) | Op::Set(n) | Op::Delete(n)
+                if let Some(k) = frame.fact(args[0]).kind()
+                    && let Some(f) = imre_analysis::FunctionView::field(k, self.p.name(n)) =>
+            {
+                Action::FunctionField(f)
             }
             Op::Get(n)
                 if let Some(k) = frame.fact(args[0]).kind()

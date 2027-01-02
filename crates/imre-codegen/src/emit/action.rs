@@ -134,6 +134,7 @@ impl Emit<'_> {
         let rhs = match &inst.action {
             Metadata(imre_analysis::Metadata::Class) => self.type_of(&args[0], dst)?,
             Metadata(key) => self.metadata_text(*key, &args[0])?,
+            FunctionField(f) => self.function_field(*f, self.code().op(v), args, dst, out)?,
             Exception => "pending".into(),
             StopValue => self.convert(
                 &View::new(

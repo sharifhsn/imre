@@ -146,6 +146,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 if imre_analysis::PropertyMember::resolve(kind,p.program.name(n))==Some(*member)),
                             Action::FunctionAttribute(view) => matches!(body.op(v), Op::Get(n)
                                 if imre_analysis::FunctionView::attribute(kind, p.program.name(n)) == Some(*view)),
+                            Action::FunctionField(f) => kind.definition() == Some(*f),
                             Action::Member(m) => kind == Kind::Member(*m),
                             Action::StopValue => kind == Kind::Exception,
                             Action::Load(Place::Field(c, _))
@@ -542,6 +543,55 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         | Action::PropertyMember(_)
                         | Action::PropertyAccess { .. } => {
                             p.verify_property(site, input_type(), inst).map_err(err)?;
+                        }
+                        Action::FunctionField(owner) => {
+                            let (Op::Get(n) | Op::Set(n) | Op::Delete(n)) = body.op(v) else {
+                                return Err(err("invalid function key operation".into()));
+                            };
+                            let Layout::Target(kind, _) = *p.types.get(input_type()) else {
+                                return Err(err("non-function receiver".into()));
+                            };
+                            if imre_analysis::FunctionView::field(kind, p.program.name(n))
+                                != Some(*owner)
+                            {
+                                return Err(err("incorrect function attribute owner".into()));
+                            }
+                            let doc = p.program.name(n) == "__doc__";
+                            let slot = p.slots.get(&Place::FunctionField(*owner, n)).copied();
+                            if slot.is_some()
+                                && (p.direct_environment(*owner)
+                                    || (!a.unique_functions.contains(owner)
+                                        && p.environment(*owner).is_none()))
+                            {
+                                return Err(err("no storage for per-function fields".into()));
+                            }
+                            if matches!(body.op(v), Op::Get(_)) {
+                                if let Some(ty) = slot {
+                                    conversion(p, ty, inst.ty).map_err(err)?;
+                                }
+                                if doc {
+                                    let initial = if p.program.docstring(*owner).is_some() {
+                                        Ty::TEXT
+                                    } else {
+                                        Ty::NONE
+                                    };
+                                    conversion(p, initial, inst.ty).map_err(err)?;
+                                }
+                            } else {
+                                if inst.ty != Ty::NONE {
+                                    return Err(err("invalid function write result".into()));
+                                }
+                                if matches!(kind, Kind::Function(_)) && (doc || args.len() == 2) {
+                                    let ty =
+                                        slot.ok_or_else(|| err("missing function field".into()))?;
+                                    conversion(
+                                        p,
+                                        args.get(1).map_or(Ty::NONE, |&x| plan.ty(x)),
+                                        ty,
+                                    )
+                                    .map_err(err)?;
+                                }
+                            }
                         }
                         Action::FunctionAttribute(view) => {
                             let (Op::Get(n), Layout::Target(k, _)) =

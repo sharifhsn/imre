@@ -49,6 +49,7 @@ pub(super) fn compile(
     let mut seen = HashSet::new();
     let mut main_visible = false;
     let mut imports_sys = false;
+    let mut imports_builtins = false;
     let mut next = 0;
     while next < units.len() {
         let input = units[next].input;
@@ -61,6 +62,7 @@ pub(super) fn compile(
             // ordinary Python modules can be shadowed by the project.
             if matches!(target.first_component(), "sys" | "time" | "builtins") {
                 imports_sys |= target.first_component() == "sys";
+                imports_builtins |= target.first_component() == "builtins";
                 main_visible |= target.as_str() == "sys.modules";
                 continue;
             }
@@ -128,6 +130,9 @@ pub(super) fn compile(
     }
     // A module can re-export sys under any name. A read in another file
     // can then expose __main__ without a corresponding import statement.
+    if imports_builtins {
+        p.catalog.builtins(&mut p.names);
+    }
     if imports_sys {
         let (major, minor) = settings.python_version.version.as_tuple();
         p.catalog.system(

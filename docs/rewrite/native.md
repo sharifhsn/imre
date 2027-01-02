@@ -984,3 +984,29 @@ None. Exhaustion updates only that destination, while a yielded item
 uses the ordinary step ABI. Already exhausted lanes leave None in place.
 Repeated drives, callback failures and mutable returns use the same
 cursor. The result can cross a suspension like any other live SSA value.
+
+## Function data and module docstrings
+
+ty finds a declaration's leading literal in the flat syntax arena and
+supplies the value after CPython's tab and indentation rules. The IR
+stores a sparse mapping from source function to interned text. A
+specialized version refers back to the same definition. A plain read
+of a function's source documentation emits a text constant or None.
+Module documentation is a normal global. Deletion can expose
+`builtins.__doc__` through name lookup. Attribute lookup on the module
+itself has no such fallback.
+
+Assignment of a known function attribute contributes to one typed cell
+per lexical function and name. A once-only definition can use static
+storage. A repeated function definition places that field and presence
+bit alongside its environment, even for a function without captures.
+Each evaluation produces a fresh object. The same receiver supplies
+its field, closure and defaults. An alias or a bound method reads the
+current contents. A missing key raises AttributeError. Deleting
+`__doc__` explicitly stores None. The original source string cannot
+reappear through deletion.
+
+Unknown intrinsic fields, function dictionary enumeration and
+arbitrary attribute hooks still need additional semantics. User
+attributes on an instance of a callable class follow ordinary class
+lookup. Direct function fields apply only to actual function objects.

@@ -2308,3 +2308,54 @@ fn adapter_terminal_layouts_are_per_consumer_and_skip_unused_drives() {
         2
     );
 }
+
+#[test]
+fn source_docs_are_metadata_and_clean_reads_do_not_require_storage() {
+    let p = program(
+        "' module'\ndef f():\n ' summary\\n' '   body\\n   '\n return 3\nprint(f.__doc__,__doc__)",
+    );
+    let f = Func::new(1);
+    assert_eq!(p.name(p.docstring(Program::ENTRY).unwrap()), "module");
+    assert_eq!(p.name(p.docstring(f).unwrap()), "summary\nbody\n");
+    let body = &p.function(f).body;
+    assert!(!body.values().any(|v| matches!(body.op(v), Op::Str(_))));
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    assert!(plan.environment(f).is_none());
+    assert!(
+        !plan
+            .slots
+            .keys()
+            .any(|k| matches!(k, Place::FunctionField(..)))
+    );
+}
+
+#[test]
+fn repeated_function_writes_need_one_typed_key_per_environment() {
+    let p = program(
+        "def mk(n):\n def inc(x):return x+n\n inc.tag=n\n return inc\na=mk(1)\nb=mk(2)\nprint(a.tag,b.tag)",
+    );
+    let a = solve(&p, Integers::Python);
+    let f = Func::new(2);
+    let key = Place::FunctionField(f, p.names.find("tag").unwrap());
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    assert!(
+        matches!(plan.types.get(plan.environment(f).unwrap()),imre_layout::Layout::Environment(owner) if *owner==f)
+    );
+    assert_eq!(plan.slot(key), imre_layout::Ty::WORD);
+    plan.slots.remove(&key);
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("missing function field")
+    );
+}
+
+#[test]
+fn document_references_must_be_valid_source_definitions() {
+    let mut p = program("def f():\n 'doc'\n return 2\n");
+    let doc = p.docstring(Func::new(1)).unwrap();
+    p.docstrings.insert(Func::new(u32::MAX), doc);
+    assert!(verify(&p).unwrap_err().contains("invalid docstring"));
+}

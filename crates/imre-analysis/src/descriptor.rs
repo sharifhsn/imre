@@ -51,10 +51,33 @@ impl FunctionView {
         }
     }
 
-    /// These three projections are exhaustive for supported function
-    /// values. Stores to function dictionaries require separate support.
+    /// Bound methods search their own descriptors first, then forward
+    /// other reads to the original function. Other built-in descriptors
+    /// are reserved: never mistake an unimplemented operation for a
+    /// missing dictionary key. A function can have a custom __wrapped__.
+    pub fn field(kind: Kind, name: &str) -> Option<Func> {
+        let (Kind::Function(f) | Kind::Method(f, _) | Kind::BoundClass(f, _)) = kind else {
+            return None;
+        };
+        if Self::attribute(kind, name).is_some() || kind.metadata(name).is_some() {
+            return None;
+        }
+        match name {
+            "__annotate__" | "__annotations__" | "__builtins__" | "__call__" | "__closure__"
+            | "__code__" | "__defaults__" | "__delattr__" | "__dict__" | "__dir__" | "__eq__"
+            | "__format__" | "__ge__" | "__get__" | "__getattribute__" | "__getstate__"
+            | "__globals__" | "__gt__" | "__hash__" | "__init__" | "__init_subclass__"
+            | "__kwdefaults__" | "__le__" | "__lt__" | "__ne__" | "__new__" | "__reduce__"
+            | "__reduce_ex__" | "__repr__" | "__setattr__" | "__sizeof__" | "__str__"
+            | "__subclasshook__" | "__type_params__" => None,
+            _ => Some(f),
+        }
+    }
+
+    /// Absent structural projections of a built-in method wrapper.
     pub fn missing(kind: Kind, name: &str) -> bool {
         kind.definition().is_some()
+            && Self::field(kind, name).is_none()
             && matches!(name, "__func__" | "__wrapped__" | "__self__")
             && Self::attribute(kind, name).is_none()
     }

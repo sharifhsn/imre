@@ -10,6 +10,7 @@ mod collect;
 mod collections;
 mod convert;
 mod cursor;
+mod function;
 mod generator;
 mod mapping;
 pub use mapping::function_map;
@@ -73,6 +74,7 @@ fn slot(key: Place) -> String {
         Place::ClassMember(c, n) => format!("c{}_{}", c.index(), n.index()),
         Place::Registered(n) => format!("m{}", n.index()),
         Place::Field(_, n) => format!("f{}", n.index()),
+        Place::FunctionField(f, n) => format!("attr{}_{}", f.index(), n.index()),
         Place::Capture(_, n) => format!("capture_{}", n.index()),
         Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),
         _ => unreachable!("not a standalone slot"),

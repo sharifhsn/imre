@@ -1065,3 +1065,23 @@ six more for callbacks, repeated use and suspension. The complete
 under ASan plus UBSan at O0 and O3 with both integer policies.
 215 Rust tests and strict Clippy passed on the rewrite targets.
 Black diagnostics and all 14 application binaries were unchanged.
+
+## Writable function attributes and source documentation
+
+Ruff fork [116557499](https://github.com/sharifhsn/ruff/commit/116557499df96d4c6187bc5f76f3ca29bc49e60b)
+adds a borrowed runtime docstring view over the flat AST in ty core.
+120 core tests, strict Clippy on that crate and the targeted hooks
+passed. One normal-library build caught an accidental reliance on a
+dev-only dependency, which is now a regular dependency. The Imre pin
+rebuild took 175.21 seconds on CPUs 0 and 4. This cannot be compared
+directly with an earlier pin build on differently loaded CPUs.
+
+The Imre graph now distinguishes immutable initial metadata, function
+storage, and the receiver of a bound method. Tests caught the builtin
+fallback after module documentation was deleted. All 20 new tests passed
+with ASan and UBSan and all 26 module cases passed with UBSan, each at
+O0 and O3 with both integer policies. 218 Rust tests and strict Clippy
+passed on the rewrite targets. All 14 application binaries were identical
+to the preceding checkpoint. The [graph comparison](../../benchmarks/rewrite/README.md#observed-function-fields)
+records 930 issues, 877 distinct. The 31-getter decorator case still
+needs a way to represent a receiver wider than the finite choice budget.

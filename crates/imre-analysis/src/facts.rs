@@ -47,6 +47,9 @@ pub enum Place {
     Capture(Func, Symbol),
     Cell(Site),
     Field(Class, Symbol),
+    /// A key in an exact Python function, indexed by lexical definition.
+    /// Repeated definitions share a layout but never share storage.
+    FunctionField(Func, Symbol),
     ClassMember(Class, Symbol),
     Accessor(crate::Property, imre_ir::Accessor),
     PropertyName(crate::Property),

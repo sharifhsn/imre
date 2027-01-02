@@ -83,7 +83,13 @@ impl<'ast> Lower<'_, 'ast, '_> {
     }
 
     pub(super) fn suite(&mut self, suite: ast::Suite<'ast>) {
-        for stmt in suite {
+        self.source_body(suite, false);
+    }
+
+    pub(super) fn source_body(&mut self, suite: ast::Suite<'ast>, documented: bool) {
+        // Only a declaration's own leading literal supplies metadata. A
+        // string expression under if/try cannot become its docstring.
+        for stmt in suite.into_iter().skip(usize::from(documented)) {
             if self.ssa.current.is_none() {
                 break;
             }

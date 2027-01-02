@@ -286,6 +286,16 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("inconsistent intrinsic class metadata".into()));
                             }
                         }
+                        Action::Native(imre_ir::Builtin::Sorted) if !p.types.sortable(inst.ty) => {
+                            return Err(err(
+                                "sorted() needs a list with a native total order".into()
+                            ));
+                        }
+                        Action::Member(imre_analysis::Member::Sort)
+                            if !p.types.sortable(input_type()) =>
+                        {
+                            return Err(err("sort() needs a list with a native total order".into()));
+                        }
                         Action::Native(imre_ir::Builtin::Type)
                             if args.len() == 2
                                 && !imre_analysis::Metadata::Class.covers(

@@ -1503,3 +1503,17 @@ from compiler semantic errors. A successful AST parse does not authorize
 execution. A successful native projection requires a common field layout
 or a checked receiver. Preserve the target version, source-byte columns
 and native exception boundary independently.
+
+### Ordered sequences
+
+[Codon #865](https://github.com/exaloop/codon/pull/865) groups generator
+and enumeration improvements with SIMD and C++ sorting. SIMD can help
+scalar arrays. Neither an unstable library sort nor reversing a sorted
+array preserves the identity order of distinct equal sublists. The
+[CPython powersort discussion](https://github.com/python/cpython/pull/28108)
+concerns scheduling runs. For short lists start with stable insertion
+and merge longer runs with ties going left in both directions. Only
+specialize comparisons with a total, side-effect-free native order.
+Track nested reads through tuples and lists, preserve shallow aliases,
+and reject arbitrary keys, NaN-capable floats and user-defined comparison
+hooks until their call, exception and mutation semantics can be honored.

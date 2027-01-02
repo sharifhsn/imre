@@ -198,6 +198,22 @@ impl Types {
     pub fn get(&self, id: Ty) -> &Layout {
         &self.rows[id.index()]
     }
+    /// Only total orders whose comparisons cannot call Python, raise,
+    /// or mutate the input qualify for in-place native sorting. A bottom
+    /// slot is the element layout of a list that stays empty.
+    pub(crate) fn sortable(&self, list: Ty) -> bool {
+        fn total(types: &Types, item: Ty) -> bool {
+            match types.get(item) {
+                Layout::Bool | Layout::Word | Layout::Integer | Layout::Text | Layout::Bytes => {
+                    true
+                }
+                Layout::Tuple(parts) => parts.iter().all(|&ty| total(types, ty)),
+                Layout::List(..) => types.sortable(item),
+                _ => false,
+            }
+        }
+        matches!(self.get(list),Layout::List(item,_) if *item==Ty::ERASED || total(self,*item))
+    }
     pub fn payload(&self, ty: Ty) -> Ty {
         match self.get(ty) {
             Layout::Target(_, payload) => *payload,

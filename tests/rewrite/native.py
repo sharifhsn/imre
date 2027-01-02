@@ -87,6 +87,50 @@ def widened_calls():
 
 
 SAME = {
+    "order-short": """
+        a = [2]
+        b = [2]
+        rows = [[2, 3], [5], a, [1], b, [2, 1]]
+        ascending = sorted(rows, key=None)
+        descending = sorted(rows, reverse=True)
+        print(rows, ascending, descending)
+        alias = rows
+        print(rows.sort(reverse=2))
+        a.append(8)
+        print(ascending, descending, alias)
+    """,
+    "order-merge": """
+        rows = [[i % 7] for i in range(97)]
+        original = rows.copy()
+        rows.sort(reverse=True, key=None)
+        for i, row in enumerate(original):
+            row.append(i)
+        print(rows)
+        for n in (0, 1, 23, 24, 25, 47, 48, 49, 51, 73, 95, 96, 97):
+            print(sorted(rows[:n]))
+    """,
+    "order-scalars": """
+        words = [0, 9223372036854775807, -9223372036854775808, -1, 1, -5, 2]
+        print(sorted(words))
+        print(sorted(["b", "aa", "a", "é", "", "汉", "a", "ä", "ß"]))
+        print(sorted([b"ab", b"abc", b"aa", b"", b"a"], reverse=True))
+        print(sorted([(2, "b"), (4, "a"), (2, "a")]))
+        print(sorted([True, False, True, False]))
+        print(sorted(range(1, 21, 3), reverse=True))
+        print(sorted({3, 1, 2}))
+        print(sorted({3: "a", 1: "b", 2: "c"}))
+        print(sorted(("zzz", "a", "z")))
+        print(sorted([]))
+    """,
+    "order-reverse": """
+        print(sorted([2, 1], reverse=2147483648))
+        print(sorted([2, 1], reverse="yes"))
+        print(sorted([2, 1], reverse=None))
+        reverse = []
+        print(sorted([2, 1], reverse=reverse))
+        reverse.append(0)
+        print(sorted([2, 1], reverse=reverse))
+    """,
     "membership-tuple-prune": """
         def test(s):
             if s in ('no','other'):import unsupported

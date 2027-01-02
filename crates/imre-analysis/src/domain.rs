@@ -166,6 +166,7 @@ pub enum Member {
     View(ProjectionKind),
     Affix(Affix),
     Append,
+    Sort,
     Pop,
     Clear,
     Add,

@@ -146,3 +146,10 @@ impl Program {
         None
     }
 }
+
+pub const ORDER: Signature<2> = Signature {
+    name: "sort",
+    names: ["key", "reverse"],
+    required: 0,
+    positional: 0,
+};

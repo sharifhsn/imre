@@ -722,6 +722,7 @@ impl Solver<'_> {
                         "values" if k == Kind::Dict => Member::View(crate::ProjectionKind::Values),
                         "items" if k == Kind::Dict => Member::View(crate::ProjectionKind::Items),
                         "append" => Member::Append,
+                        "sort" if k == Kind::List => Member::Sort,
                         "pop" => Member::Pop,
                         "add" => Member::Add,
                         "copy" => Member::Copy,

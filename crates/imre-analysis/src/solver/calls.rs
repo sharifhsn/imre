@@ -218,7 +218,16 @@ impl Solver<'_> {
                 }
                 Kind::Native(b) => {
                     let value = if b.bind_consumer(p, operands.len(), keywords).is_ok() {
-                        if b == Builtin::Compile {
+                        if b == Builtin::Sorted {
+                            if args.len() != 2 + keywords.len() {
+                                return self
+                                    .unknown(site, "sorted requires one positional iterable");
+                            }
+                            self.sort_options(site, &args[2..], keywords);
+                            let list = self.builtin(site, Builtin::List, &args[1..2]);
+                            self.observe_order(self.out.slot(Place::Element(site)));
+                            list
+                        } else if b == Builtin::Compile {
                             self.compile_ast(site, operands, keywords)
                         } else {
                             self.builtin(site, b, &args[1..])
@@ -255,6 +264,21 @@ impl Solver<'_> {
                         return self.unknown(site, "invalid generator method arguments");
                     }
                     self.resume_call(site, action, target, &args[1..])
+                }
+                Kind::Member(Member::Sort) => {
+                    self.sort_options(site, &args[1..], keywords);
+                    let Some(roots) = target.sites.as_slice() else {
+                        return self.unknown(site, "unknown sort receiver");
+                    };
+                    for &root in roots {
+                        self.effect(Obs::Read(Place::Length(root)));
+                        let key = Place::Element(root);
+                        let elements = self.read(key);
+                        self.observe_order(elements.clone());
+                        // Sorting changes order in place, with no resizing.
+                        self.write(key, &elements);
+                    }
+                    Fact::of(Kind::None)
                 }
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
@@ -351,6 +375,60 @@ impl Solver<'_> {
             }
         }
         result
+    }
+
+    /// Lexicographic ordering can see through any number of shallow
+    /// copies. Subscribe to the mutable rows (including those nested in
+    /// tuples), not just the list whose slots are being permuted.
+    fn observe_order(&mut self, first: Fact) {
+        let mut pending = vec![first];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(item) = pending.pop() {
+            let (Some(kinds), Some(roots)) = (item.kinds.as_slice(), item.sites.as_slice()) else {
+                self.effect(Obs::Opaque);
+                continue;
+            };
+            for &kind in kinds {
+                if !matches!(kind, Kind::List | Kind::Tuple(_)) {
+                    continue;
+                }
+                for &root in roots {
+                    if !seen.insert((root, kind)) {
+                        continue;
+                    }
+                    match kind {
+                        Kind::List => {
+                            self.effect(Obs::Read(Place::Length(root)));
+                            pending.push(self.read(Place::Element(root)));
+                        }
+                        Kind::Tuple(n) => {
+                            for i in 0..n {
+                                pending.push(self.read(Place::Component(root, i)));
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+    }
+
+    fn sort_options(&mut self, site: Site, args: &[Fact], keywords: &[Symbol]) {
+        // Merge scratch has no observable Python identity.
+        self.effect(Obs::Raise);
+        match imre_ir::native::ORDER.bind(self.p, args, keywords) {
+            Err(e) => {
+                self.unknown(site, e);
+            }
+            Ok([key, reverse]) => {
+                if key.is_some_and(|f| f.kind() != Some(Kind::None)) {
+                    self.unknown(site, "sort key requires a typed callback");
+                }
+                if let Some(value) = reverse {
+                    self.observe_roots(value, |root| Obs::Read(Place::Length(root)));
+                }
+            }
+        }
     }
 
     fn container_call(&mut self, site: Site, m: Member, target: &Fact, args: &[Fact]) -> Fact {

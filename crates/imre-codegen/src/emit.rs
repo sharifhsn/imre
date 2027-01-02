@@ -16,6 +16,7 @@ mod mapping;
 pub use mapping::function_map;
 mod native;
 mod numeric;
+mod order;
 mod properties;
 mod reflection;
 mod regions;
@@ -124,6 +125,7 @@ fn translate(
     modules
         .declare(p, &mut out)
         .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
+    order::declare(p, &mut out)?;
     regions::declare(p, &mut out);
     for (&f, g) in &p.generators {
         let sig = Emit { p, f }

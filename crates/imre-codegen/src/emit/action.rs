@@ -709,6 +709,14 @@ impl Emit<'_> {
             Member(imre_analysis::Member::Cursor(op)) => {
                 self.resume_method(*op, args, result, out)?
             }
+            Member(imre_analysis::Member::Sort) => {
+                let keys = match self.code().op(v) {
+                    Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
+                    _ => &[],
+                };
+                self.sort(&args[0], &args[1..], keys, out)?;
+                "0".into()
+            }
             Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,

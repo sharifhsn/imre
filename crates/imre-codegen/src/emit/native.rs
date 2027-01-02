@@ -101,6 +101,14 @@ impl Emit<'_> {
             writeln!(out, " fail(\"TypeError\",{});", quoted(&message)).unwrap();
             return Ok(format!("({}){{0}}", t(ty)));
         }
+        if b == Sorted {
+            let value = self.construct(&args[..1], dst, out)?;
+            if value != dst.code {
+                writeln!(out, " {}={value};", dst.code).unwrap();
+            }
+            self.sort(dst, &args[1..], keys, out)?;
+            return Ok(dst.code.clone());
+        }
         if b == Compile {
             let [
                 Some(source),

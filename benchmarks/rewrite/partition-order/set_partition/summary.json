@@ -1,0 +1,260 @@
+{
+  "args": [
+    "12"
+  ],
+  "expected": "220958",
+  "cpython": {
+    "wall_s": 0.36,
+    "user_s": 0.35,
+    "sys_s": 0.01,
+    "peak_kib": 7040
+  },
+  "python_source": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+  "codon_source": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+  "native": {
+    "default": {
+      "bytes": 31208,
+      "sha256": "76791ca08a5b7fb470ece18306755a9bb4ee4114525dc950c9e705bbdabf7f8c",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 4,
+        "GC_malloc_atomic": 1,
+        "GC_realloc": 1,
+        "__gmpz_init": 7,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.07,
+        "user_s": 0.07,
+        "sys_s": 0.0,
+        "peak_kib": 2304
+      }
+    },
+    "wrap64": {
+      "bytes": 26288,
+      "sha256": "b65a4dbc505af6d7dd365d1543fb1fde61fe3a42411516ba5689a962d1118c39",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 1,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.06,
+        "sys_s": 0.0,
+        "peak_kib": 2304
+      }
+    },
+    "codon": {
+      "bytes": 121464,
+      "sha256": "237dd5f13a16fb623c3f5a446aa90265f861890a641da78a27e295cafc8cf336",
+      "process": {
+        "wall_s": 0.07,
+        "user_s": 0.07,
+        "sys_s": 0.0,
+        "peak_kib": 7860
+      }
+    },
+    "portable": {
+      "bytes": 105080,
+      "sha256": "4d01f2471317957164d0197d70b34bf9eccfa4814a8d0318ba8ba819722fa0e9",
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.05,
+        "sys_s": 0.0,
+        "peak_kib": 7848
+      }
+    }
+  },
+  "profiles": {
+    "default": {
+      "instructions": 545560683,
+      "observed_calls": {
+        "GC_malloc": 2569227,
+        "GC_malloc_kind": 2569227,
+        "calloc": 1,
+        "free": 6,
+        "malloc": 6,
+        "realloc": 3
+      },
+      "top_self": [
+        [
+          "GC_malloc_kind",
+          146913854
+        ],
+        [
+          "advance_t23(obj_t23*, bool)",
+          76077355
+        ],
+        [
+          "0x000000000000f230",
+          65187248
+        ],
+        [
+          "advance_t23(obj_t23*, bool)'2",
+          32584653
+        ],
+        [
+          "0x000000000000e860",
+          31237503
+        ],
+        [
+          "__tls_get_addr",
+          28261541
+        ],
+        [
+          "main",
+          23999456
+        ],
+        [
+          "0x0000000000163280",
+          19753696
+        ],
+        [
+          "0x0000000000162880",
+          16759806
+        ],
+        [
+          "0x00000000000083b0",
+          14769038
+        ]
+      ]
+    },
+    "wrap64": {
+      "instructions": 493924748,
+      "observed_calls": {
+        "GC_malloc": 2202710,
+        "GC_malloc_atomic": 366516,
+        "GC_malloc_kind": 2569227,
+        "calloc": 1,
+        "free": 6,
+        "malloc": 6,
+        "realloc": 3
+      },
+      "top_self": [
+        [
+          "GC_malloc_kind",
+          145026916
+        ],
+        [
+          "advance_t23(obj_t23*, bool)",
+          68534442
+        ],
+        [
+          "0x000000000000f230",
+          52300964
+        ],
+        [
+          "advance_t23(obj_t23*, bool)'2",
+          28949439
+        ],
+        [
+          "__tls_get_addr",
+          28261541
+        ],
+        [
+          "0x000000000000e860",
+          21328662
+        ],
+        [
+          "main",
+          19007672
+        ],
+        [
+          "0x0000000000163280",
+          16573454
+        ],
+        [
+          "0x0000000000162880",
+          16559540
+        ],
+        [
+          "0x00000000000083b0",
+          14914337
+        ]
+      ]
+    },
+    "portable": {
+      "instructions": 393776835,
+      "observed_calls": {
+        "GC_malloc": 1099542,
+        "GC_malloc_atomic": 366521,
+        "GC_malloc_kind": 1466065,
+        "GC_realloc": 0,
+        "calloc": 13,
+        "free": 94,
+        "malloc": 80,
+        "realloc": 6,
+        "seq_alloc": 1099542,
+        "seq_alloc_atomic": 366521
+      },
+      "top_self": [
+        [
+          "GC_malloc_kind",
+          83821465
+        ],
+        [
+          "0x0000000000409a30",
+          44264600
+        ],
+        [
+          "partition_filtered.0:0[std.internal.types.collections.list.List.0[.Int[64]],.Int[64],.Int[64]].0.resume",
+          41460184
+        ],
+        [
+          "GC_mark_from",
+          40737447
+        ],
+        [
+          "0x0000000000163280",
+          36310014
+        ],
+        [
+          "0x000000000040a9d0",
+          25866280
+        ],
+        [
+          "main",
+          18664573
+        ],
+        [
+          "partition_filtered.0:0[std.internal.types.collections.list.List.0[.Int[64]],.Int[64],.Int[64]].0.resume'2",
+          17153209
+        ],
+        [
+          "__tls_get_addr",
+          16126825
+        ],
+        [
+          "0x0000000000162880",
+          10400159
+        ]
+      ]
+    }
+  },
+  "wrap_wins": 11,
+  "paired_wall_ratio": 0.8302866083461246
+}

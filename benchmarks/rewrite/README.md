@@ -1780,3 +1780,25 @@ print(ast.AST._attributes)
 print(ast.PyCF_ONLY_AST)
 print(issubclass(ast.Assign,ast.stmt))
 ```
+
+## Stable native ordering and partition generation
+
+The [initial run](partition-order/set_partition/summary.json) uses the
+same set_partition.py from Codon e0cf82cc6 in all modes. On input 12
+CPython 3.14.5 produced 220958 in 0.36 s. Across [12 interleaved
+rounds](partition-order/set_partition/samples.json), default Imre,
+wrap64 and native Codon respectively took 88.28, 72.68 and 72.16 ms
+end to end and 84.95, 69.42 and 62.31 ms inside the application.
+Neither Imre policy established a win. Callgrind counted 545.56M,
+493.92M and 393.78M instructions (portable Codon for attribution).
+Both Imre binaries entered GC_malloc_kind 2,569,227 times, including
+atomic allocations, versus 1,466,065 for portable Codon. No inferences
+about production input 15 follow from this smaller case.
+
+```sh
+mkdir -p "$tmp/apps/set_partition"
+cp "$checkout/bench/codon/set_partition.py" "$tmp/apps/set_partition/python.py"
+taskset -c "$CPU" python3.14 -B benchmarks/integer_modes.py \
+  --compiler "$IMRE" --clang "$CLANG" --codon "$CODON" --time "$TIME" \
+  --apps "$tmp/apps" --output "$tmp/partition" --case set_partition --rounds 12
+```

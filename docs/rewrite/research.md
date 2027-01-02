@@ -1739,3 +1739,21 @@ gives the correct length but still differs at 1,083,171 pixels. There is
 no comparable speed ratio. Callgrind on a 256², 15,625 iteration input
 counted 209,635,362 instructions. GC_malloc_kind alone accounted for
 44,441,698 exclusive instructions, and Spline.__call__ for 41,959,760.
+
+## Allocation identity after widening
+
+The points-to set and the nominal kind have separate precision limits.
+When only the former widens, the existing constructor index supplies a
+conservative set of possible origins for concrete records. Include
+all sites per concrete class, even constructors with an ambiguous
+initializer. Lifetime and region summaries share the query. It cannot
+prove uniqueness, freshness or the target of a call. Unknown containers
+and incomplete constructor metadata stay conservative.
+
+This recovers the distinction between capture and return in
+[Codon #33](https://github.com/exaloop/codon/pull/33) after large joins.
+On Chaos, five widened values previously marked 82 sites unknown. One
+remains unknown and 26 sites select stack storage. A 42-object test checks
+both halves of the proof, including that retained objects cannot become
+frame-local. All 99 whole-program tests passed. The [paired measurement](../../benchmarks/rewrite/README.md#chaos-output-and-allocation-costs)
+records both policies and the remaining hot allocation costs.

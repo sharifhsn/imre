@@ -1969,3 +1969,46 @@ taskset -c 4 python3.14 -B benchmarks/integer_modes.py --apps "$INPUT" \
 
 To reuse a recorded oracle, pass `--oracles "$ORACLES"` with the matching
 keyed JSON saved as `$ORACLES/mandelbrot.json`. An empty cache runs Python.
+
+## Chaos output and allocation costs
+
+The [driver](chaos.py) checks the PPM bytes against CPython 3.14.5
+before timing any binary and again on every measured execution. It
+also checks the full CPython oracle against the recorded SHA-256.
+Only the smaller diagnostic input changes the original constants.
+Use the same release-mode Codon binary and Clang 18 for both runs.
+Here `BEFORE` is the compiler at 6c50e2b05 and `AFTER` at bb32e2299.
+Both use the same edit profile and the same local Ruff checkout at 02f4e34b4.
+
+```sh
+for run in full attribution
+do
+    set --
+    if test "$run" = attribution; then set -- --small --callgrind; fi
+    taskset -c 4 "$PY314" -IBS benchmarks/rewrite/chaos.py \
+        --root "$CODON_CHECKOUT" --codon "$CODON" --timer "$GNU_TIME" \
+        --clang "$CLANG" --before "$BEFORE" --compiler "$AFTER" \
+        --output "$OUT/$run.json" --rounds 6 "$@"
+done
+```
+
+[Full images](chaos-ownership/full.json) use 2048² pixels, one million
+iterations and seed 1234. Each row reports medians from six runs in
+alternating order on one logical CPU. Other CPUs on this host were shared.
+CPython's single reference run took 33.58 s and 41,216 KiB.
+
+| Policy | Process s before → after | Peak KiB before → after | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Python | 4.65 → 3.82 | 53,120 → 14,464 | 6/6 |
+| wrap64 | 5.235 → 3.68 | 52,996 → 14,340 | 6/6 |
+
+[Attribution](chaos-ownership/attribution.json) uses 256² and 15,625
+iterations. Callgrind counted 209,657,929 → 176,972,415 instructions
+in Python mode and 206,850,978 → 175,646,159 with wrapping. Calls to
+`GC_malloc_kind` fell from 802,023 to 582,256 in each. Its count
+includes calls from other allocator routines. Do not add them together.
+
+Codon 0.20.9 used the paired source at e0cf82cc6. Its full image fails
+byte equality. Even after diagnostic UTF-8 to Latin-1 conversion,
+1,083,171 pixels differ. The small image differs only in encoding.
+Both runs exclude Codon from timings. These are Imre revision comparisons.

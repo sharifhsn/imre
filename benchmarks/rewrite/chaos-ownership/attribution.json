@@ -1,0 +1,631 @@
+{
+  "side": 256,
+  "iterations": 15625,
+  "cpu": [
+    4
+  ],
+  "cpython": "3.14.5",
+  "sources": {
+    "chaos.py": "d79d0d3e26de7cfbdac64c9755adf967ec33e36bbc63aea778b8dcdd05ddae7e",
+    "chaos.codon": "99a8d2dcb9f84effacdd1d01da2b27dbc22e8267de4b60bbcfd3872d88fb3a3e"
+  },
+  "reference": {
+    "image": {
+      "bytes": 196623,
+      "sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+      "exact": true
+    },
+    "run": {
+      "wall_s": 0.29,
+      "user_s": 0.26,
+      "sys_s": 0.03,
+      "peak_kib": 8704,
+      "inner_s": 0.2565934658050537
+    }
+  },
+  "clang_sha256": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "builds": {
+    "codon": {
+      "compiler": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+      "compile": {
+        "wall_s": 20.65,
+        "user_s": 19.14,
+        "sys_s": 0.59,
+        "peak_kib": 513780
+      },
+      "executable": {
+        "bytes": 1108904,
+        "sha256": "8ba75c5b1c9ce5e6b0c31e767600f32111de91da4f207e6d69685169b325b48b"
+      },
+      "image": {
+        "bytes": 357417,
+        "sha256": "e6df26457628117c7b02db873ed2d47d8dcc0ca2fcb80d183c07946fbda15c60",
+        "exact": false,
+        "latin1_sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+        "different_pixels": 0
+      }
+    },
+    "before-python": {
+      "compiler": "68865dfee1b1db81694d5323194f3187342c25ef9545832b19f2fe56116d5802",
+      "compile": {
+        "wall_s": 2.46,
+        "user_s": 2.15,
+        "sys_s": 0.26,
+        "peak_kib": 124952
+      },
+      "executable": {
+        "bytes": 58272,
+        "sha256": "83796f4918b1213a23de94dcb156ce1249d620bcd92dc30f40661ca2eea75f28"
+      },
+      "image": {
+        "bytes": 196623,
+        "sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+        "exact": true
+      },
+      "medians": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3840.0,
+        "inner_s": 0.02789127826690674
+      },
+      "callgrind": {
+        "instructions": 209657929,
+        "costs": [
+          {
+            "name": "GC_malloc_kind",
+            "calls": 802023,
+            "self_instructions": 44441701
+          },
+          {
+            "name": "im_fn_12(record1*, t20)",
+            "calls": 34250,
+            "self_instructions": 41959760
+          },
+          {
+            "name": "im_fn_22()",
+            "calls": 1,
+            "self_instructions": 15513046
+          },
+          {
+            "name": "im_file_write(im_file*, text)",
+            "calls": 65538,
+            "self_instructions": 14158409
+          },
+          {
+            "name": "0x000000000007dcf0",
+            "calls": 149616,
+            "self_instructions": 13402160
+          },
+          {
+            "name": "0x000000000000f230",
+            "calls": 1849,
+            "self_instructions": 9490319
+          },
+          {
+            "name": "__tls_get_addr",
+            "calls": 802025,
+            "self_instructions": 8822297
+          },
+          {
+            "name": "0x00000000000083b0",
+            "calls": 6776,
+            "self_instructions": 6870104
+          },
+          {
+            "name": "0x0000000000013380",
+            "calls": 128829,
+            "self_instructions": 5482060
+          },
+          {
+            "name": "fwrite",
+            "calls": 65537,
+            "self_instructions": 4391045
+          },
+          {
+            "name": "pow",
+            "calls": 149615,
+            "self_instructions": 3391296
+          },
+          {
+            "name": "0x0000000000162880",
+            "calls": 198759,
+            "self_instructions": 3347805
+          },
+          {
+            "name": "GC_malloc",
+            "calls": 521560,
+            "self_instructions": 2086248
+          },
+          {
+            "name": "GC_malloc_atomic",
+            "calls": 280454,
+            "self_instructions": 1121820
+          }
+        ]
+      }
+    },
+    "before-wrap64": {
+      "compiler": "68865dfee1b1db81694d5323194f3187342c25ef9545832b19f2fe56116d5802",
+      "compile": {
+        "wall_s": 1.6,
+        "user_s": 1.42,
+        "sys_s": 0.12,
+        "peak_kib": 111104
+      },
+      "executable": {
+        "bytes": 57136,
+        "sha256": "d851cc1e31c4de3ca3b1aa31c56786d578c392c4326a542b80b45ddb32809700"
+      },
+      "image": {
+        "bytes": 196623,
+        "sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+        "exact": true
+      },
+      "medians": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3716.0,
+        "inner_s": 0.029248714447021484
+      },
+      "callgrind": {
+        "instructions": 206850978,
+        "costs": [
+          {
+            "name": "GC_malloc_kind",
+            "calls": 802023,
+            "self_instructions": 44441755
+          },
+          {
+            "name": "im_fn_12(record1*, t20)",
+            "calls": 34250,
+            "self_instructions": 41959760
+          },
+          {
+            "name": "im_fn_22()",
+            "calls": 1,
+            "self_instructions": 14300743
+          },
+          {
+            "name": "im_file_write(im_file*, text)",
+            "calls": 65538,
+            "self_instructions": 14158409
+          },
+          {
+            "name": "0x000000000007dcf0",
+            "calls": 149616,
+            "self_instructions": 13402160
+          },
+          {
+            "name": "0x000000000000f230",
+            "calls": 1860,
+            "self_instructions": 9401591
+          },
+          {
+            "name": "__tls_get_addr",
+            "calls": 802025,
+            "self_instructions": 8822297
+          },
+          {
+            "name": "0x00000000000083b0",
+            "calls": 6774,
+            "self_instructions": 6868068
+          },
+          {
+            "name": "0x0000000000013380",
+            "calls": 127899,
+            "self_instructions": 5448661
+          },
+          {
+            "name": "fwrite",
+            "calls": 65537,
+            "self_instructions": 4391045
+          },
+          {
+            "name": "pow",
+            "calls": 149615,
+            "self_instructions": 3391296
+          },
+          {
+            "name": "0x0000000000162880",
+            "calls": 198753,
+            "self_instructions": 3347664
+          },
+          {
+            "name": "GC_malloc",
+            "calls": 521559,
+            "self_instructions": 2086244
+          },
+          {
+            "name": "GC_malloc_atomic",
+            "calls": 280455,
+            "self_instructions": 1121824
+          }
+        ]
+      }
+    },
+    "imre-python": {
+      "compiler": "4cba65426ca023d8c06baa744ba6b27dae97fcd13db3d9591e8c73c605b153bc",
+      "compile": {
+        "wall_s": 2.48,
+        "user_s": 2.14,
+        "sys_s": 0.21,
+        "peak_kib": 125504
+      },
+      "executable": {
+        "bytes": 58272,
+        "sha256": "1748ecb2c8aee4eb4e3a639bf62efe7470827f1b06cbead3b102214225839706"
+      },
+      "image": {
+        "bytes": 196623,
+        "sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+        "exact": true
+      },
+      "medians": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2560.0,
+        "inner_s": 0.021266698837280273
+      },
+      "callgrind": {
+        "instructions": 176972415,
+        "costs": [
+          {
+            "name": "im_fn_12(record1*, t20)",
+            "calls": 34250,
+            "self_instructions": 36363885
+          },
+          {
+            "name": "GC_malloc_kind",
+            "calls": 582256,
+            "self_instructions": 31872032
+          },
+          {
+            "name": "im_file_write(im_file*, text)",
+            "calls": 65538,
+            "self_instructions": 14158409
+          },
+          {
+            "name": "0x000000000007dcf0",
+            "calls": 149616,
+            "self_instructions": 13402160
+          },
+          {
+            "name": "0x000000000000f230",
+            "calls": 2777,
+            "self_instructions": 13032458
+          },
+          {
+            "name": "im_fn_22()",
+            "calls": 1,
+            "self_instructions": 12589225
+          },
+          {
+            "name": "__tls_get_addr",
+            "calls": 582258,
+            "self_instructions": 6404860
+          },
+          {
+            "name": "fwrite",
+            "calls": 65537,
+            "self_instructions": 4391045
+          },
+          {
+            "name": "0x00000000000083b0",
+            "calls": 4170,
+            "self_instructions": 4107434
+          },
+          {
+            "name": "0x0000000000163280",
+            "calls": 125,
+            "self_instructions": 3889430
+          },
+          {
+            "name": "pow",
+            "calls": 149615,
+            "self_instructions": 3391296
+          },
+          {
+            "name": "0x0000000000162880",
+            "calls": 198760,
+            "self_instructions": 3300964
+          },
+          {
+            "name": "GC_malloc",
+            "calls": 302049,
+            "self_instructions": 1208204
+          },
+          {
+            "name": "GC_malloc_atomic",
+            "calls": 280198,
+            "self_instructions": 1120796
+          }
+        ]
+      }
+    },
+    "imre-wrap64": {
+      "compiler": "4cba65426ca023d8c06baa744ba6b27dae97fcd13db3d9591e8c73c605b153bc",
+      "compile": {
+        "wall_s": 2.07,
+        "user_s": 1.77,
+        "sys_s": 0.17,
+        "peak_kib": 111960
+      },
+      "executable": {
+        "bytes": 57136,
+        "sha256": "1b3902aeae0e37f713e50b8365802a11cc3d5542dce82d398cb8d2d429f9c642"
+      },
+      "image": {
+        "bytes": 196623,
+        "sha256": "4dce67ae0f3822a6ff2703df22df5323097b14edfe658e00b1c3e48ab44155f1",
+        "exact": true
+      },
+      "medians": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436.0,
+        "inner_s": 0.02229773998260498
+      },
+      "callgrind": {
+        "instructions": 175646159,
+        "costs": [
+          {
+            "name": "im_fn_12(record1*, t20)",
+            "calls": 34250,
+            "self_instructions": 36363885
+          },
+          {
+            "name": "GC_malloc_kind",
+            "calls": 582256,
+            "self_instructions": 31872032
+          },
+          {
+            "name": "im_file_write(im_file*, text)",
+            "calls": 65538,
+            "self_instructions": 14158409
+          },
+          {
+            "name": "0x000000000007dcf0",
+            "calls": 149616,
+            "self_instructions": 13402160
+          },
+          {
+            "name": "0x000000000000f230",
+            "calls": 2666,
+            "self_instructions": 12693463
+          },
+          {
+            "name": "im_fn_22()",
+            "calls": 1,
+            "self_instructions": 11767205
+          },
+          {
+            "name": "__tls_get_addr",
+            "calls": 582258,
+            "self_instructions": 6404860
+          },
+          {
+            "name": "fwrite",
+            "calls": 65537,
+            "self_instructions": 4391045
+          },
+          {
+            "name": "0x00000000000083b0",
+            "calls": 4170,
+            "self_instructions": 4107116
+          },
+          {
+            "name": "0x0000000000163280",
+            "calls": 125,
+            "self_instructions": 3889430
+          },
+          {
+            "name": "pow",
+            "calls": 149615,
+            "self_instructions": 3391296
+          },
+          {
+            "name": "0x0000000000162880",
+            "calls": 198752,
+            "self_instructions": 3300807
+          },
+          {
+            "name": "GC_malloc",
+            "calls": 302048,
+            "self_instructions": 1208200
+          },
+          {
+            "name": "GC_malloc_atomic",
+            "calls": 280199,
+            "self_instructions": 1120800
+          }
+        ]
+      }
+    }
+  },
+  "rounds": [
+    {
+      "before-python": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.027486801147460938
+      },
+      "before-wrap64": {
+        "wall_s": 0.03,
+        "user_s": 0.03,
+        "sys_s": 0.0,
+        "peak_kib": 3716,
+        "inner_s": 0.029526710510253906
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.01,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.0212857723236084
+      },
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.02067255973815918
+      }
+    },
+    {
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.01,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.021106958389282227
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.022680044174194336
+      },
+      "before-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3716,
+        "inner_s": 0.026093721389770508
+      },
+      "before-python": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.02829575538635254
+      }
+    },
+    {
+      "before-python": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.026541471481323242
+      },
+      "before-wrap64": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3716,
+        "inner_s": 0.028774738311767578
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.02124762535095215
+      },
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.02274346351623535
+      }
+    },
+    {
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.024117469787597656
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.02091217041015625
+      },
+      "before-wrap64": {
+        "wall_s": 0.03,
+        "user_s": 0.03,
+        "sys_s": 0.0,
+        "peak_kib": 3716,
+        "inner_s": 0.028970718383789062
+      },
+      "before-python": {
+        "wall_s": 0.03,
+        "user_s": 0.03,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.031409502029418945
+      }
+    },
+    {
+      "before-python": {
+        "wall_s": 0.03,
+        "user_s": 0.03,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.028700828552246094
+      },
+      "before-wrap64": {
+        "wall_s": 0.03,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3716,
+        "inner_s": 0.030101537704467773
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.025670289993286133
+      },
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.02185201644897461
+      }
+    },
+    {
+      "imre-wrap64": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 2436,
+        "inner_s": 0.02412581443786621
+      },
+      "imre-python": {
+        "wall_s": 0.02,
+        "user_s": 0.01,
+        "sys_s": 0.0,
+        "peak_kib": 2560,
+        "inner_s": 0.01989912986755371
+      },
+      "before-wrap64": {
+        "wall_s": 0.04,
+        "user_s": 0.02,
+        "sys_s": 0.01,
+        "peak_kib": 3716,
+        "inner_s": 0.04092860221862793
+      },
+      "before-python": {
+        "wall_s": 0.02,
+        "user_s": 0.02,
+        "sys_s": 0.0,
+        "peak_kib": 3840,
+        "inner_s": 0.026341676712036133
+      }
+    }
+  ]
+}

@@ -250,7 +250,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.ssa.terminate(Term::Raise(v), at);
             }
             _ => {
-                self.unsupported(at, "statement");
+                self.unsupported_node(stmt, "statement");
             }
         }
     }
@@ -352,7 +352,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                     self.expr(expr.value());
                 }
                 _ => {
-                    self.unsupported(span(statement), "class body statement");
+                    self.unsupported_node(statement, "class body statement");
                 }
             }
         }

@@ -187,7 +187,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.store(assign.target(), v);
                 v
             }
-            _ => self.unsupported(at, "expression"),
+            _ => self.unsupported_node(e, "expression"),
         }
     }
 

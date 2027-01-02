@@ -261,6 +261,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
         self.unit.ir.names.intern(name)
     }
 
+    fn unsupported_node(&mut self, node: impl ast::AstNode<'ast>, operation: &str) -> Value {
+        self.unsupported(span(node), &format!("{operation} ({:?})", node.node_kind()))
+    }
+
     fn unsupported(&mut self, loc: Span, operation: &str) -> Value {
         let name = self.intern(operation);
         self.ssa.emit(Op::Unsupported(name), &[], loc)

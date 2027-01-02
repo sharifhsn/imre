@@ -162,7 +162,11 @@ fn propagate(
                 let site = Site::new(function, value);
                 s.issue(
                     site,
-                    format!("unresolved {:?} in {}", f.body.op(value), p.name(f.name)),
+                    format!(
+                        "unresolved {} in {}",
+                        describe(p, &f.body, value),
+                        p.name(f.name)
+                    ),
                 );
             }
         }
@@ -430,5 +434,21 @@ impl<'a> Solver<'a> {
             Op::Call | Op::CallNamed(_) => !matches!(args[0].kind(), Some(Kind::Function(_))),
             _ => true,
         }
+    }
+}
+
+fn describe(p: &Program, body: &Body, value: Value) -> String {
+    let display = |op: Op| match op {
+        Op::LoadGlobal(n) => format!("global `{}`", p.name(n)),
+        Op::ReadLocal(n) | Op::Unbound(n) => format!("local `{}`", p.name(n)),
+        Op::Cell(n) | Op::Capture(n) => format!("cell `{}`", p.name(n)),
+        Op::Import(n) | Op::ImportChild(n) => format!("module `{}`", p.name(n)),
+        Op::Get(n) | Op::From(n) => format!("attribute `{}`", p.name(n)),
+        Op::Unsupported(n) => p.name(n).to_string(),
+        other => format!("{other:?}"),
+    };
+    match body.op(value) {
+        Op::Call | Op::CallNamed(_) => format!("call to {}", display(body.op(body.args(value)[0]))),
+        op => display(op),
     }
 }

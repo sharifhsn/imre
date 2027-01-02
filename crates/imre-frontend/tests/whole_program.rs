@@ -1028,3 +1028,22 @@ fn builtin_fallback_keeps_the_logical_target() {
     inst.action = imre_layout::Action::Receiver;
     assert!(imre_layout::check(&plan).is_err());
 }
+
+#[test]
+fn ungrounded_reads_name_the_missing_binding() {
+    let p = program("def compute():return missing_dependency(3)\nprint(compute())");
+    let a = analyze(
+        &p,
+        Policy {
+            integers: Integers::Python,
+        },
+    )
+    .unwrap();
+    assert!(
+        a.issues.iter().any(|problem| problem
+            .message
+            .contains("global `missing_dependency` in compute")),
+        "{:?}",
+        a.issues
+    );
+}

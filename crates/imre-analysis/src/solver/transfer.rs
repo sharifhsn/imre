@@ -414,6 +414,10 @@ impl Solver<'_> {
                 Fact::boolean(None)
             }
             Op::Item => self.each(&args[0], Place::Element),
+            Op::ActiveError => {
+                self.effect(Obs::Read(Place::HandledError));
+                Fact::of(Kind::Exception)
+            }
             Op::Exception => Fact::of(Kind::Exception),
             Op::Handles => Fact::boolean(None),
             Op::Sent => self.unknown(site, "unresolved continuation payload"),

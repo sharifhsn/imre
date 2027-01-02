@@ -835,3 +835,14 @@ region and forwards the original exit only if cleanup completed normally.
 Normal completion enters the else suite outside the sibling handlers.
 The current design may duplicate a finally body for dissimilar exits.
 Generators require additional saved state before this can span suspension.
+
+[CPython 163384](https://github.com/python/cpython/pull/163384)
+describes how a finally clause entered on failure sees the pending
+exception. Test this explicitly against CPython 3.14 including a helper
+function called by the cleanup. A normal entry has no such new binding.
+[CPython 111676](https://github.com/python/cpython/pull/111676)
+illustrates why restoring the previous context matters after generator
+resumption. [CPython 152151](https://github.com/python/cpython/pull/152151)
+discusses multiple failures during exit callbacks. The current ambient
+input solves synchronous observation and re-raising. Chaining, suppression
+and suspended handler stacks require their own semantic state.

@@ -1475,3 +1475,30 @@ fn dead_handler_needs_a_local_proof() {
             .contains("exceptional edge")
     );
 }
+
+#[test]
+fn implicit_handler_observation_crosses_recursive_calls_only_when_needed() {
+    let p = program(
+        "import sys\ndef f(n):\n if n: return g(n-1)\n return sys.exception()\ndef g(n): return f(n)\ndef local():\n try: raise ValueError\n except Exception: return sys.exception()\nprint(f(3),local())",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(a.frames[1].observes_handler());
+    assert!(a.frames[2].observes_handler());
+    assert!(!a.frames[3].observes_handler());
+    assert_eq!(a.frames[3].result.kind(), Some(Kind::Exception));
+}
+
+#[test]
+fn lexical_binding_cuts_ambient_dependency_even_inside_a_recursive_component() {
+    let p = program(
+        "import sys\ndef outer(n):\n try: raise KeyError\n except Exception: return inner(n)\ndef inner(n):\n if n: return outer(n-1)\n return sys.exception()\nprint(outer(3))",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(!a.frames[0].observes_handler());
+    assert!(!a.frames[1].observes_handler());
+    assert!(a.frames[2].observes_handler());
+    assert_eq!(
+        a.calls.component(Func::at(1)),
+        a.calls.component(Func::at(2))
+    );
+}

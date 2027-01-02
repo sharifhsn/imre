@@ -66,17 +66,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(r);
         let error = if let Some(expr) = r.exc() {
             self.expr(expr)
-        } else if let Some(&e) = self.active.last() {
+        } else if let Some(&e) = self.ssa.active.last() {
             e
         } else {
-            let kind = self.ssa.emit(
-                Op::Builtin(Builtin::Error(ErrorClass::RuntimeError)),
-                &[],
-                at,
-            );
-            let detail = self.intern("No active exception to reraise");
-            let msg = self.ssa.emit(Op::Str(detail), &[], at);
-            self.ssa.emit(Op::Call, &[kind, msg], at)
+            self.ssa.emit(Op::ActiveError, &[], at)
         };
         self.ssa.raise(error, at);
     }
@@ -123,9 +116,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
         if let Some(target) = handler {
             self.ssa.enter(target);
             let pending = self.ssa.emit(Op::Exception, &[], at);
-            self.active.push(pending);
+            self.ssa.active.push(pending);
             cleanup(self);
-            self.active.pop();
+            self.ssa.active.pop();
             if self.ssa.current.is_some() {
                 self.ssa.raise(pending, at);
             }
@@ -167,7 +160,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         self.converge(&mut join, at);
         self.ssa.enter(target);
         let pending = self.ssa.emit(Op::Exception, &[], at);
-        self.active.push(pending);
+        self.ssa.active.push(pending);
         for h in t.handlers() {
             let here = span(h);
             let next = h.type_().map(|expr| {
@@ -197,7 +190,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 break;
             }
         }
-        self.active.pop();
+        self.ssa.active.pop();
         if self.ssa.current.is_some() {
             self.ssa.raise(pending, at);
         }

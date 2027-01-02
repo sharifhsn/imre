@@ -345,6 +345,20 @@ impl Solver<'_> {
         let wrap = self.out.policy.wrap();
         let int = || Fact::int(Interval::full(wrap));
         match b {
+            SysException if args.is_empty() => {
+                let mut value = Fact::of(Kind::Exception);
+                if self
+                    .p
+                    .function(site.function)
+                    .body
+                    .context(site.value)
+                    .is_none()
+                {
+                    self.effect(Obs::Read(Place::HandledError));
+                    value.join(&Fact::of(Kind::None), false, wrap);
+                }
+                value
+            }
             Error(_) => {
                 if args.len() > 1 {
                     return self.unknown(site, "multiple exception arguments");

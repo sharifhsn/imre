@@ -8,6 +8,25 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "active-import": {
+        "dep.py": "import sys\nprint(sys.exception())",
+        "app.py": """
+            import sys
+            try:
+                raise ValueError("value")
+            except Exception:
+                import dep
+            print(sys.exception())
+        """,
+    },
+    "failed-import-retry": {
+        "dep.py": "print('start')\nraise ValueError('failed')",
+        "app.py": """
+            for i in range(2):
+                try: import dep
+                except ValueError as e: print(i, e)
+        """,
+    },
     "builtin-shadow": {
         "dep.py": """
             from builtins import len as length

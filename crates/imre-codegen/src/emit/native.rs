@@ -84,7 +84,12 @@ impl Emit<'_> {
         Ok(match (b, args) {
             (Error(k), []) => unwind::error(k, "(text){\"\",0}"),
             (Error(k), [x]) => {
-                let detail = self.formatted(Presentation::Str, x)?;
+                let mode = if k == ErrorClass::KeyError {
+                    Presentation::Repr
+                } else {
+                    Presentation::Str
+                };
+                let detail = self.formatted(mode, x)?;
                 unwind::error(k, &detail)
             }
             (Slice, _) => self.slice_value(args, ty)?,

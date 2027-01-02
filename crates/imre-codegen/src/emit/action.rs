@@ -64,6 +64,26 @@ impl Emit<'_> {
         }
         let rhs = match &inst.action {
             Exception => "pending".into(),
+            ActiveError => {
+                let text = "No active exception to reraise";
+                let absent = unwind::error(
+                    ErrorClass::RuntimeError,
+                    &format!("(text){{{},{}}}", quoted(text), text.len()),
+                );
+                format!("(handled ? *handled : {absent})")
+            }
+            Native(Builtin::SysException) => {
+                if args.len() != 1 {
+                    return Err("sys.exception takes no arguments".into());
+                }
+                if let Some(error) = self.code().context(v) {
+                    self.convert(&self.view(error), dst)?
+                } else {
+                    let value = self.convert(&View::new(Ty::EXCEPTION, "(*handled)"), dst)?;
+                    let empty = self.convert(&View::new(Ty::NONE, "0"), dst)?;
+                    format!("(handled ? {value} : {empty})")
+                }
+            }
             Handles => self.handles(&args[0], &args[1])?,
             Dispatch(_) => return Err("nested dispatch in physical plan".into()),
             NotCallable(name) => {
@@ -171,7 +191,12 @@ impl Emit<'_> {
                         let (parent, leaf) = m.parent.ok_or("missing package")?;
                         write!(out, " if (!has_{})", slot(Place::Global(parent, leaf))).unwrap();
                     }
-                    writeln!(out, " im_import_{}();", m.file.index()).unwrap();
+                    let context = if self.p.analysis.frame(m.init).observes_handler() {
+                        self.handled(v)
+                    } else {
+                        String::new()
+                    };
+                    writeln!(out, " im_import_{}({context});", m.file.index()).unwrap();
                 }
                 "0".into()
             }
@@ -443,7 +468,7 @@ impl Emit<'_> {
             }
             New(_, ctor) => {
                 if let Some(call) = ctor {
-                    let code = self.call(call, &args[0], result, out)?;
+                    let code = self.call(v, call, &args[0], result, out)?;
                     let ty = self.p.body(call.callee).result;
                     if ty == Ty::NONE {
                         writeln!(out, " (void){code};").unwrap();
@@ -467,7 +492,7 @@ impl Emit<'_> {
                 return Ok(());
             }
             Direct(call) => {
-                let code = self.call(call, &args[0], result, out)?;
+                let code = self.call(v, call, &args[0], result, out)?;
                 let ty = self.p.body(call.callee).result;
                 if ty == dst {
                     code
@@ -545,14 +570,23 @@ impl Emit<'_> {
         Ok(())
     }
 
+    fn handled(&self, v: Value) -> String {
+        self.code()
+            .context(v)
+            .map_or_else(|| "handled".into(), |x| format!("&{}", local(x)))
+    }
     fn call(
         &self,
+        v: Value,
         binding: &Call,
         receiver: &View,
         instance: &View,
         out: &mut String,
     ) -> ResultC<String> {
         let mut args = vec![];
+        if self.p.analysis.frame(binding.callee).observes_handler() {
+            args.push(self.handled(v));
+        }
         if let Some(space) = self.p.result_buffer(binding.callee) {
             if space.owner.function != self.f {
                 return Err("invalid buffer borrower".into());

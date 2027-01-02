@@ -98,9 +98,9 @@ impl<'a> Scan<'a> {
         let body = &function.body;
         if !function.captures.is_empty()
             || a.calls.order[a.calls.component(f)?.index()].recursive
-            || body
-                .values()
-                .any(|v| matches!(body.inst(v).unwind, Unwind::Handler(_)))
+            || body.values().any(|v| {
+                body.context(v).is_some() || matches!(body.inst(v).unwind, Unwind::Handler(_))
+            })
         {
             return None;
         }

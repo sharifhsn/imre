@@ -24,6 +24,200 @@ def lines(*rows):
 
 
 SAME = {
+    "exception-scoped-recursion": """
+        import sys
+        def outer(n):
+            try: raise KeyError(n)
+            except LookupError: return inner(n)
+        def inner(n):
+            if n: return outer(n-1)
+            return sys.exception()
+        def quiet():
+            return 7
+        print(outer(4),quiet())
+    """,
+    "exception-call-format": """
+        import sys
+        class A:
+            def __str__(self):
+                print("active",sys.exception())
+                if sys.exception() is not None:
+                    raise ValueError("hook")
+                return "ok"
+        try:
+            raise RuntimeError("outer")
+        except RuntimeError:
+            try:print(A())
+            except ValueError as e:print(e,sys.exception())
+            print(sys.exception())
+        print(A())
+    """,
+    "exception-call-truth": """
+        import sys
+        class Truth:
+            def __bool__(self):
+                if sys.exception() is not None:
+                    raise
+                return False
+        a=Truth()
+        print(not a)
+        try:
+            raise ValueError("first")
+        except ValueError:
+            try: print(not a)
+            except ValueError as e:print(e)
+            try: print(bool(a))
+            except ValueError as e:print(e)
+            try:
+                if a: print("oops")
+            except ValueError as e: print(e)
+    """,
+    "exception-call-length": """
+        class Bad:
+            def __len__(self):
+                return -1
+        try:
+            original=20
+            print(len(Bad()))
+            original=42
+        except ValueError as e:print(e,original)
+        try: assert Bad()
+        except ValueError as e:print(e)
+    """,
+    "exception-call-fold": """
+        import sys
+        class Test:
+            def __bool__(self):
+                print("item",sys.exception())
+                if sys.exception() is not None:
+                    raise LookupError("inner")
+                return True
+        xs=[Test(),Test()]
+        try:
+            raise KeyError("outer")
+        except LookupError:
+            try:print(all(xs))
+            except LookupError as e:print(e)
+            print(sys.exception())
+        try:print(any(xs))
+        finally: print("done")
+    """,
+    "exception-numeric-consumers": """
+        try:
+            print(sum([1,2,3]),sum([1.0,3.0],2))
+            print(all([1,0]),any([0,1]))
+            print(sum([]),all([]),any([]))
+        except Exception: print("oops")
+    """,
+    "exception-conversion-state": """
+        import sys
+        class Show:
+            def __repr__(self):
+                if sys.exception() is None:
+                    return "none"
+                return "active"
+        x=Show()
+        def render():
+            return f"{x!r}"
+        try:
+            raise RuntimeError("frame")
+        except Exception:
+            print(render(),str(x),repr(x))
+        print(render())
+    """,
+    "exception-implicit-rethrow": """
+        def reraise():
+            raise
+        def relay(n):
+            if n>0:
+                return relay(n-1)
+            reraise()
+        try:
+            try:
+                raise KeyError("from outer")
+            except LookupError:
+                relay(3)
+        except KeyError: print("reached")
+        try:
+            reraise()
+        except RuntimeError as e:print(e)
+    """,
+    "exception-observe": """
+        import sys
+        def report():
+            print(sys.exception())
+        report()
+        try:
+            raise ValueError("first")
+        except ValueError as e:
+            report()
+            print(sys.exception() is e)
+            try:
+                raise TypeError("second")
+            except Exception as nested:
+                print(sys.exception() is nested)
+                report()
+            report()
+        report()
+    """,
+    "exception-observe-finally": """
+        from sys import exception
+        def report():
+            return exception()
+        try:
+            try:raise RuntimeError("pending")
+            finally:print(report(),exception())
+        except RuntimeError as exc:print(exc)
+        print(report())
+    """,
+    "exception-observe-filter": """
+        import sys
+        def which():
+            print(sys.exception())
+            return RuntimeError
+        try:
+            raise RuntimeError("here")
+        except which() as e:
+            print(e)
+    """,
+    "exception-observe-method": """
+        import sys
+        class Box:
+            def __init__(self):
+                self.ex=sys.exception()
+            def get(self):
+                return self.ex
+        def make():
+            return Box()
+        try:
+            raise ArithmeticError("outer")
+        except Exception as e:
+            b=make()
+            print(b.get() is e)
+        print(b.get(),sys.exception())
+    """,
+    "exception-shadow-context": """
+        import sys
+        def caught():
+            try:
+                raise TypeError("new")
+            except Exception: print(sys.exception())
+            print(sys.exception())
+        try:
+            raise KeyError
+        except KeyError:
+            caught()
+        print(sys.exception())
+    """,
+    "exception-local-none": """
+        import sys
+        print(sys.exception() is None)
+        try:
+            raise ValueError
+        except ValueError as e:
+            print(sys.exception() is not None,e is sys.exception())
+        print(sys.exception() is None)
+    """,
     "exception-incoming-slot": """
         def f(v):
             if v: x=11

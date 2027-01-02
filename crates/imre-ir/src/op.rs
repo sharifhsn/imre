@@ -78,6 +78,9 @@ pub enum Op {
     Item,
     /// Read the pending exception at a handler entry.
     Exception,
+    /// Dynamic bare raise outside a lexical handler. Resolve the inherited
+    /// exception, or synthesize RuntimeError if there is none.
+    ActiveError,
     /// Evaluate an except clause against the current exception.
     Handles,
     /// Read the incoming value on a generator resume edge.
@@ -134,6 +137,7 @@ pub enum Builtin {
     Type,
     IsInstance,
     Argv,
+    SysException,
     Time,
     PerfCounter,
     Monotonic,
@@ -279,6 +283,7 @@ impl Builtin {
         use Builtin::*;
         Some(match (module, name) {
             ("builtins", name) => return Self::named(name),
+            ("sys", "exception") => SysException,
             ("time", "time") => Time,
             ("time", "perf_counter") => PerfCounter,
             ("time", "monotonic") => Monotonic,
@@ -297,6 +302,20 @@ impl Builtin {
 }
 
 impl Op {
+    /// Includes implicit calls that may become explicit after dispatch.
+    pub const fn can_observe_context(self) -> bool {
+        matches!(
+            self,
+            Self::Call
+                | Self::CallNamed(_)
+                | Self::Import(_)
+                | Self::ImportChild(_)
+                | Self::Truth
+                | Self::Format(_)
+                | Self::Unary(crate::Unary::Not)
+        )
+    }
+
     /// Potential language failure prior to any proof. Allocation failures
     /// for internal compiler metadata are outside the program's semantics.
     pub const fn fallible(self) -> bool {
@@ -322,6 +341,7 @@ impl Op {
                 | Ready
                 | Item
                 | Exception
+                | ActiveError
                 | Sent
                 | Compare(crate::Compare::Is | crate::Compare::IsNot)
         )
@@ -332,7 +352,7 @@ impl Op {
         match self {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Bytes(_) | Import(_)
             | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception
-            | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
+            | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
             | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
             | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)

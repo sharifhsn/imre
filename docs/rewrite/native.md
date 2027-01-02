@@ -420,3 +420,29 @@ owned span instead of sending the exception directly to stderr. Dead
 handler programs and programs with only local jumps still compile
 as GNU C11. The debug source output uses the selected dialect. The
 `#define IM_HANDLERS 1` line identifies a native-unwind translation.
+
+### Two distinct exception dependencies
+
+An exception continuation tells the compiler **where a new failure goes**.
+The handled exception is **what the program can read right now**. They
+can differ. For example, in an inner try within an outer handler, a
+helper reading `sys.exception()` sees the outer value even if a new
+failure would enter an inner handler.
+
+A sparse sorted table supplies the lexical value at explicit and implicit
+calls. The verifier checks its definition, type, dominance and use.
+A scoped expansion carries the same input and clones the original
+exceptional edge with its pre-operation values for each new failure
+point. Thus expanding `all(xs)` and then an element's `__bool__` method
+retains the two dependencies through both rewrites. The same applies to
+string conversion and formatting, including a hook that raises.
+
+A bare re-raise or `sys.exception()` lacking a lexical handler reads an
+ambient input. Only an observer and callers that must forward this input
+receive an additional native argument. Closing ordinary effects over
+recursive components alone would overestimate demand. A lexical binding
+on a call edge cuts propagation there, even within a recursive component.
+The physical verifier rejects a call that cannot supply a demanded
+argument. Callers pass the address of a live stack value synchronously.
+Exception values returned to the program are copies preserving identity.
+Suspended calls require storage with an independent lifetime.

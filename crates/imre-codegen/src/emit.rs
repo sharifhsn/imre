@@ -134,16 +134,21 @@ fn translate(
             continue;
         }
         let i = m.file.index();
-        writeln!(out,"static uint8_t im_state_{i};\nstatic void im_import_{i}(void) {{\n if (im_state_{i}) return;\n im_state_{i}=1;").unwrap();
+        let (param, arg) = if p.analysis.frame(m.init).observes_handler() {
+            ("const im_error *handled", "handled")
+        } else {
+            ("void", "")
+        };
+        writeln!(out,"static uint8_t im_state_{i};\nstatic void im_import_{i}({param}) {{\n if (im_state_{i}) return;\n im_state_{i}=1;").unwrap();
         if modules.handlers {
             writeln!(
                 out,
-                " try {{ {}(); }} catch(const im_error&) {{ im_state_{i}=0; throw; }}",
+                " try {{ {}({arg}); }} catch(const im_error&) {{ im_state_{i}=0; throw; }}",
                 name(m.init)
             )
             .unwrap();
         } else {
-            writeln!(out, " {}();", name(m.init)).unwrap();
+            writeln!(out, " {}({arg});", name(m.init)).unwrap();
         }
         writeln!(out, " im_state_{i}=2;").unwrap();
         if let Some((parent, leaf)) = m.parent {
@@ -162,15 +167,20 @@ fn translate(
     if modules.wide {
         out.push_str(" integer_init();\n");
     }
+    let arg = if p.analysis.frame(Program::ENTRY).observes_handler() {
+        "NULL"
+    } else {
+        ""
+    };
     if modules.handlers {
         writeln!(
             out,
-            " try {{ {}(); }} catch (const im_error& ex) {{ uncaught(ex); }}",
+            " try {{ {}({arg}); }} catch (const im_error& ex) {{ uncaught(ex); }}",
             name(Program::ENTRY)
         )
         .unwrap();
     } else {
-        writeln!(out, " {}();", name(Program::ENTRY)).unwrap();
+        writeln!(out, " {}({arg});", name(Program::ENTRY)).unwrap();
     }
     out.push_str(" return 0;\n}\n");
     let source_map = origins.map(|rows| mapping::render(p, &out, rows));
@@ -198,6 +208,9 @@ impl<'a> Emit<'a> {
     fn signature(&self) -> String {
         let params = self.code().params(Body::ENTRY);
         let mut args = Vec::new();
+        if self.p.analysis.frame(self.f).observes_handler() {
+            args.push("const im_error *handled".to_string());
+        }
         if self.p.result_buffer(self.f).is_some() {
             args.push(format!("{} result_space", t(self.plan().result)));
         }

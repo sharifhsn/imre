@@ -34,6 +34,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                 let err = |msg: String| p.program.at(f, v, msg);
                 let args = body.args(v);
                 let root = plan.inst(v);
+                if let Some(error) = body.context(v) {
+                    if plan.ty(error) != Ty::EXCEPTION {
+                        return Err(err("wrong active exception type".into()));
+                    }
+                } else if !frame.observes_handler()
+                    && (frame.calls.get(&v).is_some_and(|calls| {
+                        calls.iter().any(|c| a.frame(c.callee).observes_handler())
+                    }) || root.leaves().iter().any(|i| {
+                        matches!(i.action, Action::Native(imre_ir::Builtin::SysException))
+                    }))
+                {
+                    return Err(err("missing ambient exception parameter".into()));
+                }
                 let tags = if let Action::Dispatch(arms) = &root.action {
                     let Some(&source) = args.first() else {
                         return Err(err("dispatch has no operand".into()));
@@ -179,6 +192,13 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             {
                                 return Err(err("unpacking lacks an exact size".into()));
                             }
+                        }
+                        Action::ActiveError
+                            if body.op(v) != Op::ActiveError
+                                || inst.ty != Ty::EXCEPTION
+                                || !frame.observes_handler() =>
+                        {
+                            return Err(err("missing active exception input".into()));
                         }
                         Action::Exception
                             if body.op(v) != Op::Exception || inst.ty != Ty::EXCEPTION =>

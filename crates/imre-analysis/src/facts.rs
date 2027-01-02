@@ -29,6 +29,8 @@ pub enum Section {
 /// keep allocation-site precision, including distinct tuple components.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
+    /// Immutable implicit input to the current activation.
+    HandledError,
     Global(imre_ir::File, Symbol),
     Registered(Symbol),
     Default(Func, Symbol),
@@ -120,6 +122,10 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn observes_handler(&self) -> bool {
+        self.effects
+            .contains(&Observation::Read(Place::HandledError))
+    }
     pub(crate) fn allocate(&mut self, body: &imre_ir::Body) {
         debug_assert!(self.blocks.is_empty());
         self.values.resize_with(body.values().len(), Fact::default);

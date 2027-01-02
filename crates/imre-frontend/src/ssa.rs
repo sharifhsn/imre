@@ -26,6 +26,7 @@ pub(crate) struct Ssa {
     pub current: Option<BlockId>,
     states: Vec<State>,
     handlers: Vec<Option<BlockId>>,
+    pub active: Vec<Value>,
     snapshots: HashMap<EdgeId, usize>,
     history: HashMap<BlockId, History>,
     pending: Vec<(BlockId, Symbol, Span)>,
@@ -38,6 +39,7 @@ impl Ssa {
             current: Some(Body::ENTRY),
             states: vec![State::default()],
             handlers: vec![],
+            active: vec![],
             snapshots: HashMap::new(),
             history: HashMap::new(),
             pending: vec![],
@@ -81,7 +83,7 @@ impl Ssa {
     }
     pub fn emit(&mut self, op: Op, args: &[Value], at: Span) -> Value {
         let b = self.here();
-        if op.fallible()
+        let v = if op.fallible()
             && let Some(edge) = self.unwind()
         {
             let offset = self.history.entry(b).or_default().edits.len();
@@ -89,7 +91,13 @@ impl Ssa {
             self.builder.invoke(b, op, args, at, Unwind::Handler(edge))
         } else {
             self.builder.emit(b, op, args, at)
+        };
+        if op.can_observe_context()
+            && let Some(&pending) = self.active.last()
+        {
+            self.builder.set_context(v, pending);
         }
+        v
     }
 
     pub fn terminate(&mut self, term: Term, at: Span) {

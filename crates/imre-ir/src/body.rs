@@ -108,6 +108,9 @@ pub struct Body {
     ends: Vec<Span>,
     edges: Vec<Edge>,
     pool: Vec<Value>,
+    /// Sparse lexical active exceptions. This is an implicit argument
+    /// to a user call, independent of its possible unwind destination.
+    contexts: Vec<(Value, Value)>,
 }
 
 impl Body {
@@ -115,7 +118,8 @@ impl Body {
     /// Test uses in all three operand spaces. Dead rows can only prevent
     /// elimination. The caller still evaluates every argument.
     pub fn reads(&self, v: Value) -> bool {
-        self.values().any(|i| self.args(i).contains(&v))
+        self.contexts.iter().any(|&(_, error)| error == v)
+            || self.values().any(|i| self.args(i).contains(&v))
             || self.edges().any(|e| self.inputs(e).contains(&v))
             || self.blocks().any(|b| self.term(b).operand() == Some(v))
     }
@@ -127,6 +131,15 @@ impl Body {
     }
     pub fn edges(&self) -> impl ExactSizeIterator<Item = EdgeId> {
         (0..self.edges.len()).map(EdgeId::at)
+    }
+    pub(crate) fn contexts(&self) -> &[(Value, Value)] {
+        &self.contexts
+    }
+    pub fn context(&self, v: Value) -> Option<Value> {
+        self.contexts
+            .binary_search_by_key(&v, |&(at, _)| at)
+            .ok()
+            .map(|i| self.contexts[i].1)
     }
     pub fn inst(&self, v: Value) -> Instruction {
         self.insts[v.index()]
@@ -182,6 +195,14 @@ pub struct Builder {
     body: Body,
     blocks: Vec<Draft>,
     edges: Vec<(BlockId, Vec<Value>)>,
+    expansion: Option<Expansion>,
+}
+
+struct Expansion {
+    value: Value,
+    handler: Option<EdgeId>,
+    reused: bool,
+    context: Option<Value>,
 }
 
 impl Default for Builder {
@@ -201,6 +222,7 @@ impl Builder {
             let new = builder.alloc(inst.op, body.args(v), body.span(v), inst.unwind);
             debug_assert_eq!(v, new);
         }
+        builder.body.contexts.clone_from(&body.contexts);
         builder.blocks = body
             .blocks()
             .map(|b| Draft {
@@ -258,7 +280,7 @@ impl Builder {
     pub fn open_call(&mut self, block: BlockId, value: Value) -> Result<BlockId, String> {
         let inst = self.body.inst(value);
         if !matches!(inst.op, Op::Call | Op::CallNamed(_)) {
-            return Err("expected a call without a local handler".into());
+            return Err("expected a call".into());
         }
         self.open_operation(block, value)
     }
@@ -268,15 +290,21 @@ impl Builder {
     /// parameter. Work backwards for edits in the same original block.
     pub fn open_operation(&mut self, block: BlockId, value: Value) -> Result<BlockId, String> {
         let inst = self.body.inst(value);
-        if matches!(inst.unwind, Unwind::Handler(_))
-            || inst.op == Op::Param
-            || !self.blocks[block.index()].ops.contains(&value)
+        if (matches!(inst.unwind, Unwind::Handler(_)) || self.body.context(value).is_some())
+            && self
+                .expansion
+                .as_ref()
+                .is_none_or(|scope| scope.value != value)
         {
-            return Err("expected an operation without a local handler".into());
+            return Err("protected operation requires a scoped expansion".into());
+        }
+        if inst.op == Op::Param || !self.blocks[block.index()].ops.contains(&value) {
+            return Err("expected an operation in the supplied block".into());
         }
         let continuation = self.split_after(block, value);
         self.blocks[block.index()].ops.pop();
         self.blocks[continuation.index()].params.push(value);
+        self.forget_context(value);
         self.body.insts[value.index()] = Instruction {
             op: Op::Param,
             args: Slice { start: 0, end: 0 },
@@ -305,7 +333,9 @@ impl Builder {
                 ends: vec![],
                 edges: vec![],
                 pool: vec![],
+                contexts: vec![],
             },
+            expansion: None,
             blocks: vec![Draft::default()],
             edges: vec![],
         }
@@ -344,15 +374,70 @@ impl Builder {
         v
     }
 
-    pub fn emit(&mut self, b: BlockId, op: Op, args: &[Value], span: Span) -> Value {
-        let unwind = if op.fallible() {
-            Unwind::Propagate
-        } else {
-            Unwind::Infallible
-        };
-        self.invoke(b, op, args, span, unwind)
+    /// Replace an operation by a subgraph evaluated in the original
+    /// exception environment. Every generated failure sees the locals as
+    /// they were before the operation. A handler belongs to one instruction
+    /// so only its first use can keep the old edge ID.
+    pub fn expand<T>(
+        &mut self,
+        value: Value,
+        apply: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        assert!(self.expansion.is_none());
+        self.expansion = Some(Expansion {
+            value,
+            context: self.body.context(value),
+            handler: match self.body.inst(value).unwind {
+                Unwind::Handler(e) => Some(e),
+                _ => None,
+            },
+            reused: false,
+        });
+        let result = apply(self);
+        let scope = self.expansion.take().unwrap();
+        if result.is_ok() && scope.handler.is_some() && !scope.reused {
+            return Err(format!("expansion of {value:?} dropped its handler"));
+        }
+        result
     }
 
+    pub fn emit(&mut self, b: BlockId, op: Op, args: &[Value], span: Span) -> Value {
+        let unwind = if !op.fallible() {
+            Unwind::Infallible
+        } else if let Some(Expansion {
+            handler: Some(edge),
+            reused,
+            ..
+        }) = &mut self.expansion
+        {
+            Unwind::Handler(if !std::mem::replace(reused, true) {
+                *edge
+            } else {
+                let copy = EdgeId::at(self.edges.len());
+                self.edges.push(self.edges[edge.index()].clone());
+                copy
+            })
+        } else {
+            Unwind::Propagate
+        };
+        let v = self.invoke(b, op, args, span, unwind);
+        if op.can_observe_context()
+            && let Some(error) = self.expansion.as_ref().and_then(|scope| scope.context)
+        {
+            self.set_context(v, error);
+        }
+        v
+    }
+
+    pub fn set_context(&mut self, v: Value, error: Value) {
+        assert!(self.body.contexts.last().is_none_or(|&(at, _)| at < v));
+        self.body.contexts.push((v, error));
+    }
+    fn forget_context(&mut self, v: Value) {
+        if let Ok(i) = self.body.contexts.binary_search_by_key(&v, |&(at, _)| at) {
+            self.body.contexts.remove(i);
+        }
+    }
     pub fn invoke(
         &mut self,
         b: BlockId,
@@ -400,6 +485,7 @@ impl Builder {
             return Err("missing use of forwarded definition".into());
         };
         *arg = source;
+        self.forget_context(producer);
         self.body.insts[producer.index()] = Instruction {
             op: Op::None,
             args: Slice { start: 0, end: 0 },
@@ -445,7 +531,8 @@ impl Body {
         } else {
             return Ok(None);
         };
-        if self.edges().any(|e| self.target(e) == entry)
+        if !self.contexts.is_empty()
+            || self.edges().any(|e| self.target(e) == entry)
             || self
                 .values()
                 .any(|v| matches!(self.inst(v).unwind, Unwind::Handler(_)))

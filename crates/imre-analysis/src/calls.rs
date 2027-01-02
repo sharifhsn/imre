@@ -2,8 +2,8 @@
 //! target at a reachable call, including constructors and module imports.
 //! SCCs are computed iteratively so large import chains do not need Rust
 //! stack space proportional to the number of modules.
-use crate::{Frame, Observation};
-use imre_ir::Func;
+use crate::{Frame, Observation, Place};
+use imre_ir::{Func, Program};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -137,8 +137,17 @@ impl CallGraph {
     /// Solve E(f) = local(f) ∪ ⋃ E(callee) on the condensation DAG.
     /// Effects in this lattice describe possible observations. No conclusion
     /// about termination follows from the absence of observations.
-    pub(super) fn propagate(&self, mut direct: Vec<BTreeSet<Observation>>, frames: &mut [Frame]) {
+    pub(super) fn propagate(
+        &self,
+        p: &Program,
+        mut direct: Vec<BTreeSet<Observation>>,
+        frames: &mut [Frame],
+    ) {
         let mut union = crate::effects::Union::new(&direct);
+        let handled = Observation::Read(Place::HandledError);
+        let inherited = union
+            .knows(handled)
+            .then(|| Self::inherited(p, &direct, frames, handled));
         for component in &self.order {
             for f in &component.members {
                 for effect in std::mem::take(&mut direct[f.index()]) {
@@ -154,5 +163,49 @@ impl CallGraph {
                 frames[f.index()].effects = summary.clone();
             }
         }
+        // Most programs have no observer, so retain the shared SCC sets.
+        if let Some(required) = inherited {
+            for (frame, needs) in frames.iter_mut().zip(required) {
+                if !needs {
+                    frame.effects.remove(handled);
+                }
+            }
+        }
+    }
+
+    /// A lexical binding satisfies an ambient input at that call edge.
+    /// This can split a recursive component, so close that input on the
+    /// remaining edges instead of assuming one ABI for the whole SCC.
+    fn inherited(
+        p: &Program,
+        direct: &[BTreeSet<Observation>],
+        frames: &[Frame],
+        input: Observation,
+    ) -> Vec<bool> {
+        let mut callers = vec![Vec::new(); frames.len()];
+        let mut pending = Vec::new();
+        let mut needs = vec![false; frames.len()];
+        for (i, frame) in frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
+            if direct[i].contains(&input) {
+                needs[i] = true;
+                pending.push(i);
+            }
+            let body = &p.functions[i].body;
+            for (&v, targets) in &frame.calls {
+                if body.context(v).is_none() {
+                    for target in targets {
+                        callers[target.callee.index()].push(i);
+                    }
+                }
+            }
+        }
+        while let Some(callee) = pending.pop() {
+            for &i in &callers[callee] {
+                if !std::mem::replace(&mut needs[i], true) {
+                    pending.push(i);
+                }
+            }
+        }
+        needs
     }
 }

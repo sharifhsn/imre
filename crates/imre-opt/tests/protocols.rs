@@ -66,3 +66,23 @@ fn absent_hooks_introduce_no_dispatch_blocks() {
     assert_eq!(s.expanded_protocols, 0);
     assert_eq!(p.function(Func::at(0)).body.blocks().len(), 1);
 }
+
+#[test]
+fn implicit_call_in_a_consumer_keeps_both_exception_environments() {
+    let (p, a, s) = run(
+        "import sys\nclass X:\n def __bool__(self): return sys.exception() is None\nxs=[X()]\ntry: raise Exception\nexcept Exception:\n try: print(any(xs))\n except ValueError: print(42)",
+    );
+    assert_eq!(s.expanded_protocols, 1);
+    assert_eq!(s.expanded_folds, 1);
+    let body = &p.function(Func::at(0)).body;
+    let frame = a.frame(Func::at(0));
+    let mut calls = 0;
+    for (&v, targets) in &frame.calls {
+        if targets.iter().any(|c| matches!(c.target, Kind::Method(..))) {
+            assert!(body.context(v).is_some());
+            assert!(matches!(body.inst(v).unwind, imre_ir::Unwind::Handler(_)));
+            calls += 1;
+        }
+    }
+    assert_eq!(calls, 1);
+}

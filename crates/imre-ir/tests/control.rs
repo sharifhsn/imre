@@ -212,3 +212,53 @@ fn policies_are_explicit_and_separate() {
     assert_ne!(wrap.fingerprint(), python.fingerprint());
     assert!("int-overflow=undefined".parse::<Policy>().is_err());
 }
+
+#[test]
+fn active_exception_must_be_a_dominating_handler_input() {
+    let mut b = Builder::new();
+    let other = b.emit(ENTRY, Op::None, &[], S);
+    let call = b.emit(ENTRY, Op::Call, &[other], S);
+    b.set_context(call, other);
+    b.end(ENTRY, Term::Return(call), S);
+    rejection(b, "active exception unavailable");
+}
+
+#[test]
+fn expansion_clones_the_exception_snapshot_for_each_failure() {
+    let mut b = Builder::new();
+    let handler = b.block();
+    let before = b.param(ENTRY, S);
+    let failed = b.edge(handler, &[before]);
+    let call = b.invoke(ENTRY, Op::Call, &[before], S, Unwind::Handler(failed));
+    b.end(ENTRY, Term::Return(call), S);
+    let live = b.param(handler, S);
+    b.emit(handler, Op::Exception, &[], S);
+    b.end(handler, Term::Return(live), S);
+    assert!(b.open_call(ENTRY, call).is_err());
+    b.expand(call, |b| {
+        let dest = b.open_call(ENTRY, call)?;
+        let first = b.emit(ENTRY, Op::Call, &[before], S);
+        let second = b.emit(ENTRY, Op::Truth, &[first], S);
+        let edge = b.edge(dest, &[second]);
+        b.end(ENTRY, Term::Jump(edge), S);
+        Ok(())
+    })
+    .unwrap();
+    let body = b.finish().unwrap();
+    let graph = verify_body(&body).unwrap();
+    assert_eq!(graph.incoming(handler).len(), 2);
+    for &edge in graph.incoming(handler) {
+        assert_eq!(body.inputs(edge), [before]);
+    }
+}
+
+#[test]
+fn inactive_or_missing_instruction_cannot_carry_a_handler_input() {
+    for v in [Value::at(0), Value::at(50)] {
+        let mut b = Builder::new();
+        let arg = b.param(ENTRY, S);
+        b.set_context(v, arg);
+        b.end(ENTRY, Term::Return(arg), S);
+        rejection(b, "active exception unavailable");
+    }
+}

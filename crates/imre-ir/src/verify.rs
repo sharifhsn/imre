@@ -59,6 +59,17 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
     }
 
     let mut graph = Graph::compute(body)?;
+    for &(v, error) in body.contexts() {
+        if !valid(v)
+            || !body.op(v).can_observe_context()
+            || !valid(error)
+            || body.op(error) != Op::Exception
+            || !graph.available_before(error, v)
+        {
+            return Err(format!("active exception unavailable at {v:?}"));
+        }
+        graph.note_use(error, Some(v));
+    }
     for e in body.edges() {
         for &v in body.inputs(e) {
             if !valid(v) || !graph.available_on(v, e) {

@@ -95,7 +95,11 @@ impl Modules {
                         Action::Native(Builtin::Int) if handlers => {
                             caught_literals |= inputs(Ty::TEXT) || inputs(Ty::BYTES);
                         }
-                        Action::Native(Builtin::Error(_)) => {
+                        Action::Native(Builtin::Error(k)) => {
+                            if k == ErrorClass::KeyError && inputs(Ty::TEXT) {
+                                repr = true;
+                                strings = true;
+                            }
                             strings |= inputs(Ty::WORD)
                                 || inputs(Ty::FLOAT)
                                 || inputs(Ty::INTEGER)

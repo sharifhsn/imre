@@ -72,7 +72,6 @@ struct Lower<'a, 'ast, 'db> {
     namespace: Option<Namespace>,
     loops: Vec<(BlockId, Option<BlockId>)>,
     cleanup: Vec<unwind::Cleanup>,
-    active: Vec<Value>,
 }
 
 pub(super) fn translate<'ast, 'db>(
@@ -204,7 +203,6 @@ impl<'ast> Unit<'ast, '_> {
             namespace: None,
             loops: vec![],
             cleanup: vec![],
-            active: vec![],
         };
         if matches!(code, Code::Function(f) if f.is_async()) {
             lower.unsupported(loc, "async function entry");

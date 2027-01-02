@@ -84,9 +84,6 @@ enum Expansion {
 }
 
 fn resolve(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Option<Expansion> {
-    if matches!(body.inst(v).unwind, Unwind::Handler(_)) {
-        return None;
-    }
     let args = body.args(v);
     let direct = |goal: Goal, x| Some(Expansion::Value(x, goal.resolve(p, a, fr.fact(x))?));
     let keys: &[Symbol] = match body.op(v) {
@@ -262,21 +259,24 @@ pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, Str
             for &v in body.ops(b).iter().rev() {
                 if let Some(request) = resolve(p, a, fr, body, v) {
                     let e = edit.get_or_insert_with(|| Builder::edit(body));
-                    let (b, exit) = if matches!(body.op(v), Op::Call | Op::CallNamed(_)) {
-                        let Some(Kind::Native(target)) = fr.fact(body.args(v)[0]).kind() else {
-                            unreachable!()
+                    e.expand(v, |e| {
+                        let (b, exit) = if matches!(body.op(v), Op::Call | Op::CallNamed(_)) {
+                            let Some(Kind::Native(target)) = fr.fact(body.args(v)[0]).kind() else {
+                                unreachable!()
+                            };
+                            crate::open_builtin(e, body, b, v, target)?
+                        } else {
+                            (b, e.open_operation(b, v)?)
                         };
-                        crate::open_builtin(e, body, b, v, target)?
-                    } else {
-                        (b, e.open_operation(b, v)?)
-                    };
-                    Writer {
-                        e,
-                        b,
-                        loc: body.span(v),
-                        literals,
-                    }
-                    .apply(request, exit);
+                        Writer {
+                            e,
+                            b,
+                            loc: body.span(v),
+                            literals,
+                        }
+                        .apply(request, exit);
+                        Ok(())
+                    })?;
                     count += 1;
                 }
             }

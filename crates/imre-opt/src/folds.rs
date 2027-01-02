@@ -3,7 +3,7 @@
 //! surrounding expression, arguments and exceptional exits stay ordered.
 use imre_analysis::{Analysis, Fact, Frame, Kind, Place};
 use imre_ir::{
-    Binary, BlockId, Body, Builder, Builtin, Func, Op, Program, Span, Symbol, Term, Unwind, Value,
+    Binary, BlockId, Body, Builder, Builtin, Func, Op, Program, Span, Symbol, Term, Value,
     VerifiedProgram,
 };
 
@@ -34,9 +34,6 @@ fn empty(a: &Analysis, src: &Fact) -> bool {
 }
 
 fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> Option<Fold> {
-    if matches!(body.inst(v).unwind, Unwind::Handler(_)) {
-        return None;
-    }
     let keys: &[Symbol] = match body.op(v) {
         Op::Call => &[],
         Op::CallNamed(names) => &p.keywords[names.index()],
@@ -127,8 +124,11 @@ pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, Str
             for &v in body.ops(b).iter().rev() {
                 if let Some(fold) = resolve(p, a, frame, body, v) {
                     let builder = edit.get_or_insert_with(|| Builder::edit(body));
-                    let (b, exit) = crate::open_builtin(builder, body, b, v, fold.builtin)?;
-                    fold.apply(builder, b, exit, constants, body.span(v));
+                    builder.expand(v, |builder| {
+                        let (b, exit) = crate::open_builtin(builder, body, b, v, fold.builtin)?;
+                        fold.apply(builder, b, exit, constants, body.span(v));
+                        Ok(())
+                    })?;
                     count += 1;
                 }
             }
@@ -155,11 +155,11 @@ impl Fold {
             Consumer::Sum(None, _) => e.emit(b, Op::Int(constants.zero), &[], loc),
             Consumer::Stop(stop) => e.emit(b, Op::Bool(!stop), &[], loc),
         };
+        let it = e.emit(b, Op::Iter, &[self.source], loc);
         if self.empty {
             jump(e, b, exit, &[initial], loc);
             return;
         }
-        let it = e.emit(b, Op::Iter, &[self.source], loc);
         if let Consumer::Sum(_, Some(start)) = self.consumer {
             return start.expand(e, b, exit, [it, initial], constants, loc);
         }

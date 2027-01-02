@@ -27,6 +27,25 @@ impl Effects {
         };
         self.chunks[chunk].bits & (1 << (index % 64)) != 0
     }
+    pub(crate) fn remove(&mut self, effect: Observation) {
+        let Ok(index) = self.domain.binary_search(&effect) else {
+            return;
+        };
+        let Ok(chunk) = self.chunks.binary_search_by_key(&(index / 64), |c| c.index) else {
+            return;
+        };
+        let bit = 1 << (index % 64);
+        if self.chunks[chunk].bits & bit == 0 {
+            return;
+        }
+        if self.chunks[chunk].bits == bit {
+            let mut chunks = self.chunks.to_vec();
+            chunks.remove(chunk);
+            self.chunks = chunks.into();
+        } else {
+            Arc::make_mut(&mut self.chunks)[chunk].bits &= !bit;
+        }
+    }
     pub fn iter(&self) -> EffectIter<'_> {
         EffectIter {
             domain: &self.domain,
@@ -104,6 +123,9 @@ impl Union {
             self.touched.push(index);
         }
         self.words[index] |= bits;
+    }
+    pub(crate) fn knows(&self, e: Observation) -> bool {
+        self.domain.binary_search(&e).is_ok()
     }
     pub(crate) fn insert(&mut self, e: Observation) {
         let index = self

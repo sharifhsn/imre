@@ -298,9 +298,19 @@ static double math_log(double x) {
 // The native path is also exact on the entire proven range [0,20].
 static inline word factorial64(word n) {
     if (n<0) fail("ValueError","factorial() not defined for negative values");
+    static const word exact[21]={
+        INT64_C(1),INT64_C(1),INT64_C(2),
+        INT64_C(6),INT64_C(24),INT64_C(120),
+        INT64_C(720),INT64_C(5040),INT64_C(40320),
+        INT64_C(362880),INT64_C(3628800),INT64_C(39916800),
+        INT64_C(479001600),INT64_C(6227020800),INT64_C(87178291200),
+        INT64_C(1307674368000),INT64_C(20922789888000),INT64_C(355687428096000),
+        INT64_C(6402373705728000),INT64_C(121645100408832000),INT64_C(2432902008176640000)
+    };
+    if (n<=20) return exact[n];
     if (n>=66) return 0;
-    bits result=1;
-    for (word i=2;i<=n;i++) result*=(bits)i;
+    bits result=(bits)exact[20];
+    for (word i=21;i<=n;i++) result*=(bits)i;
     return signed_bits(result);
 }
 static inline double checked_angle(double x) {

@@ -578,3 +578,16 @@ The 512-byte destination supplies 32 full Python integers or 64 words
 and the temporary literal occupies a separate local buffer. Every larger
 length still has a managed path. Cross-policy times here have high noise.
 The same Codon program took 49% longer during the second batch.
+
+## Small factorials
+
+Run `paired_native.py` as for closure storage on CPU 4 with
+`--source "$APPS/fannkuch/python.py" --output "$OUT/cases" --rounds 18 -- 9`.
+Compare `aab6e8cf0` with the table change. Both programs print 30.
+The default median fell from 131.93 to 122.64 ms with 16/18 wins.
+Callgrind fell from 1,375,462,588 to 1,197,776,787 instructions in
+[Python mode](small-factorials/cases/python/summary.json).
+In [wrap64](small-factorials/cases/wrap64/summary.json) the difference
+was 84.07 to 83.32 ms with 10/18 wins. Instructions fell from 510,726,732
+to 473,346,897 but the binary grew by 4,144 bytes. Neither result
+establishes a win over another compiler.

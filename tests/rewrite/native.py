@@ -24,6 +24,64 @@ def lines(*rows):
 
 
 SAME = {
+    "inline-mutating-graph": """
+        class V:
+            def __init__(self,a):
+                self.q=a
+        def offset(v):
+            v.q[0]+=3
+            v.q[-1]-=1
+            return v.q
+        a=[1.25,-2.75]
+        b=V(a)
+        x=offset(b)
+        c=V([1.25,-2.75])
+        print(x is a,c.q is a,x[0],x[1],c.q[-1])
+        for v in [b,c]:
+            for y in offset(v):print(y)
+    """,
+    "inline-nested-borrow": """
+        def pair(x):
+            return [x,x+1]
+        def caller(x):
+            a=pair(x)
+            b=pair(x+4)
+            both=[a,b]
+            both[1][0]=b[-1]+a[1]
+            return a[0]+b[0]
+        print(caller(5),caller(7))
+    """,
+    "inline-cross-shape-copy": """
+        def combine(a,b):
+            c=a+b
+            c.extend(a)
+            c[2:3]=b
+            return c
+        x=[8,4]
+        y=[9,7,5]
+        for val in combine(x,y): print(val)
+        print(len(x),len(y),bool(x),sum(x[:]),sum(y.copy()),sum(2*x),sum(3*y))
+        print(sum(list(x)),len(list(y)))
+    """,
+    "inline-escaped-cursor": """
+        def make(a):
+            return iter([a,2*a,3*a])
+        x=make(7)
+        print(next(x))
+        for a in x:print(a)
+    """,
+    "inline-word-references": """
+        class R:
+            def __init__(self,n):
+                self.x=n
+        def make(n):
+            return [R(n),R(n+1)]
+        a=make(6)
+        b=make(7)
+        a[1]=b[0]
+        b[0].x=19
+        print(a[1].x,b[1].x,a[1] is b[0])
+    """,
     "index-common-min": """
         def replace(a,i):
             a[-1]=a[i]+a[0]

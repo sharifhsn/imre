@@ -1033,3 +1033,28 @@ Long guest instruction counts fell from 487,918,336 to 426,115,079
 and from 484,848,011 to 422,848,052. The process probes and binary
 sizes were unchanged. The nearly tied long execution medians give
 insufficient evidence for a general lead over Codon.
+
+### Inline list payloads
+
+Use `nb-long` with `nb-bounds-long` as the previous build and run 36
+rounds for [nb-fixed-long](nb-fixed-long). The ten escaping triples
+became ten 24-byte objects with no backing pointers. Whole-run
+`GC_malloc` calls fell from 23 to 13, `GC_malloc_atomic` held at ten
+and `GC_malloc_kind` fell from 36 to 26. The last count includes
+allocator internals and should not be added to the other two.
+
+| Mode | Guest instructions before and after | Execution ms before and after | Codon ms | Wins vs prior / Codon |
+| --- | --- | --- | ---: | ---: |
+| Python | 426,115,079 → 416,116,694 | 80.042 → 75.388 | 80.250 | 25 / 23 |
+| wrap64 | 422,848,052 → 412,840,416 | 65.454 → 64.373 | 64.400 | 17 / 20 |
+
+[Go](go-shape) on CPU 4 used 12 rounds against `go-packed`.
+Both the stable index checks and the new list shapes are included.
+Default guest instructions went from 4,074,808,147 to 4,010,892,581.
+Wrapping went from 3,600,594,230 to 3,539,170,643. The corresponding
+process medians went from 1,330.911 to 1,314.114 ms and from 1,191.921
+to 1,250.010 ms. Codon measured 1,288.035 and 1,344.033 ms.
+The candidate won 7/12 and 9/12 pairs against Codon, but only 3/12
+wrapping pairs against the prior version. Compiler and differential
+runs on other cores shared the host CPU quota. The instruction savings
+alone do not establish a speedup.

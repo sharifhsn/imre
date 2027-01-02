@@ -192,7 +192,7 @@ impl Emit<'_> {
     }
 
     fn read_section(&self, src: &View, dst: &View, out: &mut String) -> ResultC<()> {
-        let Layout::List(to) = self.layout(dst.ty) else {
+        let Layout::List(to, _) = self.layout(dst.ty) else {
             return Err("expected list slice".into());
         };
         let (x, y) = (&src.code, &dst.code);
@@ -204,7 +204,7 @@ impl Emit<'_> {
         .unwrap();
         let element = match self.layout(src.ty) {
             Layout::Argv => View::new(Ty::TEXT, "argument(section_offset(part,i))"),
-            Layout::List(from) => {
+            Layout::List(from, _) => {
                 if from == to {
                     writeln!(out," if(part.stride==1) {{ if(part.count) memcpy({y}->data,{x}->data+part.first,(size_t)part.count*sizeof(*{y}->data)); }} else").unwrap();
                 } else if *from == Ty::ERASED {
@@ -237,8 +237,8 @@ impl Emit<'_> {
             // a second array. All mutations of a list share its header.
             writeln!(out, " replacement={}; if(replacement=={x}) {{", values.code).unwrap();
             writeln!(out," replacement=new_{id}({x}->n); replacement->n={x}->n; if({x}->n) memcpy(replacement->data,{x}->data,(size_t){x}->n*sizeof(*{x}->data)); }}").unwrap();
-        } else if matches!(self.layout(values.ty),Layout::List(item) if *item==Ty::ERASED) {
-            writeln!(out," if({}->n) fail(\"RuntimeError\",\"missing replacement payload\"); replacement=new_{id}(0);",values.code).unwrap();
+        } else if matches!(self.layout(values.ty),Layout::List(item,_) if *item==Ty::ERASED) {
+            writeln!(out," if({}) fail(\"RuntimeError\",\"missing replacement payload\"); replacement=new_{id}(0);",self.length(values)?).unwrap();
         } else {
             self.construct(
                 std::slice::from_ref(values),

@@ -91,7 +91,7 @@ pub enum Layout {
     Nullable(Class),
     Tuple(Vec<Ty>),
     Slice(Vec<Ty>),
-    List(Ty),
+    List(Ty, Extent),
     Set(Ty),
     Dict(Ty, Ty, Order),
     DictView {
@@ -124,7 +124,7 @@ impl Layout {
             Self::Target(k, _) => *k,
             Self::Slice(_) => Kind::Slice,
             Self::Tuple(parts) => Kind::Tuple(parts.len().try_into().ok()?),
-            Self::List(_) => Kind::List,
+            Self::List(..) => Kind::List,
             Self::Set(_) => Kind::Set,
             Self::Dict(..) => Kind::Dict,
             Self::DictView { projection, .. } => Kind::DictView(*projection),
@@ -318,4 +318,12 @@ impl Layout {
             _ => return None,
         })
     }
+}
+
+/// A fixed payload shares its owner's identity. It has no spare capacity,
+/// data pointer or mutable count. The choice holds for a whole alias group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Extent {
+    Resizable,
+    Inline(u32),
 }

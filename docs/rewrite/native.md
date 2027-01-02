@@ -347,3 +347,22 @@ change a signed decision to a forward one and forge an exact size across
 a resizing call. Both corrupt plans must fail verification. This costing
 rule is identical in Python and wrap64. Wrapping an integer supplies no
 evidence of a valid index.
+
+## Inline storage for stable lists
+
+Shape belongs to the physical list type. Select a headerless array only
+if all members of the alias group are nonempty literals of the same
+proven length. Require a known LP64 element width and a payload of at
+most 512 bytes. Empty lists, differing sizes, uncertain writers and
+builders retain the resizable layout. A consumer can take the same
+list through a field, parameter, iterator or nested container.
+
+The array remains addressable. Identity, item replacement and interior
+aliases survive escaping into another allocation. The lifetime proof
+still decides among function-local storage, caller-owned storage and a
+managed object. An escaping pointer-free literal needs one atomic
+allocation. Managed references use scanned storage. Static length
+does not justify moving an escaping object to the stack. The verifier
+checks every inline definition and the lengths of typed aliases. The
+whole-program tests substitute a shorter physical array for a longer
+literal and require rejection.

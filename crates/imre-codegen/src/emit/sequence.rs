@@ -12,7 +12,8 @@ impl Emit<'_> {
         count: &str,
         out: &mut String,
     ) -> ResultC<()> {
-        let (Layout::List(item), Layout::List(result)) = (self.layout(x.ty), self.layout(dst.ty))
+        let (Layout::List(item, _), Layout::List(result, _)) =
+            (self.layout(x.ty), self.layout(dst.ty))
         else {
             return Err("copy requires two lists".into());
         };
@@ -50,9 +51,9 @@ impl Emit<'_> {
         let other = &args[1 - op.source()];
         let id = t(dst.ty);
         let (r, s) = (&dst.code, &source.code);
-        writeln!(out, " {{ word first={s}->n, total;").unwrap();
+        writeln!(out, " {{ word first={}, total;", self.length(source)?).unwrap();
         if op.both() {
-            writeln!(out," word second={}->n; if (__builtin_add_overflow(first,second,&total)) fail(\"MemoryError\",\"list is too large\");",other.code).unwrap();
+            writeln!(out," word second={}; if (__builtin_add_overflow(first,second,&total)) fail(\"MemoryError\",\"list is too large\");",self.length(other)?).unwrap();
         } else {
             let count = self.as_int(other, Ty::WORD)?;
             writeln!(out," word count={count}; if(count<0)count=0; if (__builtin_mul_overflow(first,count,&total)) fail(\"MemoryError\",\"list is too large\");").unwrap();

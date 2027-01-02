@@ -778,3 +778,16 @@ explores proving inequalities across both arms of a disjunction. Joins
 of differently sized lists can still establish safe access via the
 shortest candidate. The same join is insufficient to erase unpack
 arity checks or to compute the normalized offset of a negative index.
+
+### Size, indirection and escape
+
+[Julia 65638](https://github.com/JuliaLang/julia/pull/65638) shows why a
+second memory lookup matters when visiting unrelated heap objects and
+why lifetime assumptions about metadata must be explicit.
+[LLVM 169896](https://github.com/llvm/llvm-project/pull/169896) separates
+a proposed confinement analysis from one consumer. Imre similarly
+keeps the placement budget separate from proof of a fixed extent. An
+escaping array with three known elements can still eliminate its
+backing pointer, capacity and count. Small homogeneous literals test
+that distinction independently of stack promotion. Larger shapes keep
+the general ABI to limit type proliferation and stack use.

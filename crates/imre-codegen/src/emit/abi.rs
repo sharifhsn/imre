@@ -27,13 +27,13 @@ impl Modules {
             .any(|i| i.allocation == Allocation::Managed);
         let mut wide = p.uses(Ty::INTEGER);
         for (_, layout) in p.types.rows() {
-            heap |= matches!(layout, List(_) | Set(_) | Dict(..));
+            heap |= matches!(layout, List(..) | Set(_) | Dict(..));
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
                 Tuple(ts) | Slice(ts) => ts.contains(&Ty::INTEGER),
                 Frozen(t)
                 | Cell(t)
-                | List(t)
+                | List(t, _)
                 | Set(t)
                 | Range(t)
                 | Step(t)
@@ -208,7 +208,7 @@ impl Modules {
                     format!("struct {{{fields} }}")
                 }
                 Range(item) => format!("struct {{ {} start, stop, step; }}", t(*item)),
-                Iterator { .. } | List(_) | Set(_) | Dict(..) => format!("struct obj_{id} *"),
+                Iterator { .. } | List(..) | Set(_) | Dict(..) => format!("struct obj_{id} *"),
                 Step(item) => format!("struct {{ bool ready; {} item; }}", t(*item)),
                 Variant(tags) => {
                     let mut payload = String::new();
@@ -291,7 +291,13 @@ impl Modules {
                     }
                     out.push_str("};\n");
                 }
-                List(item) => list(out, &id, &t(*item), pointer_free(&p.types, *item)),
+                List(item, Extent::Inline(n)) => {
+                    let element = t(*item);
+                    writeln!(out, "struct obj_{id} {{ {element} data[{n}]; }};").unwrap();
+                }
+                List(item, Extent::Resizable) => {
+                    list(out, &id, &t(*item), pointer_free(&p.types, *item))
+                }
                 layout @ (Set(_) | Dict(..)) => table(out, &id, layout)?,
                 _ => (),
             }
@@ -311,7 +317,7 @@ impl Modules {
     }
 }
 
-fn pointer_free(types: &Types, ty: Ty) -> bool {
+pub(super) fn pointer_free(types: &Types, ty: Ty) -> bool {
     use Layout::*;
     match types.get(ty) {
         None | Erased | Bool | Word | Float | Unbound | Argv => true,

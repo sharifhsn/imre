@@ -127,11 +127,12 @@ impl Emit<'_> {
  if ({i}>=x->size{lane}) {{ {s}=NULL; return step; }}
  {v}={next}; ++{i};"#).unwrap();
             }
-            Layout::List(elem) => {
+            Layout::List(elem, _) => {
                 let next = value(*elem, format!("{s}->data[{i}]"))?;
+                let n = self.length(&View::new(input, &s))?;
                 writeln!(
                     out,
-                    " if (!{s} || {i}>={s}->n) {{ {s}=NULL; return step; }} {v}={next}; {i}++;"
+                    " if (!{s} || {i}>={n}) {{ {s}=NULL; return step; }} {v}={next}; {i}++;"
                 )
                 .unwrap();
             }

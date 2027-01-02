@@ -259,7 +259,7 @@ impl Emit<'_> {
                 || matches!(op, Is | IsNot)
                     && matches!(
                         left,
-                        L::List(_) | L::Set(_) | L::Dict(..) | L::Iterator { .. }
+                        L::List(..) | L::Set(_) | L::Dict(..) | L::Iterator { .. }
                     )
                     && left == right)
         {

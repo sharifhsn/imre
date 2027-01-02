@@ -9,7 +9,7 @@ impl Emit<'_> {
     fn fixed_count(&self, x: &View) -> ResultC<Option<String>> {
         match self.layout(x.ty) {
             Layout::Range(_)
-            | Layout::List(_)
+            | Layout::List(..)
             | Layout::Dict(..)
             | Layout::DictView { .. }
             | Layout::Tuple(_)
@@ -39,14 +39,15 @@ impl Emit<'_> {
                 let apply = emit(*number, "current.start".into())?;
                 writeln!(out," {} current={s}; for(word i=0;i<{};i++) {{ {apply} if(i+1<{}) current.start={step}(current.start,current.step); }}",t(x.ty),limit()?,limit()?).unwrap();
             }
-            Layout::List(elem) | Layout::Set(elem) if *elem == Ty::ERASED => {
+            Layout::List(elem, _) | Layout::Set(elem) if *elem == Ty::ERASED => {
                 writeln!(
                     out,
-                    " if(({s})->n) fail(\"RuntimeError\",\"missing source payload\");"
+                    " if({}) fail(\"RuntimeError\",\"missing source payload\");",
+                    self.length(x)?
                 )
                 .unwrap();
             }
-            Layout::List(elem) => {
+            Layout::List(elem, _) => {
                 let apply = emit(*elem, format!("({s})->data[i]"))?;
                 writeln!(out, " for(word i=0;i<{};i++) {{ {apply} }}", limit()?).unwrap();
             }
@@ -109,7 +110,7 @@ impl Emit<'_> {
     pub(super) fn extend(&self, dst: &View, x: &View, elem: Ty, out: &mut String) -> ResultC<()> {
         let id = t(dst.ty);
         let v = &dst.code;
-        if matches!(self.layout(x.ty), Layout::List(_)) {
+        if matches!(self.layout(x.ty), Layout::List(..)) {
             // List self-extension reads exactly the original prefix.
             writeln!(out, " {{ {id} extended;").unwrap();
             self.sequence(
@@ -152,7 +153,7 @@ impl Emit<'_> {
         let id = t(dst.ty);
         let [x] = args else {
             return match (self.layout(dst.ty), args) {
-                (Layout::List(_), []) => Ok(format!("new_{id}(0)")),
+                (Layout::List(..), []) => Ok(format!("new_{id}(0)")),
                 (Layout::Dict(..) | Layout::Set(_), []) => Ok(format!("new_{id}()")),
                 (Layout::Bytes, []) => Ok(r#"(text){"",0}"#.to_owned()),
                 _ => Err("unsupported collection construction".into()),
@@ -190,7 +191,7 @@ impl Emit<'_> {
         }
         let count = length.as_ref().map(|_| "count");
         match self.layout(dst.ty) {
-            Layout::List(elem) => {
+            Layout::List(elem, _) => {
                 writeln!(out, " {v}=new_{id}({});", count.unwrap_or("0")).unwrap();
                 self.traverse(x, count, out, |src, index| {
                     let value = self.convert(&src, *elem)?;

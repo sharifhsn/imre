@@ -109,7 +109,7 @@ impl crate::Plan<'_> {
             x.destination?
         };
         let inst = self.body(root.function).inst(root.value);
-        let Layout::List(item) = self.types.get(inst.ty) else {
+        let Layout::List(item, _) = self.types.get(inst.ty) else {
             return None;
         };
         if root != owner {
@@ -121,19 +121,7 @@ impl crate::Plan<'_> {
                 return None;
             }
         }
-        let width = match self.types.get(*item) {
-            Layout::None | Layout::Bool | Layout::Erased => 1usize,
-            Layout::Record(_)
-            | Layout::Nullable(_)
-            | Layout::Word
-            | Layout::Float
-            | Layout::List(_)
-            | Layout::Set(_)
-            | Layout::DictView { .. }
-            | Layout::Dict(..) => 8,
-            Layout::Integer | Layout::Text | Layout::Bytes => 16,
-            _ => return None,
-        };
+        let width = self.types.list_width(*item)?;
         let capacity = match inst.action {
             Action::List => self
                 .program
@@ -172,6 +160,60 @@ impl crate::Plan<'_> {
                     .unwrap()
                     .allocation = Allocation::Buffer;
             }
+        }
+    }
+}
+
+impl Types {
+    /// Width of an array entry in the target ABI. Larger products stay
+    /// behind the checked allocation path until we compute their padding.
+    pub(crate) fn list_width(&self, item: Ty) -> Option<usize> {
+        Some(match self.get(item) {
+            Layout::None | Layout::Bool | Layout::Erased => 1usize,
+            Layout::Record(_)
+            | Layout::Nullable(_)
+            | Layout::Word
+            | Layout::Float
+            | Layout::List(..)
+            | Layout::Set(_)
+            | Layout::DictView { .. }
+            | Layout::Dict(..) => 8,
+            Layout::Integer | Layout::Text | Layout::Bytes => 16,
+            _ => return None,
+        })
+    }
+}
+impl crate::Extent {
+    pub(crate) fn select(
+        p: &imre_ir::Program,
+        a: &Analysis,
+        sites: &[Site],
+        width: Option<usize>,
+    ) -> Self {
+        let (Some(&first), Some(width)) = (sites.first(), width) else {
+            return Self::Resizable;
+        };
+        let count = |s: Site| {
+            let body = &p.function(s.function).body;
+            if body.op(s.value) != imre_ir::Op::List {
+                return None;
+            }
+            let len = u32::try_from(body.args(s.value).len()).ok()?;
+            let fact = a.value(s);
+            if fact.sites.only() != Some(s) || a.stable_length(fact)?.single()? != i64::from(len) {
+                return None;
+            }
+            Some(len)
+        };
+        match count(first) {
+            Some(n)
+                if n > 0
+                    && n as usize <= 512 / width
+                    && sites[1..].iter().all(|&s| count(s) == Some(n)) =>
+            {
+                Self::Inline(n)
+            }
+            _ => Self::Resizable,
         }
     }
 }

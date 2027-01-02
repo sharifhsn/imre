@@ -288,7 +288,16 @@ impl<'a> Selector<'a> {
                     Layout::Cell(ty)
                 }
             }
-            Some(Kind::List) => Layout::List(self.slot_type(root, Place::Element)?),
+            Some(Kind::List) => {
+                let item = self.slot_type(root, Place::Element)?;
+                let extent = crate::Extent::select(
+                    self.p,
+                    self.a,
+                    self.groups.members(root),
+                    self.types.list_width(item),
+                );
+                Layout::List(item, extent)
+            }
             Some(Kind::Set) => Layout::Set(self.slot_type(root, Place::Element)?),
             Some(Kind::Dict) => Layout::Dict(
                 self.slot_type(root, Place::Key)?,

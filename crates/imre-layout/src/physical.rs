@@ -44,7 +44,7 @@ impl Hint {
     pub(crate) fn for_source(source: &Layout) -> Self {
         match source {
             Layout::Range(Ty::WORD) => Self::WordRange,
-            Layout::List(_) | Layout::Tuple(_) | Layout::Argv => Self::Length,
+            Layout::List(..) | Layout::Tuple(_) | Layout::Argv => Self::Length,
             _ => Self::None,
         }
     }

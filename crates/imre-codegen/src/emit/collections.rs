@@ -3,7 +3,8 @@ use super::*;
 impl Emit<'_> {
     pub(super) fn length(&self, x: &View) -> ResultC<String> {
         Ok(match self.layout(x.ty) {
-            Layout::List(_) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
+            Layout::List(_, Extent::Inline(n)) => format!("INT64_C({n})"),
+            Layout::List(..) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
             Layout::DictView { .. } => format!("({})->n", self.view_table(x)),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
             Layout::Argv => "((word)im_argc)".into(),
@@ -68,14 +69,28 @@ impl Emit<'_> {
             }
             List | Set | Dict => {
                 match self.layout(dst.ty) {
-                    Layout::List(item) => {
+                    Layout::List(item, extent) => {
                         if !buffered {
-                            writeln!(out, " {v}=new_{id}({});", args.len()).unwrap();
+                            match extent {
+                                Extent::Inline(_) => {
+                                    let alloc = if abi::pointer_free(&self.p.types, *item) {
+                                        "atomic_heap"
+                                    } else {
+                                        "heap"
+                                    };
+                                    writeln!(out, " {v}={alloc}(sizeof(*{v}));").unwrap();
+                                }
+                                Extent::Resizable => {
+                                    writeln!(out, " {v}=new_{id}({});", args.len()).unwrap()
+                                }
+                            }
                         }
                         for (i, x) in args.iter().enumerate() {
                             writeln!(out, " {v}->data[{i}]={};", self.convert(x, *item)?).unwrap();
                         }
-                        writeln!(out, " {v}->n={};", args.len()).unwrap();
+                        if *extent == Extent::Resizable {
+                            writeln!(out, " {v}->n={};", args.len()).unwrap();
+                        }
                     }
                     Layout::Set(k) => {
                         writeln!(out, " {v}=new_{id}();").unwrap();
@@ -135,15 +150,16 @@ impl Emit<'_> {
                         );
                         return Ok(());
                     }
-                    Layout::List(elem) => {
+                    Layout::List(elem, _) => {
                         let index = self.as_index(&args[1])?;
                         let at = format!("i_{v}");
+                        let len = self.length(src())?;
                         use imre_layout::Bounds;
                         let position = match mode {
-                            Bounds::Checked => format!("checked_index({index},{s}->n)"),
+                            Bounds::Checked => format!("checked_index({index},{len})"),
                             Bounds::Forward => index,
-                            Bounds::FromEnd => format!("({index})+{s}->n"),
-                            Bounds::Either => format!("({index})<0?({index})+{s}->n:({index})"),
+                            Bounds::FromEnd => format!("({index})+{len}"),
+                            Bounds::Either => format!("({index})<0?({index})+{len}:({index})"),
                         };
                         writeln!(out, " word {at}={position};").unwrap();
                         let address = format!("{s}->data[{at}]");
@@ -206,7 +222,7 @@ impl Emit<'_> {
                             .ok_or("tuple projection out of range")?,
                         format!("{s}.a{i}"),
                     ),
-                    Layout::List(ty) => View::new(*ty, format!("{s}->data[{i}]")),
+                    Layout::List(ty, _) => View::new(*ty, format!("{s}->data[{i}]")),
                     _ => return Err("unexpected projection".into()),
                 };
                 self.convert(&x, dst.ty)?
@@ -254,11 +270,11 @@ impl Emit<'_> {
             ) => {
                 return self.affix(direction, x, needle, bounds, dst, out);
             }
-            (Layout::List(item), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
-            (Layout::List(item), Member::Append, [arg]) => {
+            (Layout::List(item, _), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
+            (Layout::List(item, _), Member::Append, [arg]) => {
                 writeln!(out, " append_{id}({s},{});", self.convert(arg, *item)?).unwrap();
             }
-            (Layout::List(item), Member::Pop, [] | [_]) => {
+            (Layout::List(item, _), Member::Pop, [] | [_]) => {
                 let at = if params.is_empty() {
                     "-1".into()
                 } else {
@@ -268,7 +284,7 @@ impl Emit<'_> {
                 writeln!(out, " {} {popped}=pop_{id}({s},{at});", t(*item)).unwrap();
                 return self.convert(&View::new(*item, popped), dst.ty);
             }
-            (Layout::List(_), Member::Clear, []) => {
+            (Layout::List(..), Member::Clear, []) => {
                 writeln!(out, " {s}->data=NULL; {s}->capacity=0; {s}->n=0;").unwrap();
             }
             (Layout::Set(key), Member::Add, [arg]) => {
@@ -277,7 +293,7 @@ impl Emit<'_> {
             (Layout::Set(_) | Layout::Dict(..), Member::Clear, []) => {
                 writeln!(out, " clear_{id}({s});").unwrap();
             }
-            (Layout::List(_), Member::Copy, []) => return self.construct(args, dst, out),
+            (Layout::List(..), Member::Copy, []) => return self.construct(args, dst, out),
             _ => return Err(format!("unsupported {m:?} on {:?}", self.layout(x.ty))),
         }
         Ok("0".into())

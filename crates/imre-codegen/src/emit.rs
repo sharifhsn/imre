@@ -208,11 +208,15 @@ impl<'a> Emit<'a> {
         {
             let v = space.owner.value;
             let ty = self.plan().ty(v);
-            let Layout::List(item) = self.layout(ty) else {
+            let Layout::List(item, extent) = self.layout(ty) else {
                 return Err(self.p.program.at(self.f, v, "invalid list buffer owner"));
             };
             let id = t(ty);
             let name = local(v);
+            if matches!(extent, Extent::Inline(_)) {
+                writeln!(out, " struct obj_{id} room_{name};").unwrap();
+                continue;
+            }
             let n = space.capacity;
             writeln!(
                 out,

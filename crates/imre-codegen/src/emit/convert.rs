@@ -135,7 +135,8 @@ impl Emit<'_> {
             Argv => "(im_argc!=0)".into(),
             Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => "true".into(),
             Tuple(ts) => (!ts.is_empty()).to_string(),
-            List(_) | Set(_) | Dict(..) => format!("(({s})->n!=0)"),
+            List(_, Extent::Inline(_)) => "true".into(),
+            List(..) | Set(_) | Dict(..) => format!("(({s})->n!=0)"),
             DictView { .. } => format!("({}!=0)", self.length(x)?),
             Range(ty) if *ty == Ty::WORD => {
                 format!("(({s}).step>0 ? ({s}).start<({s}).stop : ({s}).start>({s}).stop)")

@@ -105,7 +105,10 @@ fn a_single_integer_policy_connects_calls_fields_and_indexed_values() {
         let a = solve(&p, mode);
         let plan = imre_layout::lower(&p, &a).unwrap();
         let field = plan.slot(Place::Field(Class::new(0), p.names.find("data").unwrap()));
-        assert_eq!(plan.types.get(field), &Layout::List(ty));
+        assert_eq!(
+            plan.types.get(field),
+            &Layout::List(ty, imre_layout::Extent::Inline(1))
+        );
         let f = Func::new(3);
         let param = p.function(f).body.params(Body::ENTRY)[0];
         assert_eq!(plan.body(f).ty(param), ty);
@@ -139,7 +142,7 @@ fn aliases_choose_one_element_abi_even_with_different_ranges() {
     assert_eq!(arrays[0], arrays[1]);
     assert_eq!(
         *plan.types.get(arrays[0]),
-        imre_layout::Layout::List(imre_layout::Ty::INTEGER)
+        imre_layout::Layout::List(imre_layout::Ty::INTEGER, imre_layout::Extent::Inline(1))
     );
 }
 
@@ -1307,4 +1310,66 @@ fn resize_through_an_alias_keeps_subscript_and_unpack_checks() {
             );
         }
     }
+}
+
+#[test]
+fn inline_payloads_require_one_invariant_extent_for_the_entire_group() {
+    use imre_layout::{Action, Extent, Layout, Ty};
+    for (src, expected) in [
+        (
+            "def read(a): return a[1]\nx=[4,5]\ny=[7,8]\nprint(read(x),read(y))",
+            Extent::Inline(2),
+        ),
+        (
+            "def read(a): return a[1]\nx=[4,5]\ny=[7,8,9]\nprint(read(x),read(y))",
+            Extent::Resizable,
+        ),
+        (
+            "def read(a): return a[1]\nx=[4,5]\ny=[7,8]\nprint(read(x),read(y))\nx.append(6)",
+            Extent::Resizable,
+        ),
+        (
+            "def read(a): return a[1]\nx=[4,5]\ny=list(range(2))\nprint(read(x),read(y))",
+            Extent::Resizable,
+        ),
+    ] {
+        let p = program(src);
+        let a = solve(&p, Integers::Python);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let mut seen = 0;
+        for inst in plan
+            .body(Program::ENTRY)
+            .values
+            .iter()
+            .flatten()
+            .filter(|i| matches!(i.action, Action::List))
+        {
+            assert_eq!(plan.types.get(inst.ty), &Layout::List(Ty::WORD, expected));
+            seen += 1;
+        }
+        assert_ne!(seen, 0);
+    }
+    let p = program("a=[4,5]\nb=[4,5,6]");
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let too_small = plan
+        .types
+        .lookup(&Layout::List(Ty::WORD, Extent::Inline(2)))
+        .unwrap();
+    let b = plan.bodies[0]
+        .as_mut()
+        .unwrap()
+        .values
+        .iter_mut()
+        .flatten()
+        .filter(|i| matches!(i.action, Action::List))
+        .nth(1)
+        .unwrap();
+    b.ty = too_small;
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("invariant literal shape")
+    );
 }

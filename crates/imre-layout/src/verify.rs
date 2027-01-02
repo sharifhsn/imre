@@ -81,6 +81,28 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         }
                     }
                     let site = imre_analysis::Site::new(f, v);
+                    if let Layout::List(item, shape @ crate::Extent::Inline(n)) =
+                        p.types.get(inst.ty)
+                    {
+                        // A selected alias may refer to multiple definitions.
+                        // Check the common length at every use and recheck
+                        // each allocating instruction against its own proof.
+                        let fact = frame.fact(v);
+                        if (fact.kind() == Some(Kind::List)
+                            && a.stable_length(fact).and_then(|x| x.single())
+                                != Some(i64::from(*n)))
+                            || (matches!(inst.action, Action::List)
+                                && *shape
+                                    != crate::Extent::select(
+                                        p.program,
+                                        a,
+                                        &[site],
+                                        p.types.list_width(*item),
+                                    ))
+                        {
+                            return Err(err("inline list lacks an invariant literal shape".into()));
+                        }
+                    }
                     if (inst.allocation == crate::Allocation::Buffer)
                         != p.buffers.contains_key(&site)
                         || p.buffers
@@ -125,7 +147,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     && (inst.evidence != Evidence::Proven
                                         || !matches!(
                                             p.types.get(plan.ty(args[0])),
-                                            Layout::List(_)
+                                            Layout::List(..)
                                         )
                                         || !plan.ty(args[1]).small()
                                         || *mode
@@ -145,7 +167,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     && (inst.evidence != Evidence::Proven
                                         || !matches!(
                                             p.types.get(plan.ty(args[0])),
-                                            Layout::List(_) | Layout::Tuple(_)
+                                            Layout::List(..) | Layout::Tuple(_)
                                         )
                                         || a.stable_length(frame.fact(args[0]))
                                             .and_then(|n| n.single())
@@ -503,15 +525,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 p.types.get(plan.ty(args[0])),
                                 p.types.get(inst.ty),
                             ) {
-                                (Section::List, Op::Index, Layout::List(_), Layout::List(_))
-                                | (Section::Arguments, Op::Index, Layout::Argv, Layout::List(_))
+                                (Section::List, Op::Index, Layout::List(..), Layout::List(..))
+                                | (Section::Arguments, Op::Index, Layout::Argv, Layout::List(..))
                                 | (Section::Span { .. }, Op::Index, Layout::Text, Layout::Text)
                                 | (Section::Span { .. }, Op::Index, Layout::Bytes, Layout::Bytes)
-                                | (Section::Replace, Op::SetIndex, Layout::List(_), Layout::None)
+                                | (
+                                    Section::Replace,
+                                    Op::SetIndex,
+                                    Layout::List(..),
+                                    Layout::None,
+                                )
                                 | (
                                     Section::Delete,
                                     Op::DeleteIndex,
-                                    Layout::List(_),
+                                    Layout::List(..),
                                     Layout::None,
                                 )
                                 | (
@@ -659,12 +686,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             if !valid || action.in_place() && inst.ty != plan.ty(args[0]) {
                                 return Err(err("invalid sequence action or alias".into()));
                             }
-                            let Layout::List(dest) = p.types.get(inst.ty) else {
+                            let Layout::List(dest, _) = p.types.get(inst.ty) else {
                                 return Err(err("sequence must produce a list".into()));
                             };
                             for (i, &arg) in args.iter().enumerate() {
                                 if action.both() || i == action.source() {
-                                    let Layout::List(item) = p.types.get(plan.ty(arg)) else {
+                                    let Layout::List(item, _) = p.types.get(plan.ty(arg)) else {
                                         return Err(err("expected list payload".into()));
                                     };
                                     if *item != Ty::ERASED {
@@ -677,7 +704,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         }
                         Action::ListBuilder(hint) => {
                             if body.op(v) != Op::ListBuilder
-                                || !matches!(p.types.get(inst.ty), Layout::List(_))
+                                || !matches!(p.types.get(inst.ty), Layout::List(..))
                                 || *hint != crate::Hint::for_source(p.types.get(plan.ty(args[0])))
                             {
                                 return Err(err("invalid list construction hint".into()));

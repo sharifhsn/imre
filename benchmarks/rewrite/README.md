@@ -923,3 +923,50 @@ same digest, and reached 303 of 12,216 functions. Peak RSS moved from
 185,218 to 185,410 KiB. Analysis moved from 1,324 to 1,367 ms.
 Other compiler work ran on separate cores, so treat these times as
 exploratory. No Black formatting speed is implied.
+
+## Compact alternatives and integer sets
+
+One inline alternative plus a thin out-of-line list reduced both
+`Choices<Kind>` and `Choices<Site>` from 24 to 16 bytes on LP64.
+This returns `Fact` to 88 bytes with the extra numeric domain. Subset
+replay does no allocation. The [Black graph check](black-compact.json)
+compared 8 pairs on CPU 4, including the exact dump, diagnostics,
+standard library and dependency tree. Both dumps matched. Median peak
+RSS was 185,372 versus 184,902 KiB. Analysis time moved from 1,309
+to 1,373 ms, with substantial run-to-run variation. Faster analysis
+wall time is unproven.
+
+Using the Black Callgrind procedure above with `--stdlib "$STDLIB"`,
+one process per version pinned to CPUs 0 and 1 respectively, yielded
+the following inclusive guest instruction counts. The same 875
+diagnostics and transfer counts were observed. Rows overlap.
+
+| Scope | Binary64 baseline | Compact |
+| --- | ---: | ---: |
+| Command | 16,682,922,261 | 16,656,220,174 |
+| Solver | 6,187,509,323 | 6,160,273,104 |
+| Fact join | 568,226,334 | 544,794,483 |
+| Kind join | 58,649,937 | 41,571,656 |
+| Site join | 28,192,196 | 18,868,854 |
+
+For Go, repeat the binary64 experiment with those builds as
+`--previous`, using 12 rounds on [CPU 4](go-packed) and 18
+on [CPU 3](go-packed-cpu3) with `--skip-instructions` on the latter.
+The table stores full signed keys, tracking membership of zero in the
+header. All 60 candidate trials produced 3162. Process wall medians in ms.
+
+| CPU | Policy | Prior | Packed | Codon | Wins vs prior | Wins vs Codon |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | Python | 951.89 | 920.87 | 966.87 | 12/12 | 12/12 |
+| 3 | Python | 1303.90 | 1284.69 | 1382.03 | 11/18 | 14/18 |
+| 4 | wrap64 | 900.61 | 878.24 | 958.84 | 8/12 | 9/12 |
+| 3 | wrap64 | 1251.98 | 1228.23 | 1352.20 | 13/18 | 16/18 |
+
+The in-program wins against Codon matched the process counts, 26/30
+for default and 25/30 for wrapping. Guest instructions fell from
+4,285,620,244 to 4,074,808,147 and from 3,789,017,578 to 3,600,594,230
+respectively. RSS probes were 2,176 and 2,048 KiB on each CPU.
+Executable sizes stayed at 35,352 and 30,048 bytes. The CPU 4 trials
+overlapped compiler profiles on separate cores. The CPU 3 repetition
+used the same compiler, after the profiles finished. Compare only within
+each interleaved experiment.

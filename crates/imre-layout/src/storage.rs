@@ -249,3 +249,56 @@ pub enum Conversion {
     CheckedAbsent,
     Dispatch,
 }
+
+/// A probe is an equality query, never an assignment into the table.
+/// Lossy key conversion would alias unrelated values or raise on a miss.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Direct,
+    Promote,
+    Boolean,
+    Word,
+    IntegralFloat,
+    Miss,
+}
+impl Ty {
+    pub fn probe(self, needle: Self) -> Option<Probe> {
+        use Probe::*;
+        let scalar = |t: Ty| t.numeric() || t.span() || t == Ty::NONE;
+        match (self, needle) {
+            (table, key) if table == key => Some(Direct),
+            (Self::BOOL, key) if key.numeric() => Some(Boolean),
+            (Self::WORD, Self::INTEGER) => Some(Word),
+            (table, Self::FLOAT) if table.integer() => Some(IntegralFloat),
+            (table, key) if table.integer() && key.integer() => Some(Promote),
+            (table, key)
+                if scalar(key)
+                    && (table == Self::ERASED
+                        || table.span()
+                        || (table.integer() && !key.numeric())) =>
+            {
+                Some(Miss)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Occupancy is part of the storage plan. The implicit zero bucket has
+/// no address and is only legal for a set, never a dictionary value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Occupancy {
+    Flag,
+    ZeroWithSideBit,
+}
+
+impl Layout {
+    pub fn table(&self) -> Option<(Ty, Option<Ty>, Occupancy)> {
+        Some(match *self {
+            Self::Set(Ty::WORD) => (Ty::WORD, None, Occupancy::ZeroWithSideBit),
+            Self::Set(key) => (key, None, Occupancy::Flag),
+            Self::Dict(key, value) => (key, Some(value), Occupancy::Flag),
+            _ => return None,
+        })
+    }
+}

@@ -1,5 +1,6 @@
 use crate::Interval;
 use imre_ir::{Builtin, Class, Func, Symbol, Value};
+use thin_vec::ThinVec;
 
 /// The common case is one inline ID. Exact alternatives never turn into
 /// bottom on overflow. Once widened, a set remains unknown until invalidated.
@@ -8,7 +9,8 @@ pub enum Choices<T> {
     #[default]
     Empty,
     One(T),
-    Many(Box<[T]>),
+    /// Sorted and unique. Keep length and capacity out of the inline case.
+    Many(ThinVec<T>),
     Unknown,
 }
 
@@ -40,20 +42,31 @@ impl<T: Copy + Ord> Choices<T> {
             *self = other.clone();
             return true;
         }
-        let old = self.as_slice().unwrap();
-        let mut new = old.to_vec();
-        new.extend_from_slice(other.as_slice().unwrap());
-        new.sort_unstable();
-        new.dedup();
-        if new.len() == old.len() {
-            return false;
+        // Subscription replay commonly delivers a subset. Do not copy,
+        // allocate or sort on that path. Choices are bounded and sorted.
+        let mut changed = false;
+        for &id in other.as_slice().unwrap() {
+            let ids = self.as_slice().unwrap();
+            let Err(pos) = ids.binary_search(&id) else {
+                continue;
+            };
+            if ids.len() == 16 {
+                *self = Self::Unknown;
+                return true;
+            }
+            match self {
+                Self::One(prev) => {
+                    let mut both = ThinVec::with_capacity(2);
+                    both.push(*prev);
+                    both.insert(pos, id);
+                    *self = Self::Many(both);
+                }
+                Self::Many(xs) => xs.insert(pos, id),
+                _ => unreachable!(),
+            }
+            changed = true;
         }
-        *self = if new.len() > 16 {
-            Self::Unknown
-        } else {
-            Self::Many(new.into())
-        };
-        true
+        changed
     }
 
     pub fn filtered(&self, test: impl Fn(T) -> bool) -> Self {

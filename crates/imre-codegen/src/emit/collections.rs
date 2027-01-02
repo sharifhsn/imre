@@ -147,9 +147,9 @@ impl Emit<'_> {
                         }
                     }
                     Layout::Dict(k, val) => {
-                        let key = self.convert(&args[1], *k)?;
                         let tab = t(src().ty);
                         if let Some(value) = args.get(2) {
+                            let key = self.convert(&args[1], *k)?;
                             writeln!(
                                 out,
                                 " insert_{tab}({s},{key},{});",
@@ -159,7 +159,8 @@ impl Emit<'_> {
                             "0".into()
                         } else {
                             let loc = format!("ix_{v}");
-                            writeln!(out," word {loc}=find_{tab}({s},{key}); if ({loc}<0) fail(\"KeyError\",\"missing key\");").unwrap();
+                            let lookup = self.probe(src(), *k, &args[1])?;
+                            writeln!(out," word {loc}={lookup}; if ({loc}<0) fail(\"KeyError\",\"missing key\");").unwrap();
                             self.convert(
                                 &View::new(*val, format!("{s}->entries[{loc}].value")),
                                 dst.ty,
@@ -262,6 +263,42 @@ impl Emit<'_> {
         Ok("0".into())
     }
 
+    fn probe(&self, container: &View, stored: Ty, query: &View) -> ResultC<String> {
+        self.each(query, |q| {
+            let x = &q.code;
+            let find = |arg: &str| format!("find_{}({},{arg})", t(container.ty), container.code);
+            let guarded = |test: String, arg: &str| format!("(({test})?{}:-1)", find(arg));
+            let plan = stored.probe(q.ty).ok_or_else(|| {
+                format!(
+                    "unsupported table query {:?} for {:?}",
+                    self.layout(q.ty),
+                    self.layout(stored)
+                )
+            })?;
+            Ok(match plan {
+                Probe::Direct => find(x),
+                Probe::Miss => "-1".into(),
+                Probe::Promote => find(&self.as_int(q, stored)?),
+                Probe::Word => guarded(format!("!({x}).z"), &format!("({x}).w")),
+                Probe::Boolean => match q.ty {
+                    Ty::INTEGER => {
+                        guarded(format!("!({x}).z && (bits)({x}).w<=1"), &format!("({x}).w"))
+                    }
+                    Ty::FLOAT => guarded(format!("({x})==0.0 || ({x})==1.0"), x),
+                    _ => guarded(format!("(bits)({x})<=1"), x),
+                },
+                Probe::IntegralFloat if stored == Ty::INTEGER => guarded(
+                    format!("isfinite({x}) && trunc({x})==({x})"),
+                    &format!("int_float({x})"),
+                ),
+                Probe::IntegralFloat => guarded(
+                    format!("-0x1p63<=({x}) && ({x})<0x1p63 && trunc({x})==({x})"),
+                    &format!("(word)({x})"),
+                ),
+            })
+        })
+    }
+
     pub(super) fn contains(&self, key: &View, container: &View) -> ResultC<String> {
         match self.layout(container.ty) {
             Layout::Text | Layout::Bytes if key.ty == container.ty => {
@@ -288,12 +325,9 @@ impl Emit<'_> {
                 };
                 Ok(format!(r#"(fail("TypeError","{message}"),false)"#))
             }
-            Layout::Dict(k, _) | Layout::Set(k) => Ok(format!(
-                "(find_{}({},{})>=0)",
-                t(container.ty),
-                container.code,
-                self.convert(key, *k)?
-            )),
+            Layout::Dict(k, _) | Layout::Set(k) => {
+                Ok(format!("({}>=0)", self.probe(container, *k, key)?))
+            }
             _ => Err(format!(
                 "unsupported membership test on {:?}",
                 self.layout(container.ty)

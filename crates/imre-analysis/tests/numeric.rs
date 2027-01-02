@@ -226,3 +226,31 @@ fn every_predicted_integer_encloses_each_floating_corner_and_interior_pair() {
     }
     assert!(proved > 1000 && rejected > 100);
 }
+
+#[test]
+fn alternatives_are_canonical_and_unchanged_on_subset_replay() {
+    let mut a = Choices::Empty;
+    for i in (0..16).rev() {
+        assert!(a.join(&Choices::One(i)));
+    }
+    let mut b = Choices::Empty;
+    for i in (0..16).step_by(2) {
+        b.join(&Choices::One(i));
+    }
+    let ptr = a.as_slice().unwrap().as_ptr();
+    assert!(!a.join(&b));
+    assert_eq!(ptr, a.as_slice().unwrap().as_ptr());
+    assert_eq!(a.filtered(|i| i % 2 == 0), b);
+    assert!(b.join(&a));
+    assert_eq!(a, b);
+    assert!(b.join(&Choices::One(16)));
+    assert_eq!(b, Choices::Unknown);
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn single_site_and_kind_fit_in_two_words_each() {
+    assert!(size_of::<Choices<Site>>() <= 16);
+    assert!(size_of::<Choices<Kind>>() <= 16);
+    assert!(size_of::<Fact>() <= 88);
+}

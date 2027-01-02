@@ -24,6 +24,85 @@ def lines(*rows):
 
 
 SAME = {
+    "table-order-independent": """
+        def update(s,n):
+            if n%2: s.add(0)
+            for i in range(1000):
+                k=(i*241+n)%1171
+                if i%4==0: s.add(-k)
+                s.add(k)
+                s.add(k*4294967296)
+            s.add(-9223372036854775807-1)
+        def check(s):
+            n=0
+            for i in range(-1199,1199):
+                if i in s: n+=1
+                if i*4294967296 in s: n+=2
+                if i*1048576 in s: n+=3
+            print(len(s),n,0 in s,-9223372036854775807-1 in s,-2 in s)
+        a=set()
+        b=a
+        for j in range(7):
+            update(b,j)
+            check(a)
+            if j%3: a.clear()
+            check(b)
+    """,
+    "table-float-miss": """
+        s={1,3,9223372036854775807}
+        for x in [1e300,9223372036854775808.0,3.0,0.0,1.25]:
+            print(x in s)
+    """,
+    "table-checked-probe": """
+        a = {0, 1, 7}
+        b = {0: 1, 1: 2, 7: 3}
+        def check(x):
+            print(x in a, x not in b)
+        for x in [-1,0,1,2,7]:
+            check(x)
+        print(True in a,False in a,1.0 in a,-0.0 in a,0.7 in a)
+        print(b[True], b[False], b[7.0])
+        print(1e300 in a, 1e999 in b, (1e999-1e999) in b)
+        print("0" in b, b'q' in a, None not in a)
+    """,
+    "table-bool-probe": """
+        a = {True,False}
+        b = {False: "no",True:"yes"}
+        for x in [0,1,2,-1]:
+            print(x in a, x in b)
+        print(0.0 in a,1.0 in a,2.0 in a,-1.0 in a,b[1],b[0])
+    """,
+    "table-used-zero": """
+        def fill(s):
+            s.add(0)
+            s.add(0)
+            print(len(s),0 in s,1 in s)
+            for i in range(-257,258):
+                s.add(i * 1048576)
+            for x in [9223372036854775807,-9223372036854775807-1, -1, 0, 1]:
+                s.add(x)
+            print(len(s), 0 in s, -1 in s, -9223372036854775807-1 in s)
+            n=0
+            for j in range(-400,401):
+                n+=j*1048576 in s
+            print(n)
+            s.clear()
+            print(len(s), 0 in s,-1 in s)
+        s=set()
+        fill(s)
+        fill(s)
+        s.add(5)
+        print(0 in s, 5 in s,len(s))
+    """,
+    "table-zero-member": """
+        s = {0}
+        s.clear()
+        s.add(0)
+        print(len(s),1 in s, -1 in s, 0 in s)
+        s.clear()
+        print(1 in s,0 in s,len(s))
+        print(None in s,"x" in s)
+    """,
     "float-amplitude": """
         import random
         class Sample:
@@ -2067,6 +2146,28 @@ def signed_order():
 
 
 CASES = {
+    "table-float-wide": (
+        """
+        keys={2**99,-2**63,0}
+        print(float(2**99) in keys, 6.338253001141147e29 in keys, -9223372036854775808.0 in keys)
+        """,
+        (),
+        lines((True, False, True)),
+    ),
+    "table-huge-probe": (
+        """
+        s={0,1}
+        m={0:"zero",1:"one"}
+        def present(n):
+            print(n in s, n in m, n not in s)
+        present(1<<200)
+        present(-(1<<200))
+        present((1<<200)+1)
+        present(-1)
+        """,
+        (),
+        lines(*([(True, True, False)] * 3 + [(False, False, True)])),
+    ),
     "float-crossing": (
         """
         def conv(x):

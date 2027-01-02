@@ -1,0 +1,193 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "0fb04e929b6bc130b663211fe7b6266ad755d5e5b23eb046d3a1da9d13a306ca",
+    "after": "a18b0ad58d46be0698ce6aa2bf651fe990947182b7a05020134f9245204a3bdd"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=303/12216 blocks=768 calls=1830 slots=10279 issues=875",
+      "diagnostics": "3b6133278c2fcf8c575320e39b6d0a624b3f2ad84a45591b3d140de295399fba",
+      "dump": "57bd6d373a5f114181d6fbe5fccb0962e10b1ae862ecbb4425b5f0f6f1e37da0",
+      "dump_bytes": 56539238,
+      "statistics": "{ transfers: 1512, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 40153, subscriptions: 30594, widenings: 13, peak_queue: 214 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=303/12216 blocks=768 calls=1830 slots=10279 issues=875",
+      "diagnostics": "3b6133278c2fcf8c575320e39b6d0a624b3f2ad84a45591b3d140de295399fba",
+      "dump": "57bd6d373a5f114181d6fbe5fccb0962e10b1ae862ecbb4425b5f0f6f1e37da0",
+      "dump_bytes": 56539238,
+      "statistics": "{ transfers: 1512, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 40153, subscriptions: 30594, widenings: 13, peak_queue: 214 }"
+    }
+  },
+  "rounds": [
+    {
+      "before": {
+        "frontend_us": 1973422,
+        "verify_us": 408443,
+        "analysis_us": 1390191,
+        "graph_rss_kib": 185584,
+        "wall_ns": 4070256737
+      },
+      "after": {
+        "frontend_us": 1948890,
+        "verify_us": 421614,
+        "analysis_us": 1578507,
+        "graph_rss_kib": 185060,
+        "wall_ns": 4074332496
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1825468,
+        "verify_us": 363619,
+        "analysis_us": 1379104,
+        "graph_rss_kib": 184616,
+        "wall_ns": 3708601283
+      },
+      "before": {
+        "frontend_us": 1952029,
+        "verify_us": 506102,
+        "analysis_us": 1283670,
+        "graph_rss_kib": 185476,
+        "wall_ns": 3877797862
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 1949293,
+        "verify_us": 352656,
+        "analysis_us": 1341579,
+        "graph_rss_kib": 185528,
+        "wall_ns": 3767549566
+      },
+      "after": {
+        "frontend_us": 1948311,
+        "verify_us": 412032,
+        "analysis_us": 1365963,
+        "graph_rss_kib": 184916,
+        "wall_ns": 3848256060
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1785828,
+        "verify_us": 354070,
+        "analysis_us": 1395229,
+        "graph_rss_kib": 185224,
+        "wall_ns": 3655189201
+      },
+      "before": {
+        "frontend_us": 1711361,
+        "verify_us": 373834,
+        "analysis_us": 1232837,
+        "graph_rss_kib": 185492,
+        "wall_ns": 3438692862
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 1840655,
+        "verify_us": 356550,
+        "analysis_us": 1386918,
+        "graph_rss_kib": 185020,
+        "wall_ns": 3710657478
+      },
+      "after": {
+        "frontend_us": 1865823,
+        "verify_us": 356547,
+        "analysis_us": 1490492,
+        "graph_rss_kib": 184676,
+        "wall_ns": 3839365798
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1862611,
+        "verify_us": 374718,
+        "analysis_us": 1345462,
+        "graph_rss_kib": 184780,
+        "wall_ns": 3720727023
+      },
+      "before": {
+        "frontend_us": 1758690,
+        "verify_us": 347355,
+        "analysis_us": 1278623,
+        "graph_rss_kib": 185008,
+        "wall_ns": 3507548166
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 1691686,
+        "verify_us": 353851,
+        "analysis_us": 1334858,
+        "graph_rss_kib": 185268,
+        "wall_ns": 3505386178
+      },
+      "after": {
+        "frontend_us": 1765492,
+        "verify_us": 354902,
+        "analysis_us": 1364904,
+        "graph_rss_kib": 185240,
+        "wall_ns": 3618049800
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1747781,
+        "verify_us": 364804,
+        "analysis_us": 1282733,
+        "graph_rss_kib": 184888,
+        "wall_ns": 3521870338
+      },
+      "before": {
+        "frontend_us": 1762861,
+        "verify_us": 347289,
+        "analysis_us": 1260884,
+        "graph_rss_kib": 184896,
+        "wall_ns": 3489083374
+      }
+    }
+  ],
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "medians": {
+    "before": {
+      "frontend_us": 1801758.0,
+      "verify_us": 355200.5,
+      "analysis_us": 1309264.0,
+      "graph_rss_kib": 185372.0,
+      "wall_ns": 3609102822.0
+    },
+    "after": {
+      "frontend_us": 1844039.5,
+      "verify_us": 364211.5,
+      "analysis_us": 1372533.5,
+      "graph_rss_kib": 184902.0,
+      "wall_ns": 3714664153.0
+    }
+  },
+  "equivalent": true
+}

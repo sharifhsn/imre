@@ -724,3 +724,28 @@ every wide operation. A word cannot equal a wide number. Ordering those
 two needs the wide sign. Two distinct wide allocations can compare equal.
 A shared immutable payload has identical value, and both word lanes are
 zero. Test both orders and both equal and unequal payload addresses.
+
+## Alternatives and table occupancy
+
+[ty 31168](https://github.com/astral-sh/ruff/pull/31168) measures
+the trade of an extra allocation at length two for a smaller inline
+definition list. Imre already stored a single alternative inline. Its
+extra word came from a fat slice pointer. Use the same
+[ThinVec](https://github.com/mozilla/thin-vec/pull/33) dependency as
+ty. Preserve sorted, unique alternatives on insertion and leave a
+subset join untouched. The benchmark retains the complete dump check.
+
+[LLVM 258161](https://github.com/llvm/llvm-project/pull/258161) weighs
+the instruction cost of compact occupancy metadata against its footprint.
+[Hashbrown 305](https://github.com/rust-lang/hashbrown/pull/305)
+finds many empty lookups. [CPython 158899](https://github.com/python/cpython/pull/158899)
+was closed after a microbenchmark improvement failed to transfer to
+applications. Check the whole workload. For a word set, zero in a
+bucket can indicate vacancy if the membership of the actual zero is
+stored separately. No user key is reserved. A set containing just zero
+can have a null backing allocation. Fast negative queries and clear
+must both handle that state. A generic table probe checks equality
+eligibility before key conversion. A huge integer cannot match a word,
+a fractional float cannot match an integer, and only zero and one
+can match a boolean. This also avoids turning a miss into a conversion
+exception.

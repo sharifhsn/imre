@@ -278,8 +278,7 @@ impl Modules {
                     out.push_str("};\n");
                 }
                 List(item) => list(out, &id, &t(*item), pointer_free(&p.types, *item)),
-                Set(item) => table(out, &id, *item, Option::None)?,
-                Dict(k, v) => table(out, &id, *k, Some(*v))?,
+                layout @ (Set(_) | Dict(..)) => table(out, &id, layout)?,
                 _ => (),
             }
         }
@@ -350,9 +349,27 @@ static inline {item} pop_{id}({id} r,word i) {{
     .unwrap();
 }
 
-/// Open addressing for integer and immutable span keys. A distinct occupancy bit
-/// keeps every bit pattern available, including zero and INT64_MIN.
-fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
+/// Open addressing for integer and immutable span keys. The key domain
+/// always includes zero and every other bit pattern of a signed word.
+fn table(out: &mut String, id: &str, layout: &Layout) -> ResultC<()> {
+    let (key, item, occupancy) = layout.table().ok_or("expected table")?;
+    // A zero in a packed bucket marks an empty bucket. The real zero
+    // has one separate membership bit. It never needs probing or moving.
+    let packed = occupancy == Occupancy::ZeroWithSideBit;
+    let (meta, flag, used, mark) = if packed {
+        ("bool has_zero;", "", "key", "")
+    } else {
+        ("", "bool used;", "used", "r->entries[i].used=true;")
+    };
+    let (special_find, special_add, special_clear) = if packed {
+        (
+            "if (!key) return r->has_zero ? r->cap : -1; if (!r->cap) return -1;",
+            "if (!key) { if (!r->has_zero) { r->has_zero=true; ++r->n; } return; }",
+            "r->has_zero=false;",
+        )
+    } else {
+        ("if (!r->n) return -1;", "", "")
+    };
     if !key.integer() && !key.span() && key != Ty::ERASED {
         return Err("unsupported table key layout".into());
     }
@@ -379,8 +396,8 @@ fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
     writeln!(
         out,
         r#"
-struct entry_{id} {{ {k} key; {field} bool used; }};
-struct obj_{id} {{ word n, cap; struct entry_{id} *entries; }};
+struct entry_{id} {{ {k} key; {field} {flag} }};
+struct obj_{id} {{ word n, cap; struct entry_{id} *entries; {meta} }};
 static inline {id} new_{id}(void) {{ return heap(sizeof(struct obj_{id})); }}
 static inline word locate_{id}({id} r, {k} key) {{
     bits mask=(bits)r->cap-1;
@@ -390,13 +407,13 @@ static inline word locate_{id}({id} r, {k} key) {{
     h^=h>>33;
     for (bits i=h&mask;;i=(i+1)&mask) {{
         struct entry_{id} *e=&r->entries[i];
-        if (!e->used || ({eq})) return (word)i;
+        if (!e->{used} || ({eq})) return (word)i;
     }}
 }}
 static inline word find_{id}({id} r, {k} key) {{
-    if (!r->n) return -1;
+    {special_find}
     word i=locate_{id}(r,key);
-    return r->entries[i].used ? i : -1;
+    return r->entries[i].{used} ? i : -1;
 }}
 static void grow_{id}({id} r) {{
     word old=r->cap;
@@ -406,24 +423,26 @@ static void grow_{id}({id} r) {{
     size_t bytes=bytes_for(r->cap,sizeof(*entries));
     r->entries={alloc};
     for (word j=0;j<old;j++) {{
-        if (entries[j].used) {{
+        if (entries[j].{used}) {{
             word i=locate_{id}(r,entries[j].key);
             r->entries[i]=entries[j];
         }}
     }}
 }}
 static inline void insert_{id}({id} r,{k} key{input}) {{
+    {special_add}
     if (r->n>=r->cap-r->cap/3) grow_{id}(r);
     word i=locate_{id}(r,key);
-    if (!r->entries[i].used) {{
+    if (!r->entries[i].{used}) {{
         r->n++;
         r->entries[i].key=key;
-        r->entries[i].used=true;
+        {mark}
     }}
     {store}
 }}
 static inline void clear_{id}({id} r) {{
-    if (r->n) memset(r->entries,0,(size_t)r->cap*sizeof(*r->entries));
+    {special_clear}
+    if (r->n && r->cap) memset(r->entries,0,(size_t)r->cap*sizeof(*r->entries));
     r->n=0;
 }}"#
     )

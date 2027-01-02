@@ -1,0 +1,193 @@
+{
+  "case": "go",
+  "policy": "python",
+  "expected": "3162",
+  "cpu": [
+    4
+  ],
+  "source": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+  "args": [],
+  "compiler": "115e09b210a3aa18188010af1cdf6f97c7c99273d3b6459c2637d4401dfd2346",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 35352,
+    "sha256": "e1b06eae7918287cb6439148b2278424986828b829de0089483a6e1ff59605fb",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 44,
+      "GC_malloc_atomic": 10,
+      "GC_realloc": 9,
+      "__gmpz_init": 14,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.9,
+    "user_s": 0.89,
+    "sys_s": 0.0,
+    "peak_kib": 2176
+  },
+  "baseline": "f34c0ae4f5f2945b09bc1a36561ceaff29e1fa71468517c1d43083d17034c5ce",
+  "codon": "fd33881a63a43bda5de7693bb745f002f0635995b1695dca6f7314369039f978",
+  "median": {
+    "wall_ns": {
+      "candidate": 920874049.0,
+      "baseline": 951893537.0,
+      "codon": 966867785.5
+    },
+    "execution_ns": {
+      "candidate": 917945027.5,
+      "baseline": 948441267.0,
+      "codon": 958222508.5
+    }
+  },
+  "profile": {
+    "instructions": 4074808147,
+    "observed_calls": {
+      "GC_malloc": 323201,
+      "GC_malloc_atomic": 232461,
+      "GC_malloc_kind": 678664,
+      "GC_realloc": 123000
+    },
+    "top_self": [
+      [
+        "im_fn_23",
+        1315425103
+      ],
+      [
+        "im_fn_20",
+        604311277
+      ],
+      [
+        "im_fn_21",
+        305885392
+      ],
+      [
+        "draw32",
+        278767785
+      ],
+      [
+        "insert_t23",
+        230996709
+      ],
+      [
+        "main",
+        142520939
+      ],
+      [
+        "im_fn_26",
+        121897011
+      ],
+      [
+        "im_fn_34",
+        120369216
+      ],
+      [
+        "0x000000000000f230",
+        103535503
+      ],
+      [
+        "im_fn_40",
+        78770764
+      ]
+    ],
+    "physical_methods": {
+      "Board.move": {
+        "symbol": "im_fn_20",
+        "static_instructions": 335,
+        "instructions": 604311277,
+        "executed_opcodes": {
+          "add": 18955812,
+          "and": 17187482,
+          "call": 6684891,
+          "cmovne": 2201293,
+          "cmp": 33239951,
+          "cmpb": 36203507,
+          "cmpq": 2130816,
+          "dec": 6318423,
+          "inc": 15120427,
+          "jae": 14986189,
+          "je": 50430269,
+          "jge": 7523201,
+          "jle": 2130816,
+          "jmp": 4718577,
+          "jne": 23757632,
+          "jno": 5405485,
+          "jo": 8077201,
+          "lea": 6392448,
+          "mov": 213022963,
+          "movb": 17492309,
+          "movl": 2130816,
+          "movq": 4248532,
+          "movups": 2130816,
+          "movzbl": 8673770,
+          "neg": 2201293,
+          "or": 1697853,
+          "pop": 13207758,
+          "push": 13207758,
+          "sar": 14986189,
+          "sub": 2201293,
+          "test": 27757273,
+          "xor": 17757418,
+          "xorps": 2130816
+        },
+        "integer_call_sites": 6,
+        "integer_calls": 0
+      },
+      "Board.useful": {
+        "symbol": "im_fn_23",
+        "static_instructions": 335,
+        "instructions": 1315425103,
+        "executed_opcodes": {
+          "add": 28526578,
+          "and": 19626197,
+          "call": 325088,
+          "cmove": 1254488,
+          "cmovle": 3585694,
+          "cmp": 91548980,
+          "cmpb": 103883364,
+          "cmpq": 9196567,
+          "data16": 3128111,
+          "dec": 13252433,
+          "imul": 3128111,
+          "inc": 22598205,
+          "incq": 1102293,
+          "jae": 12205838,
+          "je": 167858754,
+          "jge": 10580133,
+          "jle": 3128111,
+          "jmp": 8272052,
+          "jne": 71886737,
+          "jns": 4248,
+          "jo": 16073938,
+          "lea": 14420818,
+          "mov": 407082347,
+          "movabs": 3128111,
+          "movb": 15309884,
+          "movq": 10124322,
+          "movups": 20742248,
+          "nopl": 10124322,
+          "nopw": 3585694,
+          "pop": 35697696,
+          "push": 35697696,
+          "ret": 5949616,
+          "sar": 12205838,
+          "sete": 5185562,
+          "setne": 5185562,
+          "shr": 6256222,
+          "sub": 7204104,
+          "test": 71060654,
+          "xor": 55298487
+        },
+        "integer_call_sites": 2,
+        "integer_calls": 0
+      }
+    }
+  }
+}

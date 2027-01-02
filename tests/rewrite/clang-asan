@@ -1,0 +1,20 @@
+#!/bin/sh
+# Linux test binaries only. Use with the harness's --ubsan option.
+# Link with the same Clang runtime as the compiler instrumenting this TU.
+set -eu
+compiler=${IMRE_SAN_CLANG:-clang}
+for option in "$@"; do
+    case "$option" in
+        -c|-E|-S|-###|--version|-dumpmachine)
+            exec "$compiler" -fsanitize=address -fno-omit-frame-pointer "$@"
+            ;;
+    esac
+done
+runtime=$("$compiler" --print-runtime-dir)
+case "$runtime" in
+    /*) ;;
+    *) echo "expected Clang's absolute runtime directory" >&2; exit 1 ;;
+esac
+exec "$compiler" -fsanitize=address -fno-omit-frame-pointer \
+    -shared-libasan -fuse-ld=lld -Wl,--threads=1 \
+    -Xlinker -rpath -Xlinker "$runtime" "$@"

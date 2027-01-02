@@ -547,3 +547,45 @@ Use the unoptimized local dependency build for small reproducers. Its
 full graph construction took 126 s on one shared CPU. On the optimized
 dependency build even a fresh process can construct this graph in
 seconds. Keep the optimized dependency artifacts for full applications.
+
+## AddressSanitizer in the native differential loop
+
+For temporary test executables on Linux with Clang 18, its matching
+shared ASan runtime and LLD, use the optional driver below. It preserves
+instrumentation, frame pointers and the normal CPython and wrap64 checks.
+The shared library must remain at the configured Clang installation.
+Use the regular compiler for standalone distribution or profiling. This
+test setup disables leak detection for the conservative collector.
+
+```sh
+export IMRE_SAN_CLANG=clang-18
+export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1
+unset IMRE_CACHE_DIR
+python3.14 -B tests/rewrite/native.py --compiler target/edit/imre \
+    --clang "$PWD/tests/rewrite/clang-asan" --ubsan --jobs 2 \
+    --case attr-reflect-raises --case attr-keys-cyclic
+taskset -c 4 python3.14 -B benchmarks/rewrite/sanitized_link.py \
+    --compiler target/edit/imre --clang "$IMRE_SAN_CLANG" \
+    --rounds 10 --output sanitized-link.json
+```
+
+The [measurement](../benchmarks/rewrite/sanitized-link.json) used one
+small C++ exception program at O0, CPython 3.14.5, Clang and LLD 18.1.8,
+GNU ld 2.44, CPU 4, and alternating execution order. Each isolated link
+used exactly the same instrumented object. Full builds started Imre in
+a fresh process with its native cache disabled. Each binary was checked
+for the ASan symbol, linkage mode, normal exit and byte-exact output
+outside its timing window.
+
+| Linker | ASan | Median link | Median build | Executable bytes |
+|---|---|---:|---:|---:|
+| GNU ld | Static | 301.92 ms | 409.62 ms | 1,555,152 |
+| GNU ld | Shared | 126.19 ms | — | 33,312 |
+| LLD | Static | 85.05 ms | — | 1,580,808 |
+| LLD | Shared | 60.83 ms | 257.16 ms | 26,656 |
+
+LLD with shared ASan won all ten paired link measurements and nine of
+ten complete builds. This is a local observation on a short test. The
+executable sizes exclude shared libraries, and the relative benefit
+depends on how much work precedes the link. Rust rebuild time, optimizer
+throughput and unsanitized runtime are separate measurements.

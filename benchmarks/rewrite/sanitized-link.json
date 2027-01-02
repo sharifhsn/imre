@@ -1,0 +1,411 @@
+{
+  "rounds": 10,
+  "cpu_affinity": [
+    4
+  ],
+  "python": "3.14.5",
+  "versions": [
+    "Debian clang version 18.1.8 (18+b1)",
+    "GNU ld (GNU Binutils for Debian) 2.44",
+    "Debian LLD 18.1.8 (compatible with GNU linkers)"
+  ],
+  "compiler": "215848f7f1f526014bbe91725e5f40e92dc34eb27dc94266c6c3d90d02335070",
+  "source": "88d28187a03bcff986dd6d0768cb9d5ad314531814f4c490f7d14052b66e73cd",
+  "case": "attr-reflect-raises",
+  "reference": "hidden\nhidden\n5 False\nwrong error\nwrong error\n",
+  "object": "4fc158c8dfa7d6b62bfd47f45ed5d589791f7ec14b6a9633d66c5b22c88bd11a",
+  "link": {
+    "bfd-static": {
+      "median_ms": 301.918483,
+      "samples": [
+        {
+          "wall_ns": 352715088,
+          "cpu_us": 351023,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 293608484,
+          "cpu_us": 290327,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 318500282,
+          "cpu_us": 317602,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 265761719,
+          "cpu_us": 265343,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 345198314,
+          "cpu_us": 344836,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 253956994,
+          "cpu_us": 253161,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 269878953,
+          "cpu_us": 269335,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 319112371,
+          "cpu_us": 317149,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 240912881,
+          "cpu_us": 240541,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 310228482,
+          "cpu_us": 306085,
+          "bytes": 1555152,
+          "shared": false
+        }
+      ]
+    },
+    "bfd-shared": {
+      "median_ms": 126.1896545,
+      "samples": [
+        {
+          "wall_ns": 115555162,
+          "cpu_us": 115075,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 161338050,
+          "cpu_us": 160959,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 120445372,
+          "cpu_us": 120117,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 173663453,
+          "cpu_us": 173175,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 146786777,
+          "cpu_us": 145070,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 112713925,
+          "cpu_us": 112311,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 121841111,
+          "cpu_us": 120964,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 118253549,
+          "cpu_us": 117611,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 130538198,
+          "cpu_us": 129086,
+          "bytes": 33312,
+          "shared": true
+        },
+        {
+          "wall_ns": 143705557,
+          "cpu_us": 139828,
+          "bytes": 33312,
+          "shared": true
+        }
+      ]
+    },
+    "lld-shared": {
+      "median_ms": 60.8333985,
+      "samples": [
+        {
+          "wall_ns": 67527948,
+          "cpu_us": 67009,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 61168772,
+          "cpu_us": 60504,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 91890074,
+          "cpu_us": 91485,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 60498025,
+          "cpu_us": 59015,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 67823234,
+          "cpu_us": 67036,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 56760304,
+          "cpu_us": 56444,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 56884349,
+          "cpu_us": 56304,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 58969051,
+          "cpu_us": 58633,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 54912641,
+          "cpu_us": 54551,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 63829733,
+          "cpu_us": 62026,
+          "bytes": 26656,
+          "shared": true
+        }
+      ]
+    },
+    "lld-static": {
+      "median_ms": 85.048201,
+      "samples": [
+        {
+          "wall_ns": 79146256,
+          "cpu_us": 78727,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 78215231,
+          "cpu_us": 77817,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 128359589,
+          "cpu_us": 127850,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 115062427,
+          "cpu_us": 114603,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 90767234,
+          "cpu_us": 90323,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 81401040,
+          "cpu_us": 80939,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 88695362,
+          "cpu_us": 88231,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 79603737,
+          "cpu_us": 77982,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 92108724,
+          "cpu_us": 91077,
+          "bytes": 1580808,
+          "shared": false
+        },
+        {
+          "wall_ns": 76590270,
+          "cpu_us": 76081,
+          "bytes": 1580808,
+          "shared": false
+        }
+      ]
+    }
+  },
+  "build": {
+    "bfd-static": {
+      "median_ms": 409.617655,
+      "samples": [
+        {
+          "wall_ns": 398962990,
+          "cpu_us": 397207,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 375124680,
+          "cpu_us": 374496,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 694044851,
+          "cpu_us": 629018,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 387037515,
+          "cpu_us": 386322,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 408657949,
+          "cpu_us": 407316,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 684532640,
+          "cpu_us": 602154,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 449869167,
+          "cpu_us": 448819,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 410577361,
+          "cpu_us": 410179,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 398309227,
+          "cpu_us": 397919,
+          "bytes": 1555152,
+          "shared": false
+        },
+        {
+          "wall_ns": 465052154,
+          "cpu_us": 463494,
+          "bytes": 1555152,
+          "shared": false
+        }
+      ]
+    },
+    "lld-shared": {
+      "median_ms": 257.1583125,
+      "samples": [
+        {
+          "wall_ns": 267428135,
+          "cpu_us": 265050,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 246888490,
+          "cpu_us": 246457,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 245589824,
+          "cpu_us": 244194,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 231319316,
+          "cpu_us": 230810,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 241744730,
+          "cpu_us": 240190,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 234458288,
+          "cpu_us": 232807,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 330601932,
+          "cpu_us": 327751,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 275867732,
+          "cpu_us": 272683,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 468382802,
+          "cpu_us": 451102,
+          "bytes": 26656,
+          "shared": true
+        },
+        {
+          "wall_ns": 354982302,
+          "cpu_us": 309781,
+          "bytes": 26656,
+          "shared": true
+        }
+      ]
+    }
+  }
+}

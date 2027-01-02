@@ -110,6 +110,21 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         return Err(err("missing exceptional edge".into()));
                     }
                     match &inst.action {
+                        Action::Truncate => {
+                            if body.op(v) != Op::Call
+                                || args.len() != 2
+                                || frame.fact(args[0]).kind()
+                                    != Some(Kind::Native(imre_ir::Builtin::Int))
+                                || frame.fact(args[1]).kind() != Some(Kind::Float)
+                                || plan.ty(args[1]) != Ty::FLOAT
+                                || inst.ty != Ty::WORD
+                                || frame.fact(args[1]).reals.truncated().is_none()
+                            {
+                                return Err(err(
+                                    "floating truncation lacks a signed word proof".into()
+                                ));
+                            }
+                        }
                         Action::Forward => {
                             if !matches!(body.op(v),Op::LoadGlobal(n) if !a.memory.contains_key(&Place::Global(fun.file,n)))
                                 || args.len() != 1

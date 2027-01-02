@@ -888,3 +888,38 @@ a reliable default wall-time win. Wrapping instructions barely moved
 from 3,843,582,362. The large timing swing there calls for repetition.
 All three candidates kept the same counts of calls to the four tracked
 collector allocation functions as their respective baseline.
+
+## Binary64 proof on Go and Black
+
+Repeat the preceding 12-round Go comparison with the word-conversion
+build for [Python](go-real/go/python/summary.json) and the predicate
+build for [wrap64](go-real-wrap/go/wrap64/summary.json). These are
+separate invocations. Each uses `--mode` and its own output directory.
+The random index can be truncated directly in both policies. The largest
+possible product of a random draw and a nonnegative word converted to a
+double is 2^63 minus 1024, even allowing the length to round up to 2^63.
+All runs returned 3162.
+
+| Policy | Prior ms | Current ms | Codon ms | Wins vs prior | Wins vs Codon | Instructions | Bytes | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Python | 1035.80 | 1029.82 | 1030.81 | 5/12 | 7/12 | 4,285,620,244 | 35,352 | 2,432 |
+| wrap64 | 921.82 | 924.92 | 1000.11 | 8/12 | 11/12 | 3,789,017,578 | 30,048 | 2,304 |
+
+The default process median is effectively tied. In-program timing
+slightly favors Codon, 1022.11 versus 1024.91 ms. The wrapping build
+won 11/12 pairs against Codon by either measure. For default integers
+20,200 calls shifted from traced to atomic allocation, with unchanged
+counts of reallocations and allocation-kind calls. No reference counting
+is involved.
+
+The [development graph probe](black-real-first.json) used
+`black_graph.py` with the standard library and six pairs. The initial
+analysis experiment added a field to the debug format. The strict
+comparison correctly reported a different dump. Only that field differed.
+Removing the 43,403 printed real enclosures from the new dump in a
+separate comparison recovered the old bytes, including the statistics.
+24 enclosures were finite. Both builds produced 875 diagnostics with the
+same digest, and reached 303 of 12,216 functions. Peak RSS moved from
+185,218 to 185,410 KiB. Analysis moved from 1,324 to 1,367 ms.
+Other compiler work ran on separate cores, so treat these times as
+exploratory. No Black formatting speed is implied.

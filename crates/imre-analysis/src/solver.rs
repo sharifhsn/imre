@@ -247,6 +247,7 @@ impl<'a> Solver<'a> {
             fact
         };
         let previous = old.interval;
+        let reals = old.reals;
         if old.join(fact, false, wrap) {
             // Only joins can close a dependency cycle. Widening at a
             // user of a widened input (e.g. a subtract or read) can
@@ -270,6 +271,17 @@ impl<'a> Solver<'a> {
                             *count += 1;
                         }
                     }
+                }
+            }
+            if old.reals != reals
+                && !matches!(key, Key::Value(site) if self.p.function(site.function).body.op(site.value) != Op::Param)
+            {
+                let count = &mut self.subscriptions.cell(key).float_expansions;
+                if *count >= 5 {
+                    old.reals = crate::Real::UNKNOWN;
+                    self.out.stats.widenings += 1;
+                } else {
+                    *count += 1;
                 }
             }
             self.notify(key);

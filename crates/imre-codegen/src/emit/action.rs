@@ -473,6 +473,7 @@ impl Emit<'_> {
                     self.convert(&View::new(ty, result), dst)?
                 }
             }
+            Truncate => format!("(word)({})", args[1].code),
             Native(b) => {
                 let named = match self.code().op(v) {
                     Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),

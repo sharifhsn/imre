@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 pub(super) struct Cell {
     pub users: Vec<Task>,
     pub expansions: [u8; 2],
+    pub float_expansions: u8,
     pub diagnosed: bool,
 }
 

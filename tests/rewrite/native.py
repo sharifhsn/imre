@@ -24,6 +24,36 @@ def lines(*rows):
 
 
 SAME = {
+    "float-amplitude": """
+        import random
+        class Sample:
+            def __init__(self, n):
+                self.scale = float(n)
+            def step(self):
+                return int(random.random() * self.scale)
+        def noise(x):
+            return int(abs(x) * -0.8 + 0.1), int(x / -2.0), int(-x)
+        random.seed(42)
+        for n in [0,17,9223372036854775807]:
+            s=Sample(n)
+            for j in range(4):
+                print(s.step())
+        for v in [-1.1, -0.00002, 1e10, 9007199254740992.0]:
+            a,b,c=noise(v)
+            print(a,b,c)
+    """,
+    "float-signed-limits": """
+        print(int(9223372036854774784.0),int(-9223372036854775808.0))
+        print(int(0.0),int(-0.0),int(5e-324),int(-5e-324))
+        x = (1.0 - 1.1102230246251565e-16) * 9223372036854775807
+        print(int(x))
+    """,
+    "float-merge": """
+        def bounded(x):
+            return int(x*0.125)
+        for scale in [2.5,-5.75,12345]:
+            print(bounded(scale))
+    """,
     "binary-window-matrix": """
         def check(x,start,stop):
             print(x[start:stop],x[start:stop:-1],x[start:stop:2],x[start:stop:-3])
@@ -2037,6 +2067,16 @@ def signed_order():
 
 
 CASES = {
+    "float-crossing": (
+        """
+        def conv(x):
+            return int(x)
+        print(conv(0.5), conv(9223372036854775808.0), conv(-9223372036854777856.0))
+        print(int(float(9223372036854775807)),int(-1e300),int(1e300))
+        """,
+        (),
+        lines((0, MIN, X - 2047), (MIN, 0, 0)),
+    ),
     "integer-order": (
         """
         def show(a,b):
@@ -2321,6 +2361,25 @@ CASES = {
     ),
 }
 ERRORS = {
+    "float-overflow-trunc": (
+        """
+        print(int((1e300*1e300)/1e300))
+    """,
+        "OverflowError",
+    ),
+    "float-nan-trunc": (
+        """
+        x=1e999
+        print(int(x-x))
+    """,
+        "ValueError",
+    ),
+    "float-inf-trunc": (
+        """
+        print(int(-1e999))
+    """,
+        "OverflowError",
+    ),
     "binary-negative-count": (
         """
         print(bytes(-1))

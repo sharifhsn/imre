@@ -135,3 +135,94 @@ fn conditional_intervals_enclose_true_and_false_edges() {
         );
     }
 }
+
+#[test]
+fn signed_truncation_domain_respects_binary64_rounding() {
+    let edge = -(i64::MIN as f64);
+    for x in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        edge,
+        edge.next_up(),
+        (-edge).next_down(),
+    ] {
+        assert_eq!(Real::point(x).truncated(), None);
+    }
+    for x in [
+        0.,
+        -0.,
+        0.1,
+        -1.001,
+        1e-120,
+        edge.next_down(),
+        -edge,
+        (-edge).next_up(),
+    ] {
+        assert_eq!(Real::point(x).truncated(), Some(Interval::point(x as i64)));
+    }
+    assert_eq!(Real::from_int(Interval::point(i64::MAX)).truncated(), None);
+    assert_eq!(
+        Real::UNIT
+            .binary(Binary::Mul, Real::from_int(Interval::WORD))
+            .truncated(),
+        Some(Interval::new(i64::MIN + 1024, i64::MAX - 1023))
+    );
+    assert_eq!(
+        Real::point(f64::MAX)
+            .binary(Binary::Mul, Real::point(2.))
+            .binary(Binary::TrueDiv, Real::point(2.))
+            .truncated(),
+        None
+    );
+}
+
+#[test]
+fn every_predicted_integer_encloses_each_floating_corner_and_interior_pair() {
+    use Binary::*;
+    let values = [
+        -1e250,
+        -1e19,
+        -1e10,
+        -15.1,
+        -0.5,
+        -1e-305,
+        0.,
+        f64::from_bits(1),
+        0.1,
+        0.8,
+        1.0,
+        123.25,
+        1e18,
+        1e20,
+        1e290,
+    ];
+    let mut proved = 0;
+    let mut rejected = 0;
+    for a in values.windows(3) {
+        for b in values.windows(3) {
+            let domain = |s: &[f64]| Real::point(s[0]).union(Real::point(s[2]));
+            for op in [Add, Sub, Mul, TrueDiv] {
+                let Some(interval) = domain(a).binary(op, domain(b)).truncated() else {
+                    rejected += 1;
+                    continue;
+                };
+                for &x in a {
+                    for &y in b {
+                        let result = match op {
+                            Add => x + y,
+                            Sub => x - y,
+                            Mul => x * y,
+                            TrueDiv => x / y,
+                            _ => unreachable!(),
+                        };
+                        assert!(result >= i64::MIN as f64 && result < -(i64::MIN as f64));
+                        assert!(!interval.excludes(result as i64));
+                        proved += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(proved > 1000 && rejected > 100);
+}

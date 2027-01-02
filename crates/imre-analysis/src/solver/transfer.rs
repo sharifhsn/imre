@@ -15,7 +15,13 @@ impl Solver<'_> {
             Op::Int(n) => Fact::int(
                 literal_word(self.p.name(n), policy).map_or(Interval::full(wrap), Interval::point),
             ),
-            Op::Float(_) => Fact::of(Kind::Float),
+            Op::Float(n) => Fact::real(
+                self.p
+                    .name(n)
+                    .parse()
+                    .map(crate::Real::point)
+                    .unwrap_or_default(),
+            ),
             Op::Special(protocol) => self.special_method(site, protocol, &args[0]),
             Op::Require(imre_ir::Contract::Delimiter { .. }) => Fact::of(Kind::Str),
             Op::Require(imre_ir::Contract::Text(mode)) => {
@@ -176,7 +182,9 @@ impl Solver<'_> {
                 none()
             }
             Op::Unary(Unary::Not) => Fact::boolean(args[0].truth().map(|v| !v)),
-            Op::Unary(_) if args[0].kind() == Some(Kind::Float) => Fact::of(Kind::Float),
+            Op::Unary(u) if args[0].kind() == Some(Kind::Float) => {
+                Fact::real(args[0].reals.unary(u))
+            }
             Op::Unary(u) if args[0].kind().is_some_and(Kind::integer) => {
                 Fact::int(args[0].interval.unary(u, policy))
             }
@@ -551,7 +559,13 @@ impl Solver<'_> {
                         Fact::int(a.interval.binary(op, b.interval, policy))
                     }
                 } else if x.numeric() && y.numeric() {
-                    Fact::of(Kind::Float)
+                    // The ratio of two integers may be rounded directly.
+                    // Model floating arithmetic only when a float is present.
+                    if x == Kind::Float || y == Kind::Float {
+                        Fact::real(a.as_real(x).binary(op, b.as_real(y)))
+                    } else {
+                        Fact::of(Kind::Float)
+                    }
                 } else if (x.span() && y == x && op == Add)
                     || (op == Mul && ((x.span() && y.integer()) || (y.span() && x.integer())))
                 {

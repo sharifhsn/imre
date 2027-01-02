@@ -333,8 +333,19 @@ impl Solver<'_> {
             }
             Random | Time | Monotonic | PerfCounter => {
                 self.effect(Obs::External);
-                Fact::of(Kind::Float)
+                if b == Random {
+                    Fact::real(crate::Real::UNIT)
+                } else {
+                    Fact::of(Kind::Float)
+                }
             }
+            Float if args.len() == 1 => Fact::real(
+                args[0]
+                    .kind()
+                    .map(|kind| args[0].as_real(kind))
+                    .unwrap_or_default(),
+            ),
+            Float if args.is_empty() => Fact::real(crate::Real::point(0.0)),
             Float | Log | Sqrt | Sin | Cos => Fact::of(Kind::Float),
             Factorial if args.len() == 1 => {
                 let mut input = args[0].interval;
@@ -352,6 +363,9 @@ impl Solver<'_> {
             }
             Int if args.len() == 1 && args[0].kind().is_some_and(Kind::integer) => {
                 Fact::int(args[0].interval)
+            }
+            Int if args.len() == 1 && args[0].kind() == Some(Kind::Float) => {
+                args[0].reals.truncated().map(Fact::int).unwrap_or_else(int)
             }
             Int => int(),
             Sum if (1..=2).contains(&args.len()) => {
@@ -385,7 +399,9 @@ impl Solver<'_> {
                 }
                 Fact::int(Interval::WORD)
             }
-            Abs if args.first().and_then(Fact::kind) == Some(Kind::Float) => Fact::of(Kind::Float),
+            Abs if args.first().and_then(Fact::kind) == Some(Kind::Float) => {
+                Fact::real(args[0].reals.abs())
+            }
             Abs => int(),
             Pow if args.len() == 2 => self.binary(site, Binary::Pow, &args[0], &args[1]),
             Min | Max => {

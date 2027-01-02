@@ -12,6 +12,8 @@ mod domain;
 pub use calls::*;
 
 pub use domain::*;
+mod real;
+pub use real::Real;
 mod interval;
 pub use interval::*;
 mod facts;

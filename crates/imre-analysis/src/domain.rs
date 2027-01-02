@@ -213,6 +213,8 @@ pub struct Fact {
     pub sites: Choices<Site>,
     /// Bounds on integer alternatives only. Other tags do not erase them.
     pub interval: Interval,
+    /// Enclosure of the float alternatives, independent of integer tags.
+    pub reals: crate::Real,
     /// Content shared by all incoming str/bytes alternatives. Read only
     /// after narrowing to a single kind.
     pub literal: Option<Literal>,
@@ -346,6 +348,18 @@ impl Fact {
             };
             changed |= self.interval != range;
             self.interval = range;
+        }
+        if other.has(Kind::Float) {
+            let mut reals = if self.has(Kind::Float) {
+                self.reals.union(other.reals)
+            } else {
+                other.reals
+            };
+            if widen && self.has(Kind::Float) && self.reals != reals {
+                reals = crate::Real::UNKNOWN;
+            }
+            changed |= self.reals != reals;
+            self.reals = reals;
         }
         if other.may_span() {
             let literal = if !self.may_span() || self.literal == other.literal {

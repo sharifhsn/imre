@@ -261,3 +261,33 @@ and four slice strides. The native arithmetic suite again passed 5,646
 pairs with 33 checks at O0, O3 and UBSan. The Rust suites passed 117
 tests and strict Clippy. Sanitizers instrument generated code. They do
 not cover the prebuilt collector internals.
+
+### Finite binary64 conversions
+
+The float alternative has its own enclosure, independent of the integer
+interval on a mixed value. It is either two finite, inclusive binary64
+endpoints or unknown, which admits NaNs and both infinities. Signed zeros
+are equivalent only for this proof. Convert an integer endpoint to
+binary64 before arithmetic. In particular the largest signed word becomes
+positive 2^63. A 53-bit draw divided by 2^53 is at most the binary64
+predecessor of 1. Round every individual addition, subtraction,
+multiplication and eligible division separately, with contraction
+disabled. Drop the proof on a nonfinite result, a denominator interval
+containing zero or an unmodeled operation. Integer true division can
+round an exact rational in a single step and does not use this transfer.
+
+Only a sole float operand with an enclosure in [-2^63, 2^63) justifies
+`Truncate`. Both the physical verifier and the solver enforce the source
+bound. Selecting wrapping semantics supplies no proof about the float.
+Without a proof, test finiteness and use the ordinary checked conversion
+or explicit low-word conversion. The numerical domain cannot justify
+changing the order of operations or a sign-sensitive float optimization.
+
+[LLVM 256354](https://github.com/llvm/llvm-project/pull/256354) illustrates
+how combining a scale and a conversion can bypass an intermediate
+infinity. [Julia 64607](https://github.com/JuliaLang/julia/pull/64607)
+tests numerical boundaries against independent reference results.
+`imre-analysis/tests/numeric.rs` checks corners, subnormals and interior
+samples. The whole-program tests corrupt a conversion proof and require
+rejection, including in wrap64. Native tests compare CPython and the
+independent wrapping answers, including NaN and infinity exceptions.

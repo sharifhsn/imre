@@ -107,6 +107,8 @@ pub enum Action {
     New(Class, Option<Call>),
     Direct(Call),
     Native(Builtin),
+    /// Finite binary64, truncated toward zero within the signed word domain.
+    Truncate,
     Member(Member),
     Unary(Unary),
     Binary(Binary, NumberPath),
@@ -690,6 +692,14 @@ impl Selector<'_> {
             },
             Op::Set(n) => Action::Store(self.field(site, n)?),
             Op::Delete(n) => Action::Delete(self.field(site, n)?),
+            Op::Call
+                if let [target, value] = args
+                    && frame.fact(*target).kind() == Some(Kind::Native(Builtin::Int))
+                    && frame.fact(*value).kind() == Some(Kind::Float)
+                    && frame.fact(*value).reals.truncated().is_some() =>
+            {
+                Action::Truncate
+            }
             Op::Call | Op::CallNamed(_) => self.call_action(
                 site,
                 frame.fact(args[0]).kind().ok_or("unbounded dynamic call")?,

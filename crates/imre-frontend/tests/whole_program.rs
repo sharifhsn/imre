@@ -1099,3 +1099,73 @@ print(test('same'),test(1))
         Some(&b"different"[..])
     );
 }
+
+#[test]
+fn float_conversion_checks_its_operand_even_when_the_result_wraps() {
+    use imre_layout::{Action, Ty};
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let p = program(
+            "import random\ndef index(x):return int(x)\ndef sample(size): return index(random.random()*size)\nprint(sample(9223372036854775807))",
+        );
+        let a = solve(&p, mode);
+        let f = Func::new(1);
+        assert_eq!(
+            a.frame(f).result.interval,
+            Interval::new(0, i64::MAX - 1023)
+        );
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert!(
+            plan.body(f)
+                .values
+                .iter()
+                .flatten()
+                .any(|v| matches!(v.action, Action::Truncate) && v.ty == Ty::WORD)
+        );
+
+        for input in [
+            "1e999",
+            "float(9223372036854775807)",
+            "1e300*1e300",
+            "-9223372036854777856.0",
+            "1e999 - 1e999",
+            "3.0**90.0",
+        ] {
+            let p = program(&format!("def f(x):return int(x)\nprint(f(1.0),f({input}))"));
+            let a = solve(&p, mode);
+            let mut plan = imre_layout::lower(&p, &a).unwrap();
+            let conv = plan.bodies[1]
+                .as_mut()
+                .unwrap()
+                .values
+                .iter_mut()
+                .flatten()
+                .find(|i| matches!(i.action, Action::Native(Builtin::Int)))
+                .unwrap();
+            assert_eq!(
+                conv.ty,
+                if mode == Integers::Python {
+                    Ty::INTEGER
+                } else {
+                    Ty::WORD
+                }
+            );
+            conv.action = Action::Truncate;
+            assert!(
+                imre_layout::check(&plan)
+                    .unwrap_err()
+                    .message
+                    .contains("truncation")
+            );
+        }
+    }
+}
+
+#[test]
+fn floating_recurrence_widens_before_an_unbounded_truncation() {
+    let p = program(
+        "import sys\ndef drift(n):\n x=0.125\n while n>0:\n  x*=2.0\n  n-=1\n return int(x)\nprint(drift(int(sys.argv[1])))",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(!a.frame(Func::new(1)).result.interval.word());
+    assert!(a.stats.transfers < 500);
+}

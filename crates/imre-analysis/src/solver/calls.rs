@@ -325,6 +325,29 @@ impl Solver<'_> {
                     }
                     Fact::of(Kind::None)
                 }
+                Kind::Member(method @ (Member::DictGet | Member::DictSetDefault)) => {
+                    if !keywords.is_empty() || !(2..=3).contains(&args.len()) {
+                        return self.unknown(
+                            site,
+                            "mapping lookup expects a key and optional positional default",
+                        );
+                    }
+                    let default = args.get(2).cloned().unwrap_or_else(|| Fact::of(Kind::None));
+                    let mut result = self.each(target, Place::Element);
+                    result.join(&default, false, self.out.policy.wrap());
+                    if method == Member::DictSetDefault {
+                        let Some(roots) = target.sites.as_slice() else {
+                            return self.unknown(site, "unknown dictionary receiver");
+                        };
+                        for &root in roots {
+                            self.write(Place::Key(root), &args[1]);
+                            self.write(Place::Element(root), &default);
+                            self.resize(root);
+                        }
+                    }
+                    self.effect(Obs::Raise);
+                    result
+                }
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
             };

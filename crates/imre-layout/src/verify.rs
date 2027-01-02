@@ -495,6 +495,26 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 }
                             }
                         }
+                        Action::Member(
+                            method @ (imre_analysis::Member::DictGet
+                            | imre_analysis::Member::DictSetDefault),
+                        ) => {
+                            let Layout::Dict(k, val, _) = p.types.get(input_type()) else {
+                                return Err(err("lookup without a mapping".into()));
+                            };
+                            if !(2..=3).contains(&args.len()) || body.op(v) != Op::Call {
+                                return Err(err("invalid dictionary lookup arguments".into()));
+                            }
+                            if *val != Ty::ERASED {
+                                conversion(p, *val, inst.ty).map_err(err)?;
+                            }
+                            let fallback = args.get(2).map_or(Ty::NONE, |&v| plan.ty(v));
+                            conversion(p, fallback, inst.ty).map_err(err)?;
+                            if *method == imre_analysis::Member::DictSetDefault {
+                                conversion(p, plan.ty(args[1]), *k).map_err(err)?;
+                                conversion(p, fallback, *val).map_err(err)?;
+                            }
+                        }
                         Action::Member(imre_analysis::Member::View(which)) => {
                             if args.len() != 1
                                 || body.op(v) != Op::Call

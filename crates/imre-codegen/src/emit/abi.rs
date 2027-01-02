@@ -816,16 +816,26 @@ static void grow_{id}({id} r) {{
     r->entries=(struct entry_{id}*){alloc};
     {rehash}
 }}
-static inline void insert_{id}({id} r,{k} key{input}) {{
-    {special_add}
-    if (r->n>=r->cap-r->cap/3) grow_{id}(r);
+// Preserve the first probe on a hit or an insertion without growth.
+// Only a real resize invalidates the bucket index.
+static inline word place_{id}({id} r,{k} key,bool *added) {{
+    if (!r->cap) grow_{id}(r);
     word i=locate_{id}(r,key);
     word found=slot_{id}(r,i);
-    if (found<0) {{
-        {open}
-        r->entries[i].key=key;
-        ++r->n;
-    }} else i=found;
+    if (added) *added=found<0;
+    if (found>=0) return found;
+    if (r->n>=r->cap-r->cap/3) {{
+        grow_{id}(r);
+        i=locate_{id}(r,key);
+    }}
+    {open}
+    r->entries[i].key=key;
+    ++r->n;
+    return i;
+}}
+static inline void insert_{id}({id} r,{k} key{input}) {{
+    {special_add}
+    word i=place_{id}(r,key,NULL);
     {store}
 }}
 static inline void clear_{id}({id} r) {{

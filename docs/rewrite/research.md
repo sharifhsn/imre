@@ -1577,3 +1577,14 @@ walks, traceback identity, asynchronous managers and unstable descriptors
 remain outside this implementation. The `with-*` differential cases cover
 normal, exceptional, loop and generator control flow, including a failed
 target binding before the suite runs.
+
+### Mapping defaults
+
+[CPython #158899](https://github.com/python/cpython/pull/158899) discusses
+retaining a lookup position through insertion. Imre can use one typed
+bucket probe for both `setdefault` and ordinary assignment. A resize
+invalidates the saved bucket, so probe again only on growth. A hit keeps
+the original key and position. Evaluate the Python default before lookup.
+Only a missing key stores it. A returned mutable default must alias the
+stored value. The mapping and table regressions exercise both ordered and
+unordered storage and packed set membership.

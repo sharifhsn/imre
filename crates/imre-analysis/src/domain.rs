@@ -152,6 +152,8 @@ impl CursorOp {
 pub enum Member {
     Cursor(CursorOp),
     View(ProjectionKind),
+    DictGet,
+    DictSetDefault,
     Span(crate::SpanMethod),
     Append,
     Sort,

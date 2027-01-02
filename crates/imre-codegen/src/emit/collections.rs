@@ -314,6 +314,42 @@ impl Emit<'_> {
         let s = &x.code;
         let params = &args[1..];
         match (self.layout(x.ty), m, params) {
+            (Layout::Dict(key, val, _), Member::DictGet | Member::DictSetDefault, [q, ..]) => {
+                let missing = View::new(Ty::NONE, "0");
+                let default = params.get(1).unwrap_or(&missing);
+                let fallback = self.convert(default, dst.ty)?;
+                if *key == Ty::ERASED {
+                    // No write exists. The key expression and default have
+                    // still executed, and an unhashable key is not a miss.
+                    if !matches!(
+                        q.ty,
+                        Ty::BOOL
+                            | Ty::WORD
+                            | Ty::INTEGER
+                            | Ty::FLOAT
+                            | Ty::TEXT
+                            | Ty::BYTES
+                            | Ty::NONE
+                    ) {
+                        return Err("unsupported empty dictionary key".into());
+                    }
+                    return Ok(fallback);
+                }
+                let index = format!("ix_{}", dst.code);
+                let found = self.convert(
+                    &View::new(*val, format!("{s}->entries[{index}].value")),
+                    dst.ty,
+                )?;
+                if m == Member::DictGet {
+                    let probe = self.probe(x, *key, q)?;
+                    writeln!(out, " word {index}={probe};").unwrap();
+                    return Ok(format!("({index}<0?({fallback}):({found}))"));
+                }
+                let q = self.convert(q, *key)?;
+                let value = self.convert(default, *val)?;
+                writeln!(out," bool new_{index}; word {index}=place_{id}({s},{q},&new_{index}); if(new_{index}) {s}->entries[{index}].value={value};").unwrap();
+                return Ok(found);
+            }
             (Layout::Dict(_, _, Order::Insertion), Member::View(_), []) => {
                 if matches!(self.layout(dst.ty), Layout::DictView { identity: true, .. }) {
                     writeln!(out, " {}->table={s};", dst.code).unwrap();

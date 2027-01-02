@@ -87,6 +87,51 @@ def widened_calls():
 
 
 SAME = {
+    "mapping-count": """
+        def count(lines):
+            wc={}
+            for line in lines:
+                for w in line.split():
+                    wc[w]=wc.get(w,0)+1
+            print(len(wc),wc.get("x"),wc.get("none"))
+        count(["x y y","x y z","x\\nα"])
+    """,
+    "mapping-fallback": """
+        hits=0
+        def helper(v):
+            global hits
+            hits+=1
+            return v
+        d={1:4}
+        print(d.get(1,helper(99)),hits)
+        print(d.get(1.0),d.get("1"),d.get(3))
+        print(d.setdefault(3,helper(1)),d.setdefault(3,helper(12)),hits)
+        print(d.get(3)==1)
+        print(list(d.items()))
+        print({}.get("absent"),{}.get("x",4))
+    """,
+    "mapping-graph": """
+        rows={}
+        for word in ["a","b","a","b","c","d","e","f","g","x","a"]:
+            x=rows.setdefault(word,[])
+            x.append(len(rows))
+        print(len(rows))
+        for key in rows:
+            print(key,rows[key])
+        print(rows.setdefault("a",[9]) is rows["a"],rows["a"])
+    """,
+    "mapping-delegated": """
+        def helper(get,key):
+            return get(key,0)
+        def make(n):
+            d={}
+            for i in range(n):
+                d.setdefault(i%50,i)
+            return d.get
+        print(helper(make(101),12),helper(make(1),52))
+        d={1:2}
+        print(d.setdefault(1),d.setdefault(3),d.get(3),len(d))
+    """,
     "with-simple": """
         class M:
             def __enter__(self):

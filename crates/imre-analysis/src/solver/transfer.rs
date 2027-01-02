@@ -740,6 +740,8 @@ impl Solver<'_> {
                 }
                 Kind::Set | Kind::List | Kind::Dict => {
                     let method = match label {
+                        "get" if k == Kind::Dict => Member::DictGet,
+                        "setdefault" if k == Kind::Dict => Member::DictSetDefault,
                         "keys" if k == Kind::Dict => Member::View(crate::ProjectionKind::Keys),
                         "values" if k == Kind::Dict => Member::View(crate::ProjectionKind::Values),
                         "items" if k == Kind::Dict => Member::View(crate::ProjectionKind::Items),

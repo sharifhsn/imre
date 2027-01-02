@@ -279,11 +279,28 @@ impl Solver<'_> {
                 self.effect(Obs::External);
                 Fact::of(Kind::None)
             }
-            Random | Time => {
+            Random | Time | Monotonic | PerfCounter => {
                 self.effect(Obs::External);
                 Fact::of(Kind::Float)
             }
-            Float | Log | Sqrt => Fact::of(Kind::Float),
+            Float | Log | Sqrt | Sin | Cos => Fact::of(Kind::Float),
+            Factorial if args.len() == 1 => {
+                let max = args[0].interval.max;
+                if let Some(n @ 0..=20) = max {
+                    let f = |n: i64| (1..=n).product();
+                    Fact::int(Interval::new(
+                        f(args[0].interval.min.unwrap_or(0).max(0)),
+                        f(n),
+                    ))
+                } else if wrap {
+                    int()
+                } else {
+                    Fact::int(Interval {
+                        min: Some(1),
+                        max: None,
+                    })
+                }
+            }
             Int if args.len() == 1 && args[0].kind().is_some_and(Kind::integer) => {
                 Fact::int(args[0].interval)
             }

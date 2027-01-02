@@ -6,6 +6,7 @@ Run with the same Python 3.14 used for correctness baselines.
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,16 @@ def lines(*rows):
 
 
 SAME = {
+    "math-primitives": """
+        import math
+        from time import monotonic, perf_counter
+        print(monotonic() <= monotonic(), perf_counter() <= perf_counter())
+        for n in [-8,-3,0,1,2,1000000]:
+            print(math.sin(n), math.cos(n))
+        for k in range(21):
+            print(math.factorial(k))
+        print(math.factorial(True), math.factorial(False))
+    """,
     "range-materialize": """
         a=-9223372036854775808
         b=9223372036854775807
@@ -770,6 +781,20 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "factorial-policies": (
+        """
+        import math
+        for n in [0,1,20,21,22,40,63,64,65,66,67,1024]:
+            print(math.factorial(n))
+    """,
+        [],
+        lines(
+            *[
+                (signed(math.factorial(n)),)
+                for n in (0, 1, 20, 21, 22, 40, 63, 64, 65, 66, 67, 1024)
+            ]
+        ),
+    ),
     "range-high-start": (
         """
         n=2**112
@@ -859,6 +884,20 @@ CASES = {
     ),
 }
 ERRORS = {
+    "factorial-negative": (
+        """
+        from math import factorial
+        print(factorial(-1))
+    """,
+        "ValueError",
+    ),
+    "factorial-float": (
+        """
+        import math
+        print(math.factorial(2.0))
+    """,
+        "TypeError",
+    ),
     "range-len-overflow": (
         """
         print(len(range(-9223372036854775808,9223372036854775807)))

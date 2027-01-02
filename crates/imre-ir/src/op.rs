@@ -100,6 +100,11 @@ pub enum Builtin {
     IsInstance,
     Argv,
     Time,
+    PerfCounter,
+    Monotonic,
+    Factorial,
+    Sin,
+    Cos,
     Sqrt,
     Log,
     Seed,
@@ -144,6 +149,28 @@ pub enum Compare {
     IsNot,
     In,
     NotIn,
+}
+
+impl Builtin {
+    /// Called only for module objects without a Python implementation
+    /// in the source graph. Explicit project modules retain precedence.
+    pub fn exported(module: &str, name: &str) -> Option<Self> {
+        use Builtin::*;
+        Some(match (module, name) {
+            ("time", "time") => Time,
+            ("time", "perf_counter") => PerfCounter,
+            ("time", "monotonic") => Monotonic,
+            ("math", "factorial") => Factorial,
+            ("math", "log") => Log,
+            ("math", "sqrt") => Sqrt,
+            ("math", "sin") => Sin,
+            ("math", "cos") => Cos,
+            ("random", "seed") => Seed,
+            ("random", "random") => Random,
+            ("random", "randrange") => RandRange,
+            _ => return None,
+        })
+    }
 }
 
 impl Op {

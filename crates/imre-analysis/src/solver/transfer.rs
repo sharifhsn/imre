@@ -370,23 +370,16 @@ impl Solver<'_> {
                 Kind::Module(m) if self.p.modules.contains_key(&m) => {
                     self.read(Place::Global(self.p.modules[&m].file, name))
                 }
-                Kind::Module(m) => {
-                    use Builtin::*;
-                    match (self.p.name(m), label) {
-                        ("sys", "argv") => Fact::of(Kind::Argv),
-                        ("sys", "modules") => Fact::of(Kind::ModuleRegistry),
-                        ("time", "time") => Fact::of(Kind::Native(Time)),
-                        ("math", "log") => Fact::of(Kind::Native(Log)),
-                        ("math", "sqrt") => Fact::of(Kind::Native(Sqrt)),
-                        ("random", "seed") => Fact::of(Kind::Native(Seed)),
-                        ("random", "random") => Fact::of(Kind::Native(Random)),
-                        ("random", "randrange") => Fact::of(Kind::Native(RandRange)),
-                        _ => self.unknown(
-                            site,
-                            format!("unresolved module member {}.{label}", self.p.name(m)),
-                        ),
-                    }
-                }
+                Kind::Module(m) => match (self.p.name(m), label) {
+                    ("sys", "argv") => Fact::of(Kind::Argv),
+                    ("sys", "modules") => Fact::of(Kind::ModuleRegistry),
+                    (module, label) => match Builtin::exported(module, label) {
+                        Some(b) => Fact::of(Kind::Native(b)),
+                        None => {
+                            self.unknown(site, format!("unresolved module member {module}.{label}"))
+                        }
+                    },
+                },
                 Kind::Class(c) => self.class_member(c, name, None),
                 Kind::Record(c) => {
                     let mut value = self.read(Place::Field(c, name));

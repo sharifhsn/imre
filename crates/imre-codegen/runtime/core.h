@@ -131,9 +131,9 @@ static inline text argument(word i) {
     const char *s = im_argv[checked_index(i,im_argc)];
     return (text){s, (word)strlen(s)};
 }
-static inline double walltime(void) {
+static inline double clock_seconds(clockid_t source) {
     struct timespec t;
-    if (clock_gettime(CLOCK_REALTIME, &t)) fail("OSError","clock_gettime");
+    if (clock_gettime(source, &t)) fail("OSError","clock_gettime");
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 static inline void print_text(text s) {
@@ -289,4 +289,18 @@ static double math_sqrt(double x) {
 static double math_log(double x) {
     if (x<=0) fail("ValueError","math domain error");
     return log(x);
+}
+
+// From 66! onward at least 64 factors of two divide the product.
+// The native path is also exact on the entire proven range [0,20].
+static inline word factorial64(word n) {
+    if (n<0) fail("ValueError","factorial() not defined for negative values");
+    if (n>=66) return 0;
+    bits result=1;
+    for (word i=2;i<=n;i++) result*=(bits)i;
+    return signed_bits(result);
+}
+static inline double checked_angle(double x) {
+    if (isinf(x)) fail("ValueError","math domain error");
+    return x;
 }

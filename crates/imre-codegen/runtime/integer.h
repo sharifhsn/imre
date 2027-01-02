@@ -230,3 +230,15 @@ static inline int int_float_cmp(integer x, double y) {
     if (isinf(y)) return y<0 ? 1 : -1;
     return mpz_cmp_d(x.z,y);
 }
+
+static inline integer int_factorial(integer n) {
+    if (int_cmp(n,small(0))<0) fail("ValueError","factorial() not defined for negative values");
+    if (n.z) fail("OverflowError","factorial() argument exceeds the native limit");
+    if (n.w<=20) return small(factorial64(n.w));
+    // At least n-1 bits are needed. Avoid passing an impossible
+    // limb count into a library whose size field is a signed int.
+    if ((bits)n.w>(bits)INT_MAX * GMP_NUMB_BITS) fail("OverflowError","too many digits in integer");
+    mpz_ptr result=fresh_z();
+    mpz_fac_ui(result,(unsigned long)n.w);
+    return normalize(result);
+}

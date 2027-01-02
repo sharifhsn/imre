@@ -88,7 +88,29 @@ impl Emit<'_> {
                 })
             })?,
             (Float, [x]) => self.each(x, |x| self.as_float(x))?,
-            (Time, []) => "walltime()".into(),
+            (Time, []) => "clock_seconds(CLOCK_REALTIME)".into(),
+            (PerfCounter | Monotonic, []) => "clock_seconds(CLOCK_MONOTONIC)".into(),
+            (Sin | Cos, [x]) => self.each(x, |x| {
+                let op = if b == Sin { "sin" } else { "cos" };
+                Ok(format!("{op}(checked_angle({}))", self.as_float(x)?))
+            })?,
+            (Factorial, [x]) => self.each(x, |x| {
+                if !x.ty.integer() {
+                    if x.ty == Ty::FLOAT {
+                        return Ok(format!(
+                            "(fail(\"TypeError\",\"expected an integer\"),({}){{0}})",
+                            t(ty)
+                        ));
+                    }
+                    return Err("factorial requires an index protocol".into());
+                }
+                let op = if ty == Ty::INTEGER {
+                    "int_factorial"
+                } else {
+                    "factorial64"
+                };
+                Ok(format!("{op}({})", self.as_int(x, ty)?))
+            })?,
             (Sqrt, [x]) | (Log, [x]) => self.each(x, |x| {
                 let op = if b == Log { "math_log" } else { "math_sqrt" };
                 Ok(format!("{op}({})", self.as_float(x)?))

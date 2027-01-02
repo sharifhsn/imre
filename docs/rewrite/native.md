@@ -366,3 +366,23 @@ does not justify moving an escaping object to the stack. The verifier
 checks every inline definition and the lengths of typed aliases. The
 whole-program tests substitute a shorter physical array for a longer
 literal and require rejection.
+
+### Exceptional powers
+
+[CPython 3.14.5 float_pow](https://github.com/python/cpython/blob/v3.14.5/Objects/floatobject.c#L720-L850)
+distinguishes a negative finite exponent from negative infinity.
+For example, `0.0 ** -inf` returns positive infinity. The earlier
+zero test incorrectly raised an exception. On the supported binary64
+libm target an ordinary call returns a nonfinite value on a pole, domain
+error or overflow. Test the result first. Only the cold path inspects
+both arguments, preserving nonfinite inputs, signed zero and the finite
+zero-to-negative error. Negative bases with nonintegral finite exponents
+still require a complex result outside today's supported model.
+
+[Julia 20637](https://github.com/JuliaLang/julia/pull/20637) discusses
+the implications of specializing literal powers.
+[Julia 56875](https://github.com/JuliaLang/julia/pull/56875) records
+portability concerns when changing math libraries. The native target
+retains the same libm algorithm at runtime. No algebraic approximation,
+reassociation or math errno check is used. A target lacking the pole
+behavior needs a different rule.

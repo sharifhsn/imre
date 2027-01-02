@@ -24,6 +24,25 @@ def lines(*rows):
 
 
 SAME = {
+    "power-nonfinite": """
+        inf=1e999
+        nan=inf-inf
+        for x in [0.0,-0.0,1.0,-1.0,0.75,1.25,-2.0,inf,-inf,nan]:
+            for y in [-inf,inf,nan,0.0,1.0,2.0,3.0]:
+                print(x**y)
+    """,
+    "power-sign": """
+        for x in [-0.0,0.0,-1.0,-2.0,-1e999,1e999]:
+            for y in [0.0,2.0,3.0,4.0]:
+                print(pow(x,y))
+        for x in [1.0,2.0,-1.0,-2.0,1e999,-1e999]:
+            print(x**-3.0,x**-4.0)
+    """,
+    "power-normal": """
+        for x in [0.01,0.2,1.0,2.0,3.0,17.5,255.0,1e180]:
+            for y in [-1.5,-0.5,0.5,1.5]:
+                print(x**y)
+    """,
     "inline-mutating-graph": """
         class V:
             def __init__(self,a):
@@ -2714,6 +2733,13 @@ CASES = {
     ),
 }
 ERRORS = {
+    "power-zero-negative": ("""
+        x=-0.0
+        print(x**-0.5)
+    """, "ZeroDivisionError"),
+    "power-finite-overflow": ("""
+        print(1e-200**-2.0)
+    """, "OverflowError"),
     "index-shrunk-inside-call": ("""
         def shrink(b):
             b.pop()

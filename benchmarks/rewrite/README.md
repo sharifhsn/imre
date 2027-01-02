@@ -1058,3 +1058,27 @@ The candidate won 7/12 and 9/12 pairs against Codon, but only 3/12
 wrapping pairs against the prior version. Compiler and differential
 runs on other cores shared the host CPU quota. The instruction savings
 alone do not establish a speedup.
+
+### Exceptional floating powers
+
+[nb-pow-long](nb-pow-long) uses 30 rounds against `nb-fixed-long` on
+CPU 4. Moving argument classification to a cold function reduced guest
+instructions to 396,716,638 (default) and 393,243,585 (wrap64).
+The two binary sizes grew by 40 bytes. Execution medians were **slower**
+than the direct predecessor, 78.943 vs 76.784 ms and 81.756 vs
+77.585 ms. The change corrects a Python exception mismatch.
+
+[nb-pow-confirm](nb-pow-confirm) repeats on CPU 4 with the original
+`nb-ordered-long` as `--previous`, 48 rounds and `--skip-instructions`.
+This measures the combined effects of the stable bounds, inline lists
+and power change. Both experiments used `nb-long` as `--base`.
+All energy lines matched the reference.
+
+| Mode | Ordered loop ms | Combined loop ms | Codon loop ms | Wins vs ordered / Codon | Process wins vs Codon |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Python | 91.224 | 80.444 | 84.356 | 34 / 28 | 31 |
+| wrap64 | 90.481 | 79.005 | 81.410 | 34 / 36 | 39 |
+
+Other workloads ran on separate cores of the same quota during these
+trials. Compare within each interleaved run. The small margin over
+Codon needs independent repeats.

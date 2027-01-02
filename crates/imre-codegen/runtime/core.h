@@ -91,13 +91,18 @@ static inline double true_div(double x, double y) {
     if (y == 0.0) fail("ZeroDivisionError", "division by zero");
     return x / y;
 }
+// On the supported binary64 libm target a pole at either signed zero
+// returns infinity. Infinite exponents have a separate rule, including
+// 0.0 ** -inf == inf. Do not read errno (the compiler does not preserve it).
+static __attribute__((cold,noinline)) double power_nonfinite(double x, double y, double z) {
+    if (!isfinite(x) || !isfinite(y)) return z;
+    if (x == 0 && y < 0) fail("ZeroDivisionError","zero to a negative power");
+    if (isnan(z)) fail("ValueError","complex result unavailable");
+    fail("OverflowError","(34, 'Numerical result out of range')");
+}
 static inline double power_double(double x, double y) {
-    if (x == 0 && y < 0) fail("ZeroDivisionError", "0.0 cannot be raised to a negative power");
-    double z = pow(x, y);
-    if (!isfinite(z) && isfinite(x) && isfinite(y)) {
-        if (isnan(z)) fail("ValueError","complex result unavailable");
-        fail("OverflowError","(34, 'Numerical result out of range')");
-    }
+    double z = pow(x,y);
+    if (__builtin_expect(!isfinite(z),0)) return power_nonfinite(x,y,z);
     return z;
 }
 static inline void finite_integer(double d) {

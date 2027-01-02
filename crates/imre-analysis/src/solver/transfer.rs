@@ -182,6 +182,30 @@ impl Solver<'_> {
                 }
                 result
             }
+            Op::ImportAll => {
+                let Some(Kind::Module(name)) = args[0].kind() else {
+                    return self.unknown(site, "wildcard import requires a known module");
+                };
+                let Some(source) = self.p.modules.get(&name).map(|m| m.file) else {
+                    return self.unknown(site, "unresolved native wildcard exports");
+                };
+                let Some(explicit) = self.p.star_sources.get(&source) else {
+                    return self.unknown(site, "missing source export summary");
+                };
+                self.wildcard_uses.entry(name).or_insert(site);
+                if explicit.is_none() {
+                    self.watch(super::Key::PublicNames(source));
+                }
+                let count = self.out.export_names(self.p, source).len();
+                for i in 0..count {
+                    let n = self.out.export_names(self.p, source)[i];
+                    let field = self.read(Place::Global(source, n));
+                    if !field.bottom() {
+                        self.write(global(n), &field);
+                    }
+                }
+                none()
+            }
             Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
             Op::Set(n) | Op::Delete(n) => self.write_attribute(site, &args[0], n, args.get(1)),
             Op::Unary(Unary::Not) => Fact::boolean(args[0].truth().map(|v| !v)),

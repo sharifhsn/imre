@@ -48,6 +48,7 @@ pub(super) fn compile(
     }];
     let mut seen = HashSet::new();
     let mut main_visible = false;
+    let mut star_targets = HashSet::new();
     let mut imports_sys = false;
     let mut imports_builtins = false;
     let mut next = 0;
@@ -57,6 +58,12 @@ pub(super) fn compile(
         next += 1;
         let Some(input) = input else { continue };
         let targets = ty_python_core::source_imports(db, input, origin);
+        if !targets.wildcards.is_empty() {
+            // The script's bindings may be replaced even if a stub hides
+            // the corresponding runtime exports from semantic indexing.
+            main_visible |= next == 1;
+            star_targets.extend(targets.wildcards.iter().map(ToString::to_string));
+        }
         for target in targets.modules.iter().chain(&targets.possible_children) {
             // Built-in modules precede filesystem imports. Extension and
             // ordinary Python modules can be shadowed by the project.
@@ -152,6 +159,15 @@ pub(super) fn compile(
         let module = p.modules.get_mut(&unit.name).unwrap();
         module.init = init;
         let id = module.file;
+        if star_targets.contains(p.name(unit.name)) {
+            let explicit = unit
+                .input
+                .and_then(|input| {
+                    ty_python_core::static_dunder_all::literal_export_sequence(db, input)
+                })
+                .map(|names| names.iter().map(|n| p.names.intern(n.as_str())).collect());
+            p.star_sources.insert(id, explicit);
+        }
         let Some(input) = unit.input else {
             let mut body = Builder::new();
             let value = body.emit(BlockId::new(0), Op::None, &[], Span::default());

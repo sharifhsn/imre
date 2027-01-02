@@ -1708,3 +1708,30 @@ for platform names like `os.sendfile`, `os.O_DIRECTORY` and
 `os.register_at_fork`. Looking through CPython's Python-written
 `os.py` reaches a wildcard import from the platform module. A missing
 binding in an incomplete compiler model cannot establish absence.
+
+### Wildcard bindings on the Black import graph
+
+[Inventory](black-wildcards.json) with `black_graph.py --inventory --values`
+and the same sources as above. Compare `e43b528ea` with only the Cargo
+pin updated to `sharifhsn/ruff@863f51125` against the compiler adding this
+report. This holds ty constant and isolates the consumer changes.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions | 392 | 681 |
+| Calls | 1,933 | 3,054 |
+| Reached blocks | 2,355 | 4,867 |
+| Slots | 14,341 | 20,151 |
+| SSA rows in reached blocks | 46,533 | 73,103 |
+| Values at bottom | 2,775 | 3,930 |
+| Unbounded kinds | 3,302 | 5,518 |
+| Issues | 977 | 1,673 |
+| Distinct diagnostic lines | 924 | 1,532 |
+
+60 distinct messages disappeared, 668 appeared and five changed count.
+Of the new ones, 64 are in `re/_parser.py`, 64 in `traceback.py`, 58 in
+`argparse.py` and 20 in Black's `blib2to3/pgen2/pgen.py`. These are
+conservative dependencies. Reachability does not prove that CPython runs
+a particular path. Missing native modules such as `_ast` and `posix` and
+unproven export declarations still block native execution. There is no
+formatting time to report yet.

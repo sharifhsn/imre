@@ -162,6 +162,9 @@ pub struct Program {
     pub catalog: Catalog,
     pub files: Vec<Source>,
     pub modules: std::collections::BTreeMap<Symbol, Module>,
+    /// Source modules requested by a wildcard. Some records an ordered
+    /// declaration candidate. None still needs an absence proof.
+    pub star_sources: std::collections::BTreeMap<File, Option<Box<[Symbol]>>>,
     pub functions: Vec<Function>,
     /// Initial docstrings of lexical definitions and module initializers.
     /// Optimizer-created versions inherit the original metadata.

@@ -197,7 +197,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 }
                 for alias in import.names() {
                     if alias.name().as_str() == "*" {
-                        self.unsupported(span(alias), "wildcard import");
+                        self.ssa.emit(Op::ImportAll, &[value], span(alias));
                         continue;
                     }
                     let member = self.intern(alias.name().as_str());

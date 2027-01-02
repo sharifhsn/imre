@@ -328,3 +328,92 @@ fn builtin_shortcut_tracks_edits_to_nested_writes() {
         }
     }
 }
+
+#[test]
+fn wildcard_demand_and_order_follow_dependency_edits() {
+    use imre_analysis::{Place, analyze};
+    let mut session = Session::new().unwrap();
+    let app = source("from api import *");
+    for (sequence, want) in [
+        ("['y','_z','x','x']", vec!["y", "_z", "x", "x"]),
+        ("('x','y','_z')", vec!["x", "y", "_z"]),
+        ("[]", vec![]),
+    ] {
+        session
+            .update("api.py", &format!("x=3\ny=4\n_z=9\n__all__={sequence}"))
+            .unwrap();
+        let p = session.compile(app.clone()).unwrap();
+        let a = analyze(&p, Policy::default()).unwrap();
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+        let module = p.modules[&p.names.find("api").unwrap()];
+        let keys = a
+            .export_names(&p, module.file)
+            .iter()
+            .map(|&n| p.name(n))
+            .collect::<Vec<_>>();
+        assert_eq!(keys, want);
+        let slot = Place::Global(p.function(Program::ENTRY).file, p.names.find("_z").unwrap());
+        assert_eq!(a.memory.contains_key(&slot), want.contains(&"_z"));
+    }
+    let p = session.compile(source("import api\nprint(api.x)")).unwrap();
+    assert!(p.star_sources.is_empty());
+}
+
+#[test]
+fn exports_never_assume_a_stale_list_or_a_fallback_hook() {
+    use imre_analysis::analyze;
+    for (extra, change) in [
+        ("", "api.__all__[0]='z'"),
+        ("", "names=api.__all__\nnames.append('z')"),
+        ("", "api.__all__=('z',)"),
+        ("", "del api.__all__"),
+        ("__all__.append('z')", ""),
+        ("def __getattr__(key): return 31", ""),
+    ] {
+        let mut session = Session::new().unwrap();
+        session
+            .update("api.py", &format!("x=3\nz=7\n__all__=['x']\n{extra}"))
+            .unwrap();
+        let text = format!("import api\n{change}\nfrom api import *");
+        let p = session.compile(source(&text)).unwrap();
+        let a = analyze(&p, Policy::default()).unwrap();
+        assert!(
+            a.issues
+                .iter()
+                .any(|i| i.message.contains("wildcard import")),
+            "{extra} {change} {:?}",
+            a.issues
+        );
+        assert!(imre_layout::lower(&p, &a).is_err());
+    }
+}
+
+#[test]
+fn a_new_global_name_reaches_transitive_wildcards() {
+    use imre_analysis::{Observation, Place, analyze};
+    let mut session = Session::new().unwrap();
+    session
+        .update(
+            "first.py",
+            "def assign():\n global x\n x=71\nassign()\n_y=9",
+        )
+        .unwrap();
+    session.update("api.py", "from first import *").unwrap();
+    let p = session
+        .compile(source("from api import *\nprint(x)"))
+        .unwrap();
+    let a = analyze(&p, Policy::default()).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    let slot = |file, name| Place::Global(file, p.names.find(name).unwrap());
+    let file = p.function(Program::ENTRY).file;
+    assert_eq!(a.slot(slot(file, "x")).exact_int(), Some(71));
+    assert!(!a.memory.contains_key(&slot(file, "_y")));
+    let mid = p.modules[&p.names.find("api").unwrap()];
+    let frame = a.frame(Program::ENTRY);
+    assert!(
+        frame
+            .effects
+            .contains(&Observation::Read(slot(mid.file, "x")))
+    );
+    assert!(frame.may_write(slot(file, "x")));
+}

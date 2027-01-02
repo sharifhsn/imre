@@ -24,6 +24,7 @@ struct BodyCells {
 pub(super) struct Dependencies {
     frames: Vec<BodyCells>,
     memory: FxHashMap<Place, Cell>,
+    namespaces: FxHashMap<imre_ir::File, Cell>,
 }
 
 impl Dependencies {
@@ -31,6 +32,7 @@ impl Dependencies {
         Self {
             frames: (0..n).map(|_| BodyCells::default()).collect(),
             memory: FxHashMap::default(),
+            namespaces: FxHashMap::default(),
         }
     }
 
@@ -45,6 +47,7 @@ impl Dependencies {
             Key::Value(site) => &mut self.frames[site.function.index()].values[site.value.index()],
             Key::Return(f) => &mut self.frames[f.index()].result,
             Key::Memory(slot) => self.memory.entry(slot).or_default(),
+            Key::PublicNames(file) => self.namespaces.entry(file).or_default(),
         }
     }
 }

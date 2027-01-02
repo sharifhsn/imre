@@ -257,6 +257,9 @@ pub struct Analysis {
     pub properties: crate::Properties,
     pub sections: BTreeMap<Site, Section>,
     pub memory: BTreeMap<Place, Fact>,
+    /// Candidate keys for wildcard copies from a module without a
+    /// literal export sequence. Presence is checked at the statement.
+    pub public_names: BTreeMap<imre_ir::File, Vec<imre_ir::Symbol>>,
     /// All observed record allocations, grouped independently of their
     /// physical layout. None for a site means its initializer is not known.
     pub(crate) constructors: crate::classes::Constructors,
@@ -297,6 +300,7 @@ impl Analysis {
             rejected: BTreeMap::new(),
             sections: BTreeMap::new(),
             memory: BTreeMap::new(),
+            public_names: BTreeMap::new(),
             constructors: BTreeMap::new(),
             field_writers: BTreeMap::new(),
             element_writers: BTreeMap::new(),
@@ -339,6 +343,18 @@ impl Analysis {
             self.frame(s.function).fact(s.value)
         }
     }
+    pub fn export_names<'a>(
+        &'a self,
+        p: &'a imre_ir::Program,
+        file: imre_ir::File,
+    ) -> &'a [imre_ir::Symbol] {
+        if let Some(names) = &p.star_sources[&file] {
+            names
+        } else {
+            self.public_names.get(&file).map_or(&[], Vec::as_slice)
+        }
+    }
+
     pub fn slot(&self, place: Place) -> Fact {
         self.memory.get(&place).cloned().unwrap_or_default()
     }

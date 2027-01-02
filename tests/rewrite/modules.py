@@ -8,6 +8,346 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "star-readonly-export-list": {
+        "api.py": """
+            __all__=['n','m']
+            n=31
+            m=11
+        """,
+        "app.py": """
+            import api
+            print(api.__all__)
+            from api import *
+            print(n,m)
+        """,
+    },
+    "star-readonly-tuple": {
+        "api.py": """
+            __all__=('n','m')
+            n=41
+            m=13
+        """,
+        "app.py": """
+            from api import __all__ as fields
+            from api import *
+            print(fields,m,n)
+        """,
+    },
+    "module-reflect-builtin": {
+        "api.py": """
+            def len(value): return 13
+            import api
+            print(len('xyz'))
+            delattr(api, 'len')
+            print(len('xyz'))
+        """,
+        "app.py": """
+            import api
+        """,
+    },
+    "module-reflect-builtin-alias": {
+        "api.py": """
+            def len(value): return 13
+            import api
+            from builtins import delattr as clear
+            print(len('xyz'))
+            clear(api, 'len')
+            print(len('xyz'))
+        """,
+        "app.py": """
+            import api
+        """,
+    },
+    "module-reflect-builtin-store": {
+        "api.py": """
+            import api
+            def separate(value):return 25
+            print(len('ab'))
+            setattr(api,'len',separate)
+            print(len('ab'))
+            delattr(api,'len')
+            print(len('ab'))
+        """,
+        "app.py": """
+            import api
+        """,
+    },
+    "module-reflect-builtin-key": {
+        "api.py": """
+            import api
+            def len(value): return 42
+            def clear(use_len):
+                n='len' if use_len else 'zip'
+                delattr(api,n)
+            clear(True)
+            print(len('abc'))
+        """,
+        "app.py": """
+            import api
+        """,
+    },
+    "star-partial-order": {
+        "api.py": """
+            a=1
+            b=2
+            __all__=['b','b','missing','a']
+        """,
+        "app.py": """
+            a=91
+            b=77
+            try:
+                from api import *
+            except AttributeError as e: print(e)
+            print(a,b)
+        """,
+    },
+    "star-typed-data": {
+        "api.py": """
+            from defns import *
+            q=5
+        """,
+        "defns.py": """
+            s='a'
+            _hidden=12
+        """,
+        "app.py": """
+            q='unchanged'
+            _hidden=51
+            from api import *
+            print(q,s,_hidden)
+        """,
+    },
+    "star-between-imports": {
+        "api.py": """
+            x=42
+        """,
+        "app.py": """
+            from api import *
+            print(x)
+            import api
+            del api.x
+            x=6
+            from api import *
+            print(x)
+        """,
+    },
+    "star-empty-binding": {
+        "api.py": """
+            _private=4
+        """,
+        "app.py": """
+            _private=11
+            from api import *
+            print(_private)
+        """,
+    },
+    "star-public": {
+        "api.py": """
+            print('load')
+            x = 3
+            _y = 5
+            def inc(a): return a + x
+        """,
+        "app.py": """
+            _y=99
+            from api import *
+            print(x,inc(4),_y)
+            from api import *
+            print(x)
+        """,
+    },
+    "star-literal": {
+        "api.py": """
+            __all__ = ['z','_p','z']
+            x = 3
+            z = 9
+            _p = 'private'
+        """,
+        "app.py": """
+            x = 17
+            from api import *
+            print(x,z,_p)
+        """,
+    },
+    "star-empty": {
+        "api.py": """
+            print('initialized')
+            __all__=()
+            x = 3
+        """,
+        "app.py": """
+            x = 5
+            from api import *
+            print(x)
+        """,
+    },
+    "star-conditional": {
+        "api.py": """
+            flag=False
+            if flag: y=13
+            x=7
+            z=8
+            del z
+        """,
+        "app.py": """
+            y=11
+            z=33
+            from api import *
+            print(x,y,z)
+        """,
+    },
+    "star-nested": {
+        "data.py": """
+            def triple(n):return n*3
+            v=5
+        """,
+        "api.py": """
+            from data import *
+            def run(n):return triple(n)+v
+        """,
+        "app.py": """
+            from api import *
+            print(triple(3),v,run(2))
+        """,
+    },
+    "star-rebind": {
+        "api.py": """
+            x=10
+        """,
+        "app.py": """
+            import api
+            api.x=9
+            api.y=7
+            from api import *
+            api.x=3
+            print(x,y,api.x)
+        """,
+    },
+    "star-class": {
+        "api.py": """
+            class A:
+                def __init__(self,x): self.x=x
+                def show(self):return self.x
+        """,
+        "app.py": """
+            from api import *
+            print(A(17).show())
+        """,
+    },
+    "star-partial": {
+        "api.py": """
+            a=8
+            c=6
+            __all__=('a','b','c')
+        """,
+        "app.py": """
+            a=1
+            c=9
+            try:
+                from api import *
+            except AttributeError as e: print(e)
+            print(a,c)
+        """,
+    },
+    "star-relative": {
+        "pkg/__init__.py": """
+            from .data import *
+        """,
+        "pkg/data.py": """
+            __all__=['a','fn']
+            a=3
+            def fn(x):return x+a
+        """,
+        "app.py": """
+            from pkg import *
+            print(fn(4),a)
+        """,
+    },
+    "star-cycle": {
+        "left.py": """
+            a=1
+            from right import *
+            b=2
+        """,
+        "right.py": """
+            b=17
+            from left import *
+            print('right',a,b)
+        """,
+        "app.py": """
+            from left import *
+            print(a,b)
+        """,
+    },
+    "star-stub": {
+        "api.py": """
+            __all__=('x',)
+            x=53
+            y=12
+        """,
+        "api.pyi": """
+            __all__=('y',)
+            y:int
+        """,
+        "app.py": """
+            y=3
+            from api import *
+            print(x,y)
+        """,
+    },
+    "star-mutation": {
+        "api.py": """
+            x=[1]
+            __all__=['x']
+        """,
+        "app.py": """
+            from api import *
+            import api
+            x.append(3)
+            print(api.x,x is api.x)
+        """,
+    },
+    "star-shadow": {
+        "api.py": """
+            __all__=('len',)
+            def len(x): return 73
+        """,
+        "app.py": """
+            print(len('hello'))
+            from api import *
+            print(len('test'))
+            del len
+            print(len('abc'))
+        """,
+    },
+    "star-deleted-bound": {
+        "api.py": """
+            x=7
+            z=9
+        """,
+        "app.py": """
+            import api
+            delattr(api,'z')
+            z=6
+            from api import *
+            print(x,z)
+        """,
+    },
+    "star-ambient": {
+        "api.py": """
+            import sys
+            print(sys.exception())
+            __all__=['x']
+            x=2
+        """,
+        "app.py": """
+            try:
+                raise ValueError('inside')
+            except ValueError:
+                from api import *
+                print(x)
+        """,
+    },
     "module-overrides-builtin": {
         "lib.py": """
             def size():

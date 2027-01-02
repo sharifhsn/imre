@@ -183,6 +183,19 @@ impl Proof<'_> {
                     observed.insert(key);
                 }
             }
+            Op::ImportAll => {
+                if let Some(Kind::Module(m)) = frame.fact(body.args(v)[0]).kind()
+                    && let Some(unit) = self.p.modules.get(&m)
+                    && self.p.star_sources.contains_key(&unit.file)
+                {
+                    for &name in self.a.export_names(self.p, unit.file) {
+                        let slot = Place::Global(unit.file, name);
+                        if remaining.contains(&slot) {
+                            observed.insert(slot);
+                        }
+                    }
+                }
+            }
             Op::Get(n) | Op::From(n) => {
                 if let Some(Kind::Module(m)) = frame.fact(body.args(v)[0]).kind()
                     && let Some(unit) = self.p.modules.get(&m)

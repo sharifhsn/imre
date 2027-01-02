@@ -39,6 +39,8 @@ pub enum Op {
     Import(Symbol),
     /// Conditional submodule import for a missing package member.
     ImportChild(Symbol),
+    /// Copy module exports after initialization, at the original statement.
+    ImportAll,
     /// Import a member. A missing binding has import-specific diagnostics.
     From(Symbol),
     Unbound(Symbol),
@@ -448,9 +450,9 @@ impl Op {
             | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_)
             | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_)
-            | StoreGlobal(_) | Get(_) | From(_) | Delete(_) | Unary(_) | Truth | Unpack(_)
-            | Iter | Advance | Ready | Item | Completion | CloseDelegate | Project(_)
-            | ReadCell | DeleteCell => arity == 1,
+            | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth
+            | Unpack(_) | Iter | Advance | Ready | Item | Completion | CloseDelegate
+            | Project(_) | ReadCell | DeleteCell => arity == 1,
             Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
             | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,

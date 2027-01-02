@@ -150,6 +150,15 @@ pub fn verify(program: &Program) -> Result<(), String> {
     {
         return Err("missing parameterless module entry".into());
     }
+    for (&file, explicit) in &program.star_sources {
+        if !program.modules.values().any(|m| m.file == file)
+            || explicit
+                .as_deref()
+                .is_some_and(|keys| keys.iter().any(|&n| !names.contains(n)))
+        {
+            return Err("invalid wildcard export declaration".into());
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     for (&name, m) in &program.modules {
         let valid = names.contains(name)
@@ -274,6 +283,15 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
                 references = true;
             }
             Op::Cell(_) | Op::ReadCell | Op::StoreCell | Op::DeleteCell => references = true,
+            Op::ImportAll
+                if !matches!(body.op(body.args(v)[0]), Op::Import(_))
+                    || program
+                        .modules
+                        .get(&fun.name)
+                        .is_none_or(|m| m.file != fun.file) =>
+            {
+                return Err("wildcard import needs a module initializer and an import".into());
+            }
             Op::ImportChild(n) if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) => {
                 return Err("missing parent for conditional import".into());
             }

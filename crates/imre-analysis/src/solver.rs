@@ -21,6 +21,7 @@ mod transfer;
 enum Key {
     Value(Site),
     Memory(Place),
+    PublicNames(imre_ir::File),
     Return(Func),
 }
 
@@ -44,6 +45,7 @@ struct Solver<'a> {
     queue: Queue,
     subscriptions: Dependencies,
     unresolved: std::collections::BTreeMap<Site, Pending>,
+    wildcard_uses: std::collections::BTreeMap<Symbol, Site>,
     local_effects: Vec<std::collections::BTreeSet<Obs>>,
     delegated_maps: std::collections::BTreeSet<(Func, Site)>,
 }
@@ -105,6 +107,7 @@ fn propagate(
         queue: Queue::new(p.functions.len()),
         subscriptions: Dependencies::new(p.functions.len()),
         unresolved: Default::default(),
+        wildcard_uses: Default::default(),
         local_effects: vec![Default::default(); p.functions.len()],
         delegated_maps: Default::default(),
     };
@@ -218,6 +221,11 @@ fn propagate(
     s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
     s.out.properties.finish(&s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out)?;
+    for (name, site) in s.wildcard_uses {
+        if let Err(reason) = s.out.validate_exports(p, p.modules[&name]) {
+            s.out.issues.push(p.at(site.function, site.value, reason));
+        }
+    }
     s.out.initialized = crate::presence::summarize(p, &s.out);
     s.out.immutable_cells = crate::bindings::prove(p, &s.out)?;
     Ok(s.out)
@@ -264,6 +272,7 @@ impl<'a> Solver<'a> {
         let old = match key {
             Key::Value(v) => &mut self.out.frames[v.function.index()].values[v.value.index()],
             Key::Memory(slot) => self.out.memory.entry(slot).or_default(),
+            Key::PublicNames(_) => unreachable!("export sets grow on publication"),
             Key::Return(f) => &mut self.out.frames[f.index()].result,
         };
         let mut bounded;
@@ -284,6 +293,7 @@ impl<'a> Solver<'a> {
         } else {
             fact
         };
+        let first = old.bottom();
         let previous = old.interval;
         let reals = old.reals;
         if old.join(fact, false, wrap) {
@@ -323,6 +333,16 @@ impl<'a> Solver<'a> {
                 }
             }
             self.notify(key);
+            if first
+                && let Key::Memory(Place::Global(file, n)) = key
+                && matches!(self.p.star_sources.get(&file), Some(None))
+                && !self.p.name(n).starts_with('_')
+            {
+                // A new name can change a downstream wildcard even when
+                // its module operand and every previous name are stable.
+                self.out.public_names.entry(file).or_default().push(n);
+                self.notify(Key::PublicNames(file));
+            }
         }
     }
 

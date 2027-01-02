@@ -293,6 +293,51 @@ impl Emit<'_> {
                 }
                 "0".into()
             }
+            ImportAll(module) => {
+                let p = self.p.program;
+                let source = p.modules[module].file;
+                let target = p.function(self.f).file;
+                let explicit = p.star_sources[&source].is_some();
+                for &name in self.p.analysis.export_names(p, source) {
+                    let src = Place::Global(source, name);
+                    let dst = Place::Global(target, name);
+                    let field = slot(src);
+                    let guarded = self.p.needs_flag(src);
+                    if explicit && guarded {
+                        let message = quoted(&format!(
+                            "module '{}' has no attribute '{}'",
+                            text(*module),
+                            text(name)
+                        ));
+                        if !self.p.slots.contains_key(&src) {
+                            writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                            break;
+                        }
+                        writeln!(
+                            out,
+                            " if (!has_{field}) fail(\"AttributeError\",{message});"
+                        )
+                        .unwrap();
+                    }
+                    // Implicit copies skip missing or deleted names and
+                    // leave any previous destination binding intact.
+                    let dest = slot(dst);
+                    let value = self.convert(
+                        &View::new(self.p.slot(src), field.clone()),
+                        self.p.slot(dst),
+                    )?;
+                    let mut publish = format!("{dest}={value};");
+                    if self.p.needs_flag(dst) {
+                        write!(publish, " has_{dest}=true;").unwrap();
+                    }
+                    if guarded && !explicit {
+                        writeln!(out, " if (has_{field}) {{ {publish} }}").unwrap();
+                    } else {
+                        writeln!(out, " {publish}").unwrap();
+                    }
+                }
+                "0".into()
+            }
             Import {
                 module,
                 conditional,

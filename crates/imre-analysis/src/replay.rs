@@ -110,6 +110,7 @@ impl<'a> Replay<'a> {
                         Op::Advance => self.private_step(f, body, args[0], &local),
                         Op::Import(_)
                         | Op::ImportChild(_)
+                        | Op::ImportAll
                         | Op::Class(_)
                         | Op::Function(_)
                         | Op::Compare(Compare::Is | Compare::IsNot)

@@ -91,6 +91,7 @@ pub enum Action {
         name: Symbol,
         candidates: Box<[Place]>,
     },
+    ImportAll(Symbol),
     Import {
         module: Symbol,
         conditional: bool,
@@ -834,6 +835,12 @@ impl Selector<'_> {
             Op::Class(c) => {
                 self.definition(c)?;
                 Action::DefineClass(c)
+            }
+            Op::ImportAll => {
+                let Some(Kind::Module(module)) = frame.fact(args[0]).kind() else {
+                    return Err("wildcard import requires one source module".into());
+                };
+                Action::ImportAll(module)
             }
             Op::Import(n) | Op::ImportChild(n) if self.p.modules.contains_key(&n) => {
                 Action::Import {

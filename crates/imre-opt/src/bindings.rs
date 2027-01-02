@@ -3,18 +3,27 @@
 //! value exists there, even if a callback replaced the original value.
 //! Keep the actual load. Propagating the stored value would be unsound.
 
-use imre_ir::{Builder, Func, Op, VerifiedProgram};
+use imre_ir::{Builder, Builtin, Func, Op, VerifiedProgram};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn resolve(p: &mut VerifiedProgram) -> Result<usize, String> {
     let mut deletes = BTreeSet::new();
     let mut attributes = BTreeSet::new();
+    // The attribute rewrite can expose a Delete after this pass, even
+    // through an alias of builtins.delattr. Every name accepted by that
+    // rewrite has a literal producer somewhere in the original program.
+    let mut literals = BTreeSet::new();
+    let mut reflective = p.names.find("delattr").is_some();
     let mut candidates = vec![];
     for (i, fun) in p.functions.iter().enumerate() {
         let body = &fun.body;
         let mut fallbacks = vec![];
         for v in body.values() {
             match body.op(v) {
+                Op::Builtin(Builtin::DelAttr) => reflective = true,
+                Op::Str(n) => {
+                    literals.insert(n);
+                }
                 Op::DeleteGlobal(n) => {
                     deletes.insert((fun.file, n));
                 }
@@ -40,6 +49,7 @@ pub(super) fn resolve(p: &mut VerifiedProgram) -> Result<usize, String> {
             if let Op::StoreGlobal(n) = body.op(v)
                 && !deletes.contains(&(fun.file, n))
                 && !attributes.contains(&n)
+                && !(reflective && literals.contains(&n))
             {
                 writes.entry(n).or_insert_with(Vec::new).push(v);
             }

@@ -1418,3 +1418,39 @@ predecessors. A later solve can discover a different global binding, so
 a singleton observed in the initial solve is insufficient. Exact str
 literals allow a finite switch without invoking arbitrary equality. Dynamic
 names, custom attribute hooks and open call boundaries remain limitations.
+
+### Wildcard imports, runtime binding and incremental export sets
+
+CPython 3.14.5 [import_all_from](https://github.com/python/cpython/blob/v3.14.5/Python/intrinsics.c#L40-L129)
+reads `__all__`, falling back to the keys of the namespace and excluding
+leading underscores only in the latter case. Lookups and writes alternate.
+A failed lookup leaves preceding writes visible to a handler. A sorted set
+of public type names loses both this order and the explicit private names.
+
+Ruff [#28972](https://github.com/astral-sh/ruff/pull/28972),
+[#31779](https://github.com/astral-sh/ruff/pull/31779) and
+[#32039](https://github.com/astral-sh/ruff/pull/32039) illustrate the cost
+of enumerating transitive exports and resolving hooks just to find a small
+literal export list. The review of [#17947](https://github.com/astral-sh/ruff/pull/17947)
+also raises cycles when resolving arbitrary expressions in export lists.
+[#26388](https://github.com/astral-sh/ruff/pull/26388) concerns shadowing by
+wildcards, while [#27119](https://github.com/astral-sh/ruff/pull/27119)
+distinguishes runtime re-exports from API conventions. The discussion of
+[#22314](https://github.com/astral-sh/ruff/pull/22314) shows why treating
+module hooks as a substitute for import resolution is problematic.
+
+The [fork](https://github.com/sharifhsn/ruff/commit/863f51125255be0011f5737537bc78576bf367f6)
+shares the flat literal scan. ty keeps its sorted set and cycle convergence.
+An independent Salsa result supplies source order and repetitions only for
+modules which are targets of wildcard imports. A changed order can now
+invalidate the compiler result without changing the set used by ty.
+
+Imre validates that candidate against the actual allocation, deletion,
+mutation and call graph facts after convergence. In particular an alias
+can replace an item without resizing a list. Implicit consumers subscribe
+to the first publication of each public name and to the values themselves.
+Reading the keys once would miss later discoveries in cycles. Each import
+performs guarded typed copies at the program point. There is no global map
+of boxed module values. Implicit order is unobservable in this subset with
+no module hooks, live namespace iteration or finalizers. Supporting those
+features will require preserving insertion order where observable.

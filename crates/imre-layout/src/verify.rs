@@ -427,6 +427,34 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("invalid affix predicate ABI".into()));
                             }
                         }
+                        Action::ImportAll(module) => {
+                            if body.op(v) != Op::ImportAll
+                                || frame.fact(body.args(v)[0]).kind() != Some(Kind::Module(*module))
+                                || inst.ty != Ty::NONE
+                            {
+                                return Err(err("invalid wildcard operation".into()));
+                            }
+                            let source = p
+                                .program
+                                .modules
+                                .get(module)
+                                .ok_or_else(|| err("unknown wildcard source".into()))?;
+                            if !p.program.star_sources.contains_key(&source.file) {
+                                return Err(err("missing wildcard source".into()));
+                            }
+                            for &name in a.export_names(p.program, source.file) {
+                                let src = Place::Global(source.file, name);
+                                let dst = Place::Global(p.program.function(f).file, name);
+                                if let Some(&from) = p.slots.get(&src) {
+                                    let to = p.slots.get(&dst).ok_or_else(|| {
+                                        err("inconsistent wildcard storage".into())
+                                    })?;
+                                    conversion(p, from, *to).map_err(err)?;
+                                } else if p.program.star_sources[&source.file].is_none() {
+                                    return Err(err("missing implicit source slot".into()));
+                                }
+                            }
+                        }
                         Action::Import {
                             module,
                             conditional,

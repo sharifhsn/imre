@@ -7,8 +7,8 @@ is available only from the tagged history.
 
 ## Reading this log
 
-These checkpoints are chronological. [The latest property and module
-results](#property-values-and-the-resolution-of-module-names) include
+These checkpoints are chronological. [The wildcard import
+results](#typed-wildcard-imports) include
 native execution and outstanding failures. Earlier sections describe
 intermediate states of the rewrite.
 
@@ -1120,3 +1120,24 @@ Go source in both modes was the Python 3.14 diagnostic for writing a
 field on None. Both executables returned 3162. The
 [Black graph](../../benchmarks/rewrite/README.md#attribute-lookup-on-the-black-import-graph)
 has 977 diagnostics and exposes unresolved platform capabilities.
+
+## Typed wildcard imports
+
+The shared ty query supplies ordered explicit exports from the flat tree.
+A semantic import subscribes to new public names for implicit exports
+and to the individual global slots. Source presence flags govern actual
+copies at each import. Explicit names preserve order, private names and
+partial writes on failure. The export proof rejects dynamic declarations,
+module hooks, mutable aliases and unresolved explicit cycles. Native
+wildcard providers remain open. Module binding elimination now preserves
+the builtin fallback when reflective deletion can expose it later.
+
+The fork passed 123 core tests and strict Clippy. Imre passed 227 rewrite
+Rust tests and strict Clippy on the rewrite targets. The 51 module
+fixtures passed against CPython 3.14.5 with ASan and UBSan at Python O0,
+Python O3 and wrap64 O3. Another 86 attribute, binding and inlining
+fixtures passed with UBSan. The fourteen benchmark executables across the
+two policies were byte-identical to the pre-change builds.
+The [Black inventory](../../benchmarks/rewrite/README.md#wildcard-bindings-on-the-black-import-graph)
+now reaches 681 functions and reports 1,673 issues. The formatter cannot
+yet be built.

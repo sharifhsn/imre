@@ -500,3 +500,27 @@ implementations share one declaration or one layout. [Codon #892](https://github
 discusses invalidation of narrowed member paths across calls. Dispatch
 on the captured SSA value. Rereading mutable storage after evaluating
 arguments could select a different target.
+
+### Callable identities and signatures
+
+[Ruff #30356](https://github.com/astral-sh/ruff/pull/30356) and
+[#32186](https://github.com/astral-sh/ruff/pull/32186) preserve parameter
+order with one node per declaration. Error recovery may preserve invalid
+syntax too. Check the signature before trusting the positions. Use the
+same declaration queue for functions and lambdas. Evaluate defaults in
+the enclosing scope before entering the body scope indexed by ty.
+
+[ty #29025](https://github.com/astral-sh/ruff/pull/29025) and
+[#29553](https://github.com/astral-sh/ruff/pull/29553) explore stable
+identity and finite signatures in the presence of recursive inference.
+[#29623](https://github.com/astral-sh/ruff/pull/29623) shows how premature
+merging across wrappers loses callable information. Separate declaration
+identity, runtime identity and specialization. Never use the evolving
+result type as part of the declaration identity. Repeated closures will
+need their own environments and identity evidence.
+
+[Codon's keyword ordering fix](https://github.com/exaloop/codon/commit/9e193926)
+and its type checker's tuple and named tuple packing illustrate why
+evaluation, binding and representation should be separate. Preserve
+evaluation in SSA and bind once per selected callee. Python's keyword
+pack is a fresh mutable dictionary whenever a callee observes it.

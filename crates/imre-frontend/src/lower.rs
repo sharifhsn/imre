@@ -7,6 +7,26 @@ use ty_python_core::{FileScopeId, SemanticIndex, scope::NodeWithScopeRef};
 mod expr;
 mod stmt;
 
+/// Keep handles into Ruff's source arena until each body is lowered.
+/// Function identities are allocated before visiting the body, so a
+/// recursive return type cannot create another declaration.
+#[derive(Clone, Copy)]
+enum Code<'a> {
+    Module(ast::Suite<'a>),
+    Function(ast::StmtFunctionDef<'a>),
+    Lambda(ast::ExprLambda<'a>),
+}
+
+impl<'a> Code<'a> {
+    fn parameters(self) -> Option<ast::Parameters<'a>> {
+        match self {
+            Self::Module(_) => None,
+            Self::Function(n) => Some(n.parameters()),
+            Self::Lambda(n) => n.parameters(),
+        }
+    }
+}
+
 struct Unit<'ast, 'db> {
     ir: &'ast mut Program,
     file: File,
@@ -14,7 +34,7 @@ struct Unit<'ast, 'db> {
     db: &'db Database,
     input: ty_python_core::ProgramFile<'db>,
     index: &'db SemanticIndex<'db>,
-    definitions: Vec<(ast::StmtFunctionDef<'ast>, Symbol)>,
+    definitions: Vec<(Code<'ast>, Symbol)>,
     shared: Option<HashSet<Symbol>>,
 }
 
@@ -59,7 +79,6 @@ pub(super) fn translate<'ast, 'db>(
     input: ty_python_core::ProgramFile<'db>,
 ) -> Result<(), Problem> {
     let file = ir.modules[&module_name].file;
-    let end = Span::new(0, ir.files[file.index()].text.len() as u32);
     // Only a private script can exclude names proven local to its initializer.
     // A source module may be observed by other modules at any import boundary.
     let shared = nested.map(|names| names.iter().map(|n| ir.names.intern(n.as_str())).collect());
@@ -73,33 +92,40 @@ pub(super) fn translate<'ast, 'db>(
         shared,
         definitions: vec![],
     };
-    unit.function(None, module_name, suite, end)?;
+    unit.function(Code::Module(suite), module_name)?;
     let mut i = 0;
     while let Some(&(node, name)) = unit.definitions.get(i) {
-        unit.function(Some(node), name, node.body(), span(node))?;
+        unit.function(node, name)?;
         i += 1;
     }
     Ok(())
 }
 
 impl<'ast> Unit<'ast, '_> {
-    fn function(
-        &mut self,
-        node: Option<ast::StmtFunctionDef<'ast>>,
-        name: Symbol,
-        suite: ast::Suite<'ast>,
-        loc: Span,
-    ) -> Result<(), Problem> {
-        let scope = node.map_or_else(FileScopeId::global, |f| {
-            self.index.node_scope(NodeWithScopeRef::Function(f))
-        });
+    fn function(&mut self, code: Code<'ast>, name: Symbol) -> Result<(), Problem> {
+        let module = matches!(code, Code::Module(_));
+        let (loc, owner) = match code {
+            Code::Module(_) => (
+                Span::new(0, self.ir.files[self.file.index()].text.len() as u32),
+                NodeWithScopeRef::Module,
+            ),
+            Code::Function(f) => (span(f), NodeWithScopeRef::Function(f)),
+            Code::Lambda(f) => (span(f), NodeWithScopeRef::Lambda(f)),
+        };
+        let scope = if module {
+            FileScopeId::global()
+        } else {
+            self.index
+                .try_node_scope(owner)
+                .ok_or_else(|| Problem::new(self.file, loc, "missing callable scope"))?
+        };
         let mut ssa = Ssa::new();
         let mut params = vec![];
         let mut defaults = vec![];
         let mut positional_only = 0;
         let mut keyword_only = 0;
-        if let Some(f) = node {
-            for p in f.parameters().items() {
+        if let Some(parameters) = code.parameters() {
+            for p in parameters.items() {
                 let key = self.ir.names.intern(p.name().as_str());
                 params.push(key);
                 if p.default().is_some() {
@@ -117,7 +143,7 @@ impl<'ast> Unit<'ast, '_> {
                 continue;
             }
             let key = self.ir.names.intern(symbol.name().as_str());
-            if node.is_none() && self.shared.as_ref().is_none_or(|s| s.contains(&key)) {
+            if module && self.shared.as_ref().is_none_or(|s| s.contains(&key)) {
                 continue;
             }
             locals.insert(key);
@@ -126,7 +152,7 @@ impl<'ast> Unit<'ast, '_> {
                 ssa.put(key, empty);
             }
         }
-        if node.is_none() && self.shared.is_none() {
+        if module && self.shared.is_none() {
             // The importer supplies these bindings before executing source.
             for key in ["__name__", "__package__", "__file__"] {
                 let op = self.module_constant(key).unwrap();
@@ -146,16 +172,21 @@ impl<'ast> Unit<'ast, '_> {
             namespace: None,
             loops: vec![],
         };
-        if let Some(f) = node
-            && (f.is_async()
-                || f.parameters()
-                    .items()
-                    .iter()
-                    .any(|p| p.is_vararg() || p.is_kwarg()))
+        if matches!(code,Code::Function(f) if f.is_async())
+            || code
+                .parameters()
+                .is_some_and(|args| args.items().iter().any(|p| p.is_vararg() || p.is_kwarg()))
         {
             lower.unsupported(loc, "async or variadic function entry");
         }
-        lower.suite(suite);
+        match code {
+            Code::Module(suite) => lower.suite(suite),
+            Code::Function(f) => lower.suite(f.body()),
+            Code::Lambda(node) => {
+                let value = lower.expr(node.body());
+                lower.ssa.terminate(Term::Return(value), span(node.body()));
+            }
+        }
         if lower.ssa.current.is_some() {
             let value = lower.ssa.emit(Op::None, &[], loc);
             lower.ssa.terminate(Term::Return(value), loc);
@@ -261,24 +292,27 @@ impl<'ast> Lower<'_, 'ast, '_> {
             .iter()
             .map(|d| self.expr(d.expression()))
             .collect();
-        let defaults: Vec<_> = f
-            .parameters()
-            .items()
-            .iter()
-            .filter_map(|p| p.default())
-            .map(|v| self.expr(v))
-            .collect();
+        let (id, mut v) = self.define(Code::Function(f), qualified, at);
+        for d in decorators.into_iter().rev() {
+            v = self.ssa.emit(Op::Call, &[d, v], at);
+        }
+        (id, v)
+    }
+
+    fn define(&mut self, code: Code<'ast>, name: Symbol, at: Span) -> (Func, Value) {
+        let mut defaults = vec![];
+        if let Some(parameters) = code.parameters() {
+            for expr in parameters.items().iter().filter_map(|p| p.default()) {
+                defaults.push(self.expr(expr));
+            }
+        }
         let id = Func::at(
             self.unit.ir.modules[&self.unit.module_name].init.index()
                 + self.unit.definitions.len()
                 + 1,
         );
-        self.unit.definitions.push((f, qualified));
-        let mut v = self.ssa.emit(Op::Function(id), &defaults, at);
-        for d in decorators.into_iter().rev() {
-            v = self.ssa.emit(Op::Call, &[d, v], at);
-        }
-        (id, v)
+        self.unit.definitions.push((code, name));
+        (id, self.ssa.emit(Op::Function(id), &defaults, at))
     }
 
     fn truth(&mut self, v: Value, at: Span) -> Value {

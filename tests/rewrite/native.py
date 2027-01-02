@@ -22,6 +22,28 @@ def lines(*rows):
 
 
 SAME = {
+    "lambda-default": """
+        x = 7
+        def side(n):
+            print(n)
+            return n
+        f = lambda a=side(3), *, y=side(x): a+y+x
+        x = 20
+        print(f(), f(6,y=1), (lambda: x)())
+    """,
+    "lambda-decorator": """
+        def tag():
+            return lambda obj: obj
+        @tag()
+        def twice(x):
+            return x + x
+        print(twice(7), tag()(twice)(8))
+    """,
+    "lambda-choice": """
+        fs = [lambda a: a+1, lambda b: b*2, lambda c: 3-c]
+        for fn in fs:
+            print(fn(7), fn(1))
+    """,
     "choice-identity": """
         def f():return 1
         def g():return 2

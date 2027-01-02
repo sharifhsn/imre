@@ -1,0 +1,98 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "d87cdd9efef3aedcb612eb5c42f3c79eae445431915af8c429f46e863d75a5b9",
+    "after": "215848f7f1f526014bbe91725e5f40e92dc34eb27dc94266c6c3d90d02335070"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    4
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=392/12361 blocks=2092 calls=1933 slots=14267 issues=954",
+      "diagnostics": "a5c577fed2fa8b01c5015ebd7eac2c61bd2e7749a2eadc9472f44034655959f8",
+      "dump": "f0d6fc2d0cc2b98b27e61ae7b993a1cc55a9edde5782a398d88f047e3189e20e",
+      "dump_bytes": 82011420,
+      "values": {
+        "rows": 46091,
+        "function_guards": 105,
+        "bottom": 2749,
+        "bottom_keys": "c94a74ffa39793d0e88d982af71fd6cb72da114376188dee20ece4a10985991c",
+        "unbounded": 3282,
+        "unbounded_keys": "772351d50e4007c8b05fdc6985f6858a335e9121bb8cd275ccaf5a9fc00c3ea6"
+      },
+      "statistics": "{ transfers: 3977, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 60431, subscriptions: 40667, widenings: 16, peak_queue: 250 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=392/12361 blocks=2355 calls=1933 slots=14341 issues=977",
+      "diagnostics": "d493c3b3ba0e9d4487e05265c52310892d25570ad0ea93427e47285f74c2524e",
+      "dump": "e82145bd9a480d2c63f18d63c254cdd57f51d6a1d1d7c7da4f8d15896782ee42",
+      "dump_bytes": 82380054,
+      "values": {
+        "rows": 46533,
+        "function_guards": 105,
+        "bottom": 2775,
+        "bottom_keys": "241ad5f395456addeb7f77aaf9347f516298bffe07c6d1a5aa09c2bc2d161fae",
+        "unbounded": 3302,
+        "unbounded_keys": "c2346752d5519405e69a43e5eca60e5adf2e3c9c87673ba1c3095cbd4fd47950"
+      },
+      "statistics": "{ transfers: 4365, preliminary_transfers: 0, bounded_values: 0, bounded_results: 0, bounded_elements: 0, bounded_builders: 0, changes: 61015, subscriptions: 41053, widenings: 16, peak_queue: 251 }"
+    }
+  },
+  "stdlib": {
+    "source_files": 1050,
+    "source_digest": "540b2a0690a44653568b1b491dfc2d4acaa0256795450f83264692f7de1cb563",
+    "distributions": []
+  },
+  "mode": "diagnostic inventory",
+  "changes": {
+    "distinct_before": 901,
+    "distinct_after": 924,
+    "unchanged_distinct": 900,
+    "disappeared": {
+      "<stdlib>/pathlib/__init__.py:30:5: Imre: unresolved attribute `PathInfo` in pathlib": 1
+    },
+    "appeared": {
+      "<stdlib>/_pydatetime.py:2527:10: Imre: constructor arguments without initializer": 1,
+      "<stdlib>/ast.py:591:8: Imre: unresolved attribute `dims` in ast": 1,
+      "<stdlib>/ast.py:604:13: Imre: unresolved global `mod` in ast": 1,
+      "<stdlib>/glob.py:290:19: Imre: unresolved Binary(Or) in glob": 1,
+      "<stdlib>/glob.py:290:33: Imre: unresolved attribute `O_DIRECTORY` in glob": 1,
+      "<stdlib>/logging/__init__.py:256:8: Imre: unresolved attribute `register_at_fork` in logging": 1,
+      "<stdlib>/pathlib/__init__.py:1207:8: Imre: unresolved attribute `symlink` in pathlib": 1,
+      "<stdlib>/pathlib/__init__.py:1223:8: Imre: unresolved attribute `link` in pathlib": 1,
+      "<stdlib>/pathlib/__init__.py:49:20: Imre: unresolved global `Sequence` in pathlib": 1,
+      "<stdlib>/pathlib/__init__.py:970:8: Imre: unresolved attribute `readlink` in pathlib": 1,
+      "<stdlib>/pathlib/_os.py:375:8: Imre: unresolved attribute `st_flags` in pathlib._os": 1,
+      "<stdlib>/pathlib/_os.py:380:8: Imre: unresolved attribute `listxattr` in pathlib._os": 1,
+      "<stdlib>/pathlib/_os.py:66:4: Imre: unresolved attribute `copy_file_range` in pathlib._os": 1,
+      "<stdlib>/pathlib/_os.py:87:4: Imre: unresolved attribute `sendfile` in pathlib._os": 1,
+      "<stdlib>/random.py:1008:4: Imre: unresolved attribute `fork` in random": 1,
+      "<stdlib>/shutil.py:381:4: Imre: unresolved attribute `listxattr` in shutil": 1,
+      "<stdlib>/shutil.py:57:21: Imre: unresolved attribute `sendfile` in shutil": 1,
+      "<stdlib>/shutil.py:59:27: Imre: unresolved attribute `copy_file_range` in shutil": 1,
+      "<stdlib>/shutil.py:659:4: Imre: unresolved attribute `st_file_attributes` in shutil": 1,
+      "<stdlib>/shutil.py:804:23: Imre: unresolved attribute `open` in shutil": 1,
+      "<stdlib>/tempfile.py:53:4: Imre: unresolved attribute `O_NOFOLLOW` in tempfile": 1,
+      "<stdlib>/tempfile.py:57:4: Imre: unresolved attribute `O_BINARY` in tempfile": 1,
+      "<stdlib>/tempfile.py:629:24: Imre: unresolved attribute `O_TMPFILE` in tempfile": 1,
+      "<stdlib>/threading.py:1641:4: Imre: unresolved attribute `register_at_fork` in threading": 1
+    },
+    "changed_multiplicity": {}
+  }
+}

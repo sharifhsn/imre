@@ -2,11 +2,12 @@
 //! Each decision consumes the facts of a single immutable revision. Append
 //! new application functions freely, but keep rewritten bodies private
 //! until every site is planned. Then invalidate the old analysis.
-use crate::{Budget, Statistics, adapters, folds, inline, protocols};
+use crate::{Budget, Statistics, adapters, attributes, folds, inline, protocols};
 use imre_analysis::{Analysis, Kind};
 use imre_ir::{Alternative, Body, Builder, Func, Op, VerifiedProgram};
 
 enum Expansion {
+    Attribute(attributes::Attribute),
     Inline(inline::Inline),
     Protocol(protocols::ProtocolUse, protocols::Literals),
     Map(adapters::Map),
@@ -48,6 +49,7 @@ fn batch(
         let file = fun.file;
         let body = fun.body.clone();
         let mut edit = None;
+        let mut copies = None;
         for b in body.blocks().filter(|&b| fr.live(b)) {
             for &v in body.ops(b).iter().rev() {
                 let request = if let Some(constants) = fold {
@@ -56,6 +58,9 @@ fn batch(
                     };
                     stats.expanded_folds += 1;
                     Expansion::Fold(op, constants)
+                } else if let Some(op) = attributes::resolve(fr, &body, v, &mut copies) {
+                    stats.expanded_attributes += 1;
+                    Expansion::Attribute(op)
                 } else if integrate
                     && budget.extra_rows >= 10
                     && let Some(op) = inline::resolve(p, a, f, fr, &body, v)
@@ -89,6 +94,7 @@ fn batch(
                         (b, e.open_operation(b, v)?)
                     };
                     match request {
+                        Expansion::Attribute(op) => op.apply(e, b, exit, loc),
                         Expansion::Inline(op) => op.apply(e, b, exit, loc),
                         Expansion::Protocol(op, k) => op.apply(e, b, exit, k, loc),
                         Expansion::Map(op) => op.apply(e, b, exit, args, loc),

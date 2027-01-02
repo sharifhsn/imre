@@ -1388,3 +1388,33 @@ same time would point routes at operations that became block parameters.
 We re-solve the actual edited graph before picking versions and leave
 already routed calls alone. No condition depends on the helper's name or
 its use as a decorator.
+
+## Observable attribute access
+
+A type checker and a compiler ask different questions about the same
+lookup. Ruff [#32339](https://github.com/astral-sh/ruff/pull/32339)
+uses ordinary lookup for a literal name. [#29233](https://github.com/astral-sh/ruff/pull/29233)
+points out that an annotation is insufficient evidence of initialization.
+The review of [mypy #13544](https://github.com/python/mypy/pull/13544)
+discusses how treating an uncertain type as absent can incorrectly
+eliminate branches. An inferred type can guide the search. Runtime field
+presence, deletion and exceptions must still decide the result.
+
+CPython's [optional lookup](https://github.com/python/cpython/blob/v3.14.5/Objects/object.c#L1324)
+has separate paths for generic storage, classes, modules and custom lookup.
+[#158148](https://github.com/python/cpython/pull/158148) illustrates the
+cost of manufacturing an AttributeError when a fast absence test suffices.
+Imre first represents the full semantics. After normal argument evaluation,
+only the lookup is protected. A getter may raise AttributeError itself or
+observe an enclosing handled exception. A different error must propagate
+with the original caller's locals. A safe fast miss needs a proof that
+no descriptor or hook can run. It cannot follow just from the lack of a
+field in a record.
+
+The copy graph records successful SSA forwarding, including exact tuple
+unpacking. A separate bounded walk can ask for all producers when its
+single-origin query encounters a join. This walk includes currently dead
+predecessors. A later solve can discover a different global binding, so
+a singleton observed in the initial solve is insufficient. Exact str
+literals allow a finite switch without invoking arbitrary equality. Dynamic
+names, custom attribute hooks and open call boundaries remain limitations.

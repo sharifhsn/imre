@@ -145,17 +145,7 @@ fn offset(body: &Body, frame: &Frame, v: Value, root: Site, budget: u8) -> Optio
     let base = |x| offset(body, frame, x, root, budget);
     match body.op(v) {
         Op::Index => (frame.fact(body.args(v)[0]).sites.only() == Some(root)).then_some(ZERO),
-        Op::Project(i) => {
-            let unpack = body.args(v)[0];
-            if !matches!(body.op(unpack), Op::Unpack(_)) {
-                return None;
-            }
-            let tuple = body.args(unpack)[0];
-            if body.op(tuple) != Op::Tuple {
-                return None;
-            }
-            base(*body.args(tuple).get(i as usize)?)
-        }
+        Op::Project(_) => base(body.tuple_input(v)?),
         _ => loops::translate(body, frame, v, base),
     }
 }

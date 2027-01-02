@@ -21,6 +21,30 @@ impl Emit<'_> {
         self.convert(&View::new(binding.ty, code), dst)
     }
 
+    fn missing_on_none(name: &str, op: Op) -> String {
+        let suffix = if matches!(op, Op::Set(_) | Op::Delete(_)) {
+            " and no __dict__ for setting new attributes"
+        } else {
+            ""
+        };
+        format!("'NoneType' object has no attribute '{name}'{suffix}")
+    }
+
+    fn require_receiver(&self, out: &mut String, v: Value, receiver: &View, n: Symbol) {
+        if matches!(self.layout(receiver.ty), Layout::Nullable(_)) {
+            let message = quoted(&Self::missing_on_none(
+                self.p.program.name(n),
+                self.code().op(v),
+            ));
+            writeln!(
+                out,
+                " if (!{}) fail(\"AttributeError\",{message});",
+                receiver.code
+            )
+            .unwrap();
+        }
+    }
+
     fn missing_message(&self, receiver: &View, name: Symbol) -> String {
         let name = self.p.program.name(name);
         let program = self.p.program;
@@ -178,7 +202,12 @@ impl Emit<'_> {
                 return Ok(());
             }
             MissingAttribute(n) => {
-                let message = quoted(&self.missing_message(&args[0], *n));
+                self.require_receiver(out, v, &args[0], *n);
+                let message = if args[0].ty == Ty::NONE {
+                    quoted(&Self::missing_on_none(text(*n), self.code().op(v)))
+                } else {
+                    quoted(&self.missing_message(&args[0], *n))
+                };
                 writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
                 return Ok(());
             }
@@ -223,18 +252,7 @@ impl Emit<'_> {
             }
             Lookup { name, candidates } => {
                 let receiver = &args[0];
-                if matches!(self.layout(receiver.ty), Layout::Nullable(_)) {
-                    let message = quoted(&format!(
-                        "'NoneType' object has no attribute '{}'",
-                        text(*name)
-                    ));
-                    writeln!(
-                        out,
-                        " if (!{}) fail(\"AttributeError\",{message});",
-                        receiver.code
-                    )
-                    .unwrap();
-                }
+                self.require_receiver(out, v, receiver, *name);
                 for &key in candidates {
                     let prefix = if matches!(key, Place::Field(..)) {
                         format!("{}->", receiver.code)
@@ -397,18 +415,7 @@ impl Emit<'_> {
                     Place::Field(c, n) => {
                         let class = text(self.p.program.class(*c).name);
                         let receiver = &args[0];
-                        if matches!(self.layout(receiver.ty), Layout::Nullable(_)) {
-                            let message = quoted(&format!(
-                                "'NoneType' object has no attribute '{}'",
-                                text(*n)
-                            ));
-                            writeln!(
-                                out,
-                                " if (!{}) fail(\"AttributeError\",{message});",
-                                receiver.code
-                            )
-                            .unwrap();
-                        }
+                        self.require_receiver(out, v, receiver, *n);
                         (
                             format!("{}->", receiver.code),
                             "AttributeError",

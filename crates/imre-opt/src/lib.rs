@@ -6,6 +6,7 @@ use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
 mod adapters;
+mod attributes;
 mod bindings;
 mod copies;
 mod expand;
@@ -21,6 +22,7 @@ mod stream;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
+    pub expanded_attributes: usize,
     pub integrated_calls: usize,
     pub expanded_adapters: usize,
     pub expanded_folds: usize,

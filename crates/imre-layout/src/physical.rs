@@ -552,6 +552,21 @@ impl Selector<'_> {
         }
     }
 
+    fn remove_attribute(&self, receiver: Option<Kind>, name: Symbol) -> Result<Action, String> {
+        let key = self.field_for(receiver, Op::Delete(name), name)?;
+        Ok(
+            if !self.a.memory.contains_key(&key)
+                && matches!(key, Place::Field(..) | Place::ClassMember(..))
+            {
+                // Only storage on the target itself can be deleted. Inherited
+                // values and non-data descriptors do not create local fields.
+                Action::MissingAttribute(name)
+            } else {
+                Action::Delete(key)
+            },
+        )
+    }
+
     fn binding(&self, site: Site, kind: Kind) -> Result<Option<Call>, String> {
         let frame = self.a.frame(site.function);
         let mut calls = frame
@@ -708,7 +723,7 @@ impl Selector<'_> {
                     Action::MissingAttribute(n)
                 }
                 (Op::Set(n), _) => Action::Store(self.field_for(Some(kind), op, n)?),
-                (Op::Delete(n), _) => Action::Delete(self.field_for(Some(kind), op, n)?),
+                (Op::Delete(n), _) => self.remove_attribute(Some(kind), n)?,
                 _ => return Err(format!("unsupported {op:?} on alternative {kind:?}")),
             };
             arms.push(Inst {
@@ -867,6 +882,11 @@ impl Selector<'_> {
             {
                 Action::FunctionField(f)
             }
+            Op::Get(n) | Op::Set(n) | Op::Delete(n)
+                if frame.fact(args[0]).kind() == Some(Kind::None) =>
+            {
+                Action::MissingAttribute(n)
+            }
             Op::Get(n)
                 if let Some(k) = frame.fact(args[0]).kind()
                     && imre_analysis::FunctionView::missing(k, self.p.name(n)) =>
@@ -905,7 +925,9 @@ impl Selector<'_> {
                 _ => Action::Load(self.field(site, n)?),
             },
             Op::Set(n) => Action::Store(self.field(site, n)?),
-            Op::Delete(n) => Action::Delete(self.field(site, n)?),
+            Op::Delete(n) => {
+                self.remove_attribute(frame.fact(args[0]).without(Kind::None).kind(), n)?
+            }
             Op::Call
                 if let [target, value] = args
                     && frame.fact(*target).kind() == Some(Kind::Native(Builtin::Int))

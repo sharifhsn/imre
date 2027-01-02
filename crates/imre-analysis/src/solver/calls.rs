@@ -700,21 +700,12 @@ impl Solver<'_> {
                     }
                 }
             }
-            SetAttr | DelAttr if args.len() >= 2 => {
+            SetAttr | DelAttr if args.len() == if b == SetAttr { 3 } else { 2 } => {
                 if let Some(n) = args[1].text() {
-                    for &kind in alternatives(&args[0]) {
-                        if let Kind::Record(c) = kind {
-                            if let Some(value) = args.get(2) {
-                                self.write(Place::Field(c, n), value);
-                            } else {
-                                self.effect(Obs::Delete(Place::Field(c, n)));
-                            }
-                        }
-                    }
-                } else {
-                    self.observe_roots(&args[0], Obs::DynamicWrite);
-                    self.effect(Obs::Opaque);
+                    return self.write_attribute(site, &args[0], n, args.get(2));
                 }
+                self.observe_roots(&args[0], Obs::DynamicWrite);
+                self.effect(Obs::Opaque);
                 Fact::of(Kind::None)
             }
             _ => self.unknown(site, format!("unresolved native call {b:?}")),

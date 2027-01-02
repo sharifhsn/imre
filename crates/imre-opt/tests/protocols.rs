@@ -146,3 +146,40 @@ fn successful_global_store_excludes_only_the_outer_alternative() {
         assert_eq!(actual, expected, "{text}");
     }
 }
+
+#[test]
+fn reflection_selects_the_same_fields_and_reports_the_same_effects() {
+    let (p, a, s) = run(
+        "class C: pass\ndef update(c, flag):\n n='x' if flag else 'y'\n setattr(c,n,7)\n print(hasattr(c,n),getattr(c,n,5))\n delattr(c,n)\nupdate(C(),True)\nupdate(C(),False)",
+    );
+    assert_eq!(s.expanded_attributes, 4);
+    let frame = a.frame(Func::new(0));
+    for key in ["x", "y"] {
+        let slot = Place::Field(imre_ir::Class::at(0), p.names.find(key).unwrap());
+        assert_eq!(a.slot(slot).kind(), Some(Kind::Int));
+        for effect in [
+            Observation::Read(slot),
+            Observation::Write(slot),
+            Observation::Delete(slot),
+        ] {
+            assert!(frame.effects.contains(&effect), "{effect:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unproved_or_oversized_name_set_cannot_exclude_other_bindings() {
+    // A singleton in the first solve does not suffice when a call may
+    // later acquire another target. A parameter is an open SSA boundary.
+    for expr in [
+        "other",
+        "'x' if choose else other",
+        "'a' if choose else 'b' if choose else 'c' if choose else 'd' if choose else 'e' if choose else 'f' if choose else 'g' if choose else 'h' if choose else 'i'",
+    ] {
+        let source = format!(
+            "class C: pass\ndef probe(other,choose):\n name={expr}\n return hasattr(C(),name)\nprint(probe('z',True),probe('z',False))"
+        );
+        let (_, _, stats) = run(&source);
+        assert_eq!(stats.expanded_attributes, 0, "{expr}");
+    }
+}

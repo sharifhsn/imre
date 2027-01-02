@@ -3,15 +3,15 @@
 //! predecessor. Keep those projection points for the solver.
 use super::{Body, Builder, Op, Term, Value};
 
-/// The same copy flow has two uses. During construction guarded
+/// During construction guarded
 /// parameters are definitions and local reads can raise. Later, a
 /// consumer of a successful read can also ask which SSA value it carries.
 /// Edges refer to actual operands, never names or allocation sites.
-struct Copies {
+pub struct CopyFlow {
     heads: Vec<u32>,
     links: Vec<(Value, u32)>,
 }
-impl Copies {
+impl CopyFlow {
     fn new(n: usize) -> Self {
         Self {
             heads: vec![u32::MAX; n],
@@ -37,6 +37,29 @@ impl Copies {
             link = next;
             Some(v)
         })
+    }
+    /// Collect the terminal SSA producers of a successful copy, following
+    /// all edge inputs, even through cycles and unreachable predecessors.
+    /// A bound on examined edges prevents a large merge from turning a
+    /// local query into a traversal of the entire graph at every use.
+    pub fn definitions(&self, value: Value, mut budget: usize) -> Option<Vec<Value>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![value];
+        let mut result = Vec::new();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if self.forwarded(next) {
+                for input in self.inputs(next) {
+                    budget = budget.checked_sub(1)?;
+                    pending.push(input);
+                }
+            } else {
+                result.push(next);
+            }
+        }
+        (!result.is_empty()).then_some(result)
     }
     /// All members of a cycle carry the same value if every external
     /// definition agrees. Multiple origins and unseeded cycles remain
@@ -73,11 +96,34 @@ impl Copies {
 }
 
 impl Body {
+    /// A successful projection from a freshly constructed immutable
+    /// tuple forwards its input. Do not infer this from arity alone.
+    pub fn tuple_input(&self, value: Value) -> Option<Value> {
+        let Op::Project(index) = self.op(value) else {
+            return None;
+        };
+        let unpack = self.args(value)[0];
+        let Op::Unpack(n) = self.op(unpack) else {
+            return None;
+        };
+        let tuple = self.args(unpack)[0];
+        if self.op(tuple) != Op::Tuple || n as usize != self.args(tuple).len() {
+            return None;
+        }
+        self.args(tuple).get(index as usize).copied()
+    }
+
     /// Identity of the value on a successful path in a verified body.
     /// A fact about a narrowed parameter still belongs to that parameter.
     /// The origin alone cannot justify erasing a read or an exception.
     pub fn origins(&self) -> Vec<Value> {
-        let mut copies = Copies::new(self.values().len());
+        self.copy_flow().solve()
+    }
+
+    /// Build only on demand when a consumer needs every reaching
+    /// definition in addition to the canonical identity of each value.
+    pub fn copy_flow(&self) -> CopyFlow {
+        let mut copies = CopyFlow::new(self.values().len());
         for edge in self.edges() {
             for (&v, &param) in self.inputs(edge).iter().zip(self.params(self.target(edge))) {
                 copies.forward(v, param);
@@ -86,9 +132,11 @@ impl Body {
         for v in self.values() {
             if matches!(self.op(v), Op::ReadLocal(_) | Op::ReadName(_)) {
                 copies.forward(self.args(v)[0], v);
+            } else if let Some(input) = self.tuple_input(v) {
+                copies.forward(input, v);
             }
         }
-        copies.solve()
+        copies
     }
 }
 
@@ -133,7 +181,7 @@ impl Builder {
             return Err("invalid source operand".into());
         }
         let guarded = self.keep_predicates(budget.saturating_mul(4))?;
-        let mut copies = Copies::new(n);
+        let mut copies = CopyFlow::new(n);
         for (target, args) in &self.edges {
             for (&v, &param) in args.iter().zip(&self.blocks[target.index()].params) {
                 if !guarded[param.index()] {

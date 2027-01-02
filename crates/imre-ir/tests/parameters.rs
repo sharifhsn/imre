@@ -198,6 +198,13 @@ fn conflicting_seeds_in_a_copy_cycle_remain_distinct() {
         let body = finish(b);
         assert_eq!(body.params(loop_head).len(), if same { 0 } else { 2 });
         assert_eq!(body.term(exit), Term::Return(if same { left } else { a }));
+        if !same {
+            let sources = body.copy_flow();
+            assert!(sources.definitions(a, 3).is_none());
+            let mut defs = sources.definitions(a, 4).unwrap();
+            defs.sort_unstable();
+            assert_eq!(defs, [left, right]);
+        }
     }
 }
 
@@ -219,4 +226,26 @@ fn origins_can_cross_a_checked_read_without_making_it_discardable() {
     assert_eq!(origin[copy.index()], input);
     assert_eq!(body.inst(x).unwind, Unwind::Propagate);
     assert_eq!(body.params(done), [copy]);
+}
+
+#[test]
+fn immutable_tuple_copies_require_matching_unpack_arity_and_input() {
+    for (constructor, n, matches) in [
+        (Op::Tuple, 2, true),
+        (Op::Tuple, 3, false),
+        (Op::List, 2, false),
+    ] {
+        let mut b = Builder::new();
+        let x = b.param(ENTRY, S);
+        let y = b.param(ENTRY, S);
+        let pair = b.emit(ENTRY, constructor, &[x, y], S);
+        let unpack = b.emit(ENTRY, Op::Unpack(n), &[pair], S);
+        let result = b.emit(ENTRY, Op::Project(1), &[unpack], S);
+        b.end(ENTRY, Term::Return(result), S);
+        let body = finish(b);
+        assert_eq!(body.tuple_input(result), matches.then_some(y));
+        let source = if matches { y } else { result };
+        assert_eq!(body.origins()[result.index()], source);
+        assert_eq!(body.copy_flow().definitions(result, 1), Some(vec![source]));
+    }
 }

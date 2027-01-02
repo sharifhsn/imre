@@ -183,48 +183,7 @@ impl Solver<'_> {
                 result
             }
             Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
-            Op::Set(n) | Op::Delete(n) => {
-                for &k in alternatives(&args[0]) {
-                    if self.p.name(n) == "__class__"
-                        || (k.has_name()
-                            && matches!(self.p.name(n), "__name__" | "__qualname__" | "__module__"))
-                    {
-                        return self.unknown(site, "mutation of intrinsic class metadata");
-                    }
-                    let slot = match k {
-                        k if let Some(f) = crate::FunctionView::field(k, self.p.name(n)) => {
-                            if !matches!(k, Kind::Function(_)) {
-                                // A method only forwards reads, never writes.
-                                self.effect(Obs::Raise);
-                                continue;
-                            }
-                            let slot = Place::FunctionField(f, n);
-                            if args.len() == 1 && self.p.name(n) == "__doc__" {
-                                self.out.observed_functions.insert(f);
-                                self.write(slot, &Fact::of(Kind::None));
-                                continue;
-                            }
-                            if let Some(value) = args.get(1) {
-                                self.out.observed_functions.insert(f);
-                                self.observe_roots(value, Obs::Escape);
-                            }
-                            slot
-                        }
-                        Kind::Record(class) => Place::Field(class, n),
-                        Kind::Class(class) => Place::ClassMember(class, n),
-                        Kind::Module(m) if self.p.modules.contains_key(&m) => {
-                            Place::Global(self.p.modules[&m].file, n)
-                        }
-                        _ => continue,
-                    };
-                    if let Some(v) = args.get(1) {
-                        self.write(slot, v);
-                    } else {
-                        self.effect(Obs::Delete(slot));
-                    }
-                }
-                none()
-            }
+            Op::Set(n) | Op::Delete(n) => self.write_attribute(site, &args[0], n, args.get(1)),
             Op::Unary(Unary::Not) => Fact::boolean(args[0].truth().map(|v| !v)),
             Op::Unary(u) if args[0].kind() == Some(Kind::Float) => {
                 Fact::real(args[0].reals.unary(u))
@@ -552,6 +511,55 @@ impl Solver<'_> {
         .project(self.raw_member(c, n), instance)
     }
 
+    pub(super) fn write_attribute(
+        &mut self,
+        site: Site,
+        object: &Fact,
+        n: Symbol,
+        value: Option<&Fact>,
+    ) -> Fact {
+        for &k in alternatives(object) {
+            if self.p.name(n) == "__class__"
+                || (k.has_name()
+                    && matches!(self.p.name(n), "__name__" | "__qualname__" | "__module__"))
+            {
+                return self.unknown(site, "mutation of intrinsic class metadata");
+            }
+            let slot = match k {
+                k if let Some(f) = crate::FunctionView::field(k, self.p.name(n)) => {
+                    if !matches!(k, Kind::Function(_)) {
+                        // A method only forwards reads, never writes.
+                        self.effect(Obs::Raise);
+                        continue;
+                    }
+                    let slot = Place::FunctionField(f, n);
+                    if value.is_none() && self.p.name(n) == "__doc__" {
+                        self.out.observed_functions.insert(f);
+                        self.write(slot, &Fact::of(Kind::None));
+                        continue;
+                    }
+                    if let Some(value) = value {
+                        self.out.observed_functions.insert(f);
+                        self.observe_roots(value, Obs::Escape);
+                    }
+                    slot
+                }
+                Kind::Record(class) => Place::Field(class, n),
+                Kind::Class(class) => Place::ClassMember(class, n),
+                Kind::Module(m) if self.p.modules.contains_key(&m) => {
+                    Place::Global(self.p.modules[&m].file, n)
+                }
+                _ => continue,
+            };
+            if let Some(v) = value {
+                self.write(slot, v);
+            } else {
+                self.effect(Obs::Delete(slot));
+            }
+        }
+        Fact::of(Kind::None)
+    }
+
     pub(super) fn get(&mut self, site: Site, object: &Fact, name: Symbol) -> Fact {
         let mut out = Fact::default();
         let label = self.p.name(name);
@@ -692,7 +700,21 @@ impl Solver<'_> {
             && self.out.value(site).bottom()
             && tags.iter().all(|k| match k {
                 Kind::Class(c) | Kind::Record(c) => {
-                    self.out.hierarchy.order(*c).iter().any(|&base| {
+                    let order = self.out.hierarchy.order(*c);
+                    let declared = order
+                        .iter()
+                        .any(|&base| self.p.class(base).members.contains(&name));
+                    // Undeclared ordinary attributes can be absent on every
+                    // instance. Do not invent a dictionary entry for an
+                    // unsupported runtime descriptor or a dynamic hook.
+                    if !declared {
+                        return !order.is_empty()
+                            && !(label.starts_with("__") && label.ends_with("__"))
+                            && ["__getattr__", "__getattribute__"].into_iter().all(|hook| {
+                                self.out.special(self.p, *c, hook) == crate::Resolution::Absent
+                            });
+                    }
+                    order.iter().any(|&base| {
                         self.p.class(base).members.contains(&name)
                             && self.out.deleted.contains(&Place::ClassMember(base, name))
                     })

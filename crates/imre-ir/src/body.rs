@@ -1,5 +1,6 @@
 use crate::{BlockId, EdgeId, Op, Span, Value};
 mod parameters;
+pub use parameters::CopyFlow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unwind {
@@ -414,25 +415,61 @@ impl Builder {
         result
     }
 
-    pub fn emit(&mut self, b: BlockId, op: Op, args: &[Value], span: Span) -> Value {
-        let unwind = if !op.fallible() {
-            Unwind::Infallible
-        } else if let Some(Expansion {
+    fn inherited_handler(&mut self) -> Option<EdgeId> {
+        let Expansion {
             handler: Some(edge),
             reused,
             ..
-        }) = &mut self.expansion
-        {
-            Unwind::Handler(if !std::mem::replace(reused, true) {
-                *edge
-            } else {
-                let copy = EdgeId::at(self.edges.len());
-                self.edges.push(self.edges[edge.index()].clone());
-                copy
-            })
-        } else {
-            Unwind::Propagate
+        } = self.expansion.as_mut()?
+        else {
+            return None;
         };
+        if !std::mem::replace(reused, true) {
+            return Some(*edge);
+        }
+        let copy = EdgeId::at(self.edges.len());
+        self.edges.push(self.edges[edge.index()].clone());
+        Some(copy)
+    }
+
+    pub fn emit(&mut self, b: BlockId, op: Op, args: &[Value], span: Span) -> Value {
+        let unwind = if op.fallible() {
+            self.inherited_handler()
+                .map_or(Unwind::Propagate, Unwind::Handler)
+        } else {
+            Unwind::Infallible
+        };
+        self.emit_scoped(b, op, args, span, unwind)
+    }
+
+    /// Catch an operation inside an expansion. Keep the caller's active
+    /// exception visible to any implicit calls made by the operation.
+    pub fn catch(
+        &mut self,
+        b: BlockId,
+        op: Op,
+        args: &[Value],
+        span: Span,
+        handler: EdgeId,
+    ) -> Value {
+        self.emit_scoped(b, op, args, span, Unwind::Handler(handler))
+    }
+
+    /// Continue propagation to the handler outside the expansion with a
+    /// distinct edge carrying the original local values.
+    pub fn propagate(&mut self, b: BlockId, value: Value, span: Span) {
+        let handler = self.inherited_handler();
+        self.end(b, Term::Raise { value, handler }, span);
+    }
+
+    fn emit_scoped(
+        &mut self,
+        b: BlockId,
+        op: Op,
+        args: &[Value],
+        span: Span,
+        unwind: Unwind,
+    ) -> Value {
         let v = self.invoke(b, op, args, span, unwind);
         if op.can_observe_context()
             && let Some(error) = self.expansion.as_ref().and_then(|scope| scope.context)

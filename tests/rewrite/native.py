@@ -67,7 +67,8 @@ def widened_calls():
             "def access(obj):return obj.data\n"
             + "".join(
                 f"class A{i}:\n    def __init__(self):self.data={i}\n"
-                f"v{i}=access(A{i}())\n" for i in range(31)
+                f"v{i}=access(A{i}())\n"
+                for i in range(31)
             )
             + "print(v1,v17,v30)\n"
         ),
@@ -86,6 +87,362 @@ def widened_calls():
 
 
 SAME = {
+    "attr-keys-join": """
+        class A:
+            x=12
+            z=33
+        def f(a,flag):
+            n="x" if flag else "z"
+            print(getattr(a,n))
+            print(setattr(a,n,8))
+            print(a.x,a.z)
+            print(delattr(a,n))
+            print(getattr(a,n,70),hasattr(a,n))
+        f(A(),1)
+        f(A(),0)
+    """,
+    "attr-keys-missing": """
+        class A: x=12
+        def work(flag):
+            n="x" if flag else "missing"
+            print(hasattr(A(),n),getattr(A(),n,789))
+            try:
+                print(getattr(A(),n))
+            except AttributeError as exc:
+                print(exc)
+        work(True)
+        work(False)
+    """,
+    "attr-keys-order": """
+        class A: pass
+        def key():
+            print("select")
+            return True
+        def target():
+            print("target")
+            return A()
+        def value():
+            print("rhs")
+            return 4
+        setattr(target(),"n" if key() else "u",value())
+    """,
+    "attr-keys-cyclic": """
+        class T:
+            x=12
+            y=19
+        def use(a):
+            s,t="x","y"
+            for i in range(6):
+                print(getattr(a,s),getattr(a,t))
+                s,t=t,s
+        use(T())
+    """,
+    "attr-keys-variants": """
+        class A:
+            @property
+            def x(self):
+                return "hello"
+            @property
+            def y(self):
+                raise AttributeError("unavailable")
+        def work(n):
+            key="x" if n==0 else "y" if n==1 else "x"
+            print(getattr(A(),key,"away"),hasattr(A(),key))
+        work(0)
+        work(1)
+        work(2)
+    """,
+    "attr-keys-published": """
+        class A: pass
+        def assign(n):
+            name="foo" if n else "bar"
+            a=A()
+            setattr(a,name,31)
+            print(getattr(a,name),hasattr(a,"foo"),hasattr(a,"bar"))
+        assign(True)
+        assign(False)
+    """,
+    "attr-reflect-absent-deletion": """
+        class Base: x=7
+        class Child(Base): pass
+        a=Child()
+        try: delattr(a,"x")
+        except AttributeError as e: print(e)
+        try: delattr(Child,"x")
+        except AttributeError as e: print(e)
+        try: delattr(Child,"never")
+        except AttributeError as e: print(e)
+        print(a.x)
+    """,
+    "attr-reflect-null": """
+        for test in range(2):
+            try:
+                print(hasattr(None,"z"),getattr(None,"z",5))
+                if test: setattr(None,"z",7)
+                else: delattr(None,"z")
+            except AttributeError as e:
+                print(e)
+    """,
+    "attr-reflect-sometimes": """
+        class Box: pass
+        def work(show):
+            box=Box()
+            if show: box.value=5
+            print(hasattr(box,"value"),getattr(box,"value",8)+2)
+        work(True)
+        work(False)
+    """,
+    "attr-reflect-absent-number": """
+        class C: pass
+        print(getattr(C(), "missing", 8)+2)
+    """,
+    "attr-reflect-closure": """
+        def make(msg):
+            def f(): return msg
+            setattr(f,"tag",msg)
+            return f
+        a=make("first")
+        b=make("second")
+        print(getattr(a,"tag"),getattr(b,"tag"),a(),b())
+        delattr(a,"tag")
+        print(hasattr(a,"tag"),hasattr(b,"tag"))
+    """,
+    "attr-reflect-rebind": """
+        def lookup(obj,name,default):
+            return 51
+        class A:
+            x=8
+            def __str__(self):
+                global getattr
+                getattr=lookup
+                return "swap"
+        a=A()
+        print(getattr(a,"x",3))
+        print(a)
+        print(getattr(a,"x",3))
+    """,
+    "attr-reflect-name-reuse": """
+        class A: z=1
+        def check(obj):
+            n="z"
+            print(getattr(obj,n),hasattr(obj,n))
+        check(A())
+    """,
+    "attr-reflect-strict": """
+        class C:
+            @property
+            def read(self):
+                raise AttributeError("property message")
+        try:
+            getattr(C(),"read")
+        except AttributeError as exc:
+            print(exc)
+    """,
+    "attr-reflect-locals": """
+        class C:
+            @property
+            def x(self):
+                raise IndexError("wrong kind")
+        def body(n):
+            x=n
+            try:
+                x=getattr(C(),"x",n+1)
+            except IndexError as e:
+                print(e,x)
+        body(6)
+    """,
+    "attr-reflect-readonly": """
+        class A:
+            @property
+            def x(self):
+                return 1
+        a=A()
+        try:
+            setattr(a,"x",3)
+        except AttributeError as e:
+            print(e)
+        try:
+            delattr(a,"x")
+        except AttributeError as e:
+            print(e)
+        print(getattr(a,"x"))
+    """,
+    "attr-reflect-never-evaluates": """
+        class Box:
+            @property
+            def val(self):
+                return False
+        print(hasattr(Box(),"val"),getattr(Box(),"val",True))
+    """,
+    "attr-reflect-get-multi": """
+        class A:
+            def __init__(self): self.x=4
+        class B: pass
+        def choose(flag):
+            a=A() if flag else B()
+            print(getattr(a,"x",None),hasattr(a,"x"))
+        choose(True)
+        choose(False)
+    """,
+    "attr-reflect-static": """
+        class A:
+            prefix = 5
+        a = A()
+        print(getattr(a, "prefix"), hasattr(a, "prefix"))
+        print(hasattr(a, "x"), getattr(a, "x", 88))
+        print(setattr(a, "x", 7), a.x, hasattr(a, "x"))
+        print(delattr(a, "x"), hasattr(a, "x"), getattr(a, "x", -2))
+    """,
+    "attr-reflect-alias": """
+        assign = setattr
+        get = getattr
+        delit = delattr
+        def install(f, value):
+            key = "tag"
+            assign(f, key, value)
+            print(get(f, key))
+            delit(f, key)
+            print(hasattr(f, key))
+        def task(): pass
+        install(task, 13)
+    """,
+    "attr-reflect-absent": """
+        class A: pass
+        a = A()
+        print(hasattr(a, "missing"), getattr(a, "missing", 12))
+        try:
+            getattr(a, "missing")
+        except AttributeError as e:
+            print(e)
+    """,
+    "attr-reflect-required": """
+        def f(): pass
+        print(getattr(f, "__name__"), hasattr(f, "key"))
+        try:
+            getattr(f,"key")
+        except AttributeError as e:
+            print(e)
+        setattr(f,"key","abc")
+        print(hasattr(f,"key"),getattr(f,"key",0),f.key)
+        delattr(f,"key")
+        print(getattr(f,"key","no"),hasattr(f,"key"))
+    """,
+    "attr-reflect-bound": """
+        class T:
+            def m(self): return 7
+        setattr(T.m, "tag", 3)
+        f = T().m
+        print(getattr(f, "tag"),hasattr(f, "tag"),getattr(T(),"m")())
+        try:
+            setattr(f,"tag",4)
+        except AttributeError as e:
+            print(e)
+        print(T.m.tag)
+    """,
+    "attr-reflect-class": """
+        class Base: x = 3
+        class Child(Base): pass
+        print(getattr(Child, "x"),hasattr(Child,"x"))
+        setattr(Child, "x", 4)
+        print(Child().x,getattr(Child, "x",5))
+        delattr(Child,"x")
+        print(getattr(Child,"x"),hasattr(Child(), "x"))
+    """,
+    "attr-reflect-property": """
+        class A:
+            def __init__(self):
+                self.n=4
+            @property
+            def x(self):
+                self.n+=1
+                print("get",self.n)
+                return self.n
+            @x.setter
+            def x(self,v):
+                self.n=v
+                return 0
+            @x.deleter
+            def x(self):
+                self.n=0
+                return 0
+        a=A()
+        print(hasattr(a,"x"),getattr(a,"x",9))
+        print(setattr(a,"x",27),getattr(a,"x"))
+        print(delattr(a,"x"),a.n)
+    """,
+    "attr-reflect-raises": """
+        class A:
+            @property
+            def x(self):
+                print("hidden")
+                raise AttributeError("empty")
+            @property
+            def y(self):
+                raise ValueError("wrong error")
+        a=A()
+        print(getattr(a,"x",5),hasattr(a,"x"))
+        try:
+            print(getattr(a,"y",8))
+        except ValueError as e:
+            print(e)
+        try:
+            print(hasattr(a,"y"))
+        except ValueError as e:
+            print(e)
+    """,
+    "attr-reflect-context": """
+        import sys
+        class C:
+            @property
+            def test(self):
+                print(sys.exception())
+                raise AttributeError("handled")
+        try:
+            raise ValueError("kept")
+        except ValueError:
+            print(getattr(C(),"test",3),hasattr(C(),"test"),sys.exception())
+    """,
+    "attr-reflect-once": """
+        class C:
+            @property
+            def x(self):
+                print("read")
+                return 5
+        def base():
+            print("base")
+            return C()
+        def value():
+            print("default")
+            return 3
+        print(getattr(base(),"x",value()))
+    """,
+    "attr-reflect-default-error": """
+        class C:
+            @property
+            def x(self):
+                print("unreachable")
+                return 5
+        def arg():
+            raise AttributeError("raised in argument")
+        try:
+            print(getattr(C(),"x",arg()))
+        except AttributeError as err:
+            print(err)
+    """,
+    "attr-reflect-shadow": """
+        def f(): pass
+        def getattr(obj,key,default):
+            return 3
+        print(getattr(f,"x",7),hasattr(f,"x"))
+    """,
+    "attr-reflect-unicode": """
+        class C: pass
+        c = C()
+        setattr(c,"not λ",5)
+        print(hasattr(c,"not λ"),getattr(c,"not λ"))
+        delattr(c,"not λ")
+        print(hasattr(c,"not λ"))
+    """,
     **widened_calls(),
     "doc-module-builtin": """
         "module source"
@@ -7118,9 +7475,17 @@ CASES = {
     "class-conditional-other": (SAME["class-conditional"], ("other",), None),
     "class-condition-method-other": (SAME["class-condition-method"], ("other",), None),
     "class-local-fallback-other": (SAME["class-local-fallback"], ("other",), None),
-    "class-condition-closure-other": (SAME["class-condition-closure"], ("other",), None),
+    "class-condition-closure-other": (
+        SAME["class-condition-closure"],
+        ("other",),
+        None,
+    ),
     "class-combination-other": (SAME["class-combination"], ("other",), None),
-    "class-conditional-delete-other": (SAME["class-conditional-delete"], ("other",), None),
+    "class-conditional-delete-other": (
+        SAME["class-conditional-delete"],
+        ("other",),
+        None,
+    ),
     "class-failure-other": (SAME["class-failure"], ("other",), None),
     "tuple-format-choice-other": (SAME["tuple-format-choice"], ("other",), None),
     "type-wide-range-cursor": (
@@ -7133,7 +7498,9 @@ CASES = {
             except ValueError: print("zero")
         """,
         (),
-        lines(*[("range_iterator",),("range_iterator",),("zero",),("range_iterator",)]),
+        lines(
+            *[("range_iterator",), ("range_iterator",), ("zero",), ("range_iterator",)]
+        ),
     ),
     "table-float-wide": (
         """
@@ -7451,36 +7818,52 @@ CASES = {
     ),
 }
 ERRORS = {
-    "descriptor-class-raw-call": ("""
+    "descriptor-class-raw-call": (
+        """
         def f(cls):
             return cls
         raw = classmethod(f)
         raw()
-    """, "TypeError"),
-    "power-zero-negative": ("""
+    """,
+        "TypeError",
+    ),
+    "power-zero-negative": (
+        """
         x=-0.0
         print(x**-0.5)
-    """, "ZeroDivisionError"),
-    "power-finite-overflow": ("""
+    """,
+        "ZeroDivisionError",
+    ),
+    "power-finite-overflow": (
+        """
         print(1e-200**-2.0)
-    """, "OverflowError"),
-    "index-shrunk-inside-call": ("""
+    """,
+        "OverflowError",
+    ),
+    "index-shrunk-inside-call": (
+        """
         def shrink(b):
             b.pop()
         def last(a):
             shrink(a)
             return a[1]
         print(last([3,7]))
-    """, "IndexError"),
-    "index-assign-after-shrink": ("""
+    """,
+        "IndexError",
+    ),
+    "index-assign-after-shrink": (
+        """
         def shrink(b):
             b.pop()
         a=[1,2]
         shrink(a)
         a[-2]=9
         print(a[-1])
-    """, "IndexError"),
-    "index-unpack-alias": ("""
+    """,
+        "IndexError",
+    ),
+    "index-unpack-alias": (
+        """
         def resize(a):
             a.append(5)
         a=[3,4]
@@ -7488,13 +7871,18 @@ ERRORS = {
         resize(b)
         x,y=a
         print(x,y)
-    """, "ValueError"),
-    "index-common-min-error": ("""
+    """,
+        "ValueError",
+    ),
+    "index-common-min-error": (
+        """
         def read(a):
             return a[-3]
         print(read([1,2,3]))
         print(read([7,8]))
-    """, "IndexError"),
+    """,
+        "IndexError",
+    ),
     "dict-view-mutation": (
         """
         d={1:10,2:20}

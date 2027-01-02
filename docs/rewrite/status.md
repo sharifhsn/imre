@@ -1100,3 +1100,23 @@ under ASan and UBSan, including named argument side effects, mutation
 through aliases, exceptions, and a newly discovered global writer during
 string conversion. The 14 application binaries matched the previous
 checkpoint byte for byte.
+
+## Reflective operations with a closed set of names
+
+`getattr`, `hasattr`, `setattr` and `delattr` use the same semantic
+operations, accessors, function storage, and observable effects as direct
+access. Literal alternatives use at most eight names and inspect up to
+64 incoming copy edges. Missing attributes, inheritance and caller
+exception state have differential coverage. Open strings and arbitrary
+attribute hooks are still unsupported.
+
+A first sanitizer run failed on names swapped by tuple assignment. The
+copy graph now handles an exact tuple projection and shares the same
+proof with integer update analysis. 31 fixtures passed against CPython
+3.14.5 under ASan and UBSan at O0 and O3 with both policies. All 224
+rewrite Rust tests and strict Clippy passed. Twelve of the fourteen
+application binaries were unchanged. The only change to the generated
+Go source in both modes was the Python 3.14 diagnostic for writing a
+field on None. Both executables returned 3162. The
+[Black graph](../../benchmarks/rewrite/README.md#attribute-lookup-on-the-black-import-graph)
+has 977 diagnostics and exposes unresolved platform capabilities.

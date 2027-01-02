@@ -970,3 +970,46 @@ Executable sizes stayed at 35,352 and 30,048 bytes. The CPU 4 trials
 overlapped compiler profiles on separate cores. The CPU 3 repetition
 used the same compiler, after the profiles finished. Compare only within
 each interleaved experiment.
+
+### N-body and exposed numerical costs
+
+Place the unmodified Codon `bench/codon/nbody.py` at
+`$APPS/nbody/python.py`. Its SHA-256 is
+`e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d`.
+Use the tool versions and old native compiler from the first native
+comparison above. For each size run the following on one CPU.
+
+```sh
+taskset -c 4 python3.14 -B benchmarks/integer_modes.py --apps "$APPS" \
+    --case nbody --rounds 18 --nbody-steps "$STEPS" --compiler "$OLD" \
+    --runtime "$RUNTIME" --clang "$CLANG" --codon "$CODON" --time "$TIMER" \
+    --output "$BASE"
+taskset -c 4 python3.14 -B benchmarks/rewrite/compare.py --base "$BASE" \
+    --case nbody --rounds "$ROUNDS" --apps "$APPS" --compiler "$NEW" \
+    --clang "$CLANG" --time "$TIMER" --output "$OUT"
+```
+
+Use 10,000 steps and 30 rounds for `nb-std` and `nb-ordered`, then
+200,000 steps and 24 rounds for `nb-long` and `nb-ordered-long`.
+Add `--skip-instructions` to the first command for the long run.
+The candidate is the first working insertion-order implementation.
+Both energy lines match CPython 3.14.5 exactly, including the final
+−0.16901644126443113 and −0.16908371256964036 respectively. The
+CPython process probes took 0.06 and 0.88 seconds. The last line of
+the application reports execution time. Medians below are milliseconds,
+with process and in-program times separated by a slash.
+
+| Steps | Policy | Saved Imre | Candidate | Codon | Wins vs Codon |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 10,000 | Python | 4.796 / 2.582 | 4.817 / 3.190 | 9.324 / 2.972 | 30 / 9 |
+| 10,000 | wrap64 | 4.623 / 2.506 | 4.637 / 3.096 | 9.222 / 2.829 | 30 / 5 |
+| 200,000 | Python | 54.093 / 51.288 | 63.674 / 61.279 | 65.953 / 58.023 | 19 / 4 |
+| 200,000 | wrap64 | 53.353 / 50.501 | 62.944 / 60.803 | 65.421 / 57.706 | 20 / 5 |
+
+The startup advantage masks a loop regression. At 200,000 steps the
+saved implementation won 24/24 execution pairs in Python mode and
+23/24 in wrap64. At 10,000 steps guest instructions were 25,269,267
+and 25,052,323. The saved compiler used 20,656,457 and 20,656,487.
+The portable Codon profiling build used 36,522,949. Native Codon
+supplied the timed results. Candidate binaries measured 26,128 and
+25,536 bytes, with RSS probes of 1,280 and 1,152 KiB.

@@ -749,3 +749,21 @@ eligibility before key conversion. A huge integer cannot match a word,
 a fractional float cannot match an integer, and only zero and one
 can match a boolean. This also avoids turning a miss into a conversion
 exception.
+
+### Live ordered mappings
+
+[CPython 6827](https://github.com/python/cpython/pull/6827) tests
+iteration in both directions. A set comparison alone misses broken order.
+The [3.14.5 cursor implementation](https://github.com/python/cpython/blob/v3.14.5/Objects/dictobject.c#L4910-L5660)
+tracks an entry position independently of the initial size and distinguishes
+an invalidated iterator from one already exhausted. The tests change
+values in place, reinsert after clear, grow the table before the first
+pull and retain a cursor beyond its creating function.
+[CPython 163008](https://github.com/python/cpython/pull/163008) examines
+when direct bulk access is safe. Keep the ordinary cursor around callback
+boundaries where mutation remains possible.
+[Julia 63809](https://github.com/JuliaLang/julia/pull/63809) discusses the
+costs of maintaining order for misses and removal. In a closed program
+a dictionary used only for lookup needs no secondary index. Choose once
+after joining aliases. Retain a common probe and equality rule so layout
+selection cannot change numeric membership.

@@ -38,7 +38,7 @@ impl Modules {
                 | Range(t)
                 | Step(t)
                 | Iterator { item: t, .. } => *t == Ty::INTEGER,
-                Dict(k, v) => *k == Ty::INTEGER || *v == Ty::INTEGER,
+                Dict(k, v, _) => *k == Ty::INTEGER || *v == Ty::INTEGER,
                 _ => false,
             };
         }
@@ -180,6 +180,12 @@ impl Modules {
             let def = match layout {
                 None | Erased | Unbound | Argv => "uint8_t".into(),
                 Frozen(payload) | Target(_, payload) => t(*payload),
+                DictView {
+                    table,
+                    identity: false,
+                    ..
+                } => t(*table),
+                DictView { identity: true, .. } => format!("struct obj_{id} *"),
                 Word => "word".into(),
                 Integer if !self.wide => continue,
                 Integer => "integer".into(),
@@ -264,10 +270,18 @@ impl Modules {
                     }
                     out.push_str("};\n");
                 }
+                DictView {
+                    identity: true,
+                    table,
+                    ..
+                } => writeln!(out, "struct obj_{id} {{ {} table; }};", t(*table)).unwrap(),
                 Iterator { source, .. } => {
                     writeln!(out, "struct obj_{id} {{").unwrap();
                     for (i, &input) in source.inputs().iter().enumerate() {
                         writeln!(out, " {} source{i}; word index{i};", t(input)).unwrap();
+                        if p.types.get(input).mapping() {
+                            writeln!(out, " word size{i};").unwrap();
+                        }
                     }
                     if let Traversal::Enumerate { counter, .. } = source {
                         writeln!(out, " {} count;", t(*counter)).unwrap();
@@ -356,16 +370,33 @@ fn table(out: &mut String, id: &str, layout: &Layout) -> ResultC<()> {
     // A zero in a packed bucket marks an empty bucket. The real zero
     // has one separate membership bit. It never needs probing or moving.
     let packed = occupancy == Occupancy::ZeroWithSideBit;
-    let (meta, flag, used, mark) = if packed {
-        ("bool has_zero;", "", "key", "")
-    } else {
-        ("", "bool used;", "used", "r->entries[i].used=true;")
+    let ordered = occupancy == Occupancy::Index;
+    let (meta, flag, slot, open) = match occupancy {
+        Occupancy::Flag => (
+            "",
+            "bool used;",
+            "r->entries[i].used ? i : -1",
+            "r->entries[i].used=true;",
+        ),
+        Occupancy::ZeroWithSideBit => ("bool has_zero;", "", "r->entries[i].key ? i : -1", ""),
+        Occupancy::Index => (
+            "word *indices;",
+            "",
+            "r->indices[i]-1",
+            "r->indices[i]=r->n+1; i=r->n;",
+        ),
     };
     let (special_find, special_add, special_clear) = if packed {
         (
             "if (!key) return r->has_zero ? r->cap : -1; if (!r->cap) return -1;",
             "if (!key) { if (!r->has_zero) { r->has_zero=true; ++r->n; } return; }",
             "r->has_zero=false;",
+        )
+    } else if ordered {
+        (
+            "if (!r->n) return -1;",
+            "",
+            "if (r->n) memset(r->indices,0,(size_t)r->cap*sizeof(*r->indices));",
         )
     } else {
         ("if (!r->n) return -1;", "", "")
@@ -393,12 +424,42 @@ fn table(out: &mut String, id: &str, layout: &Layout) -> ResultC<()> {
     } else {
         "heap(bytes)"
     };
+    let count = if ordered { "r->cap-r->cap/3" } else { "r->cap" };
+    let live = if ordered { "r->n" } else { "r->cap" };
+    // An ordered mapping keeps a dense prefix of entries. Only the
+    // bucket-to-entry indices move during rehash. Replacements preserve
+    // the position and the identity of the originally inserted key.
+    let rehash = if ordered {
+        format!(
+            r#"
+    size_t nbytes=bytes_for(r->cap,sizeof(*r->indices));
+    r->indices=atomic_heap(nbytes);
+    memset(r->indices,0,nbytes);
+    if (r->n) memcpy(r->entries,entries,(size_t)r->n*sizeof(*entries));
+    for (word j=0;j<r->n;j++) {{
+        word i=locate_{id}(r,entries[j].key);
+        r->indices[i]=j+1;
+    }}"#
+        )
+    } else {
+        let occupied = if packed { "key" } else { "used" };
+        format!(
+            r#"
+    for (word j=0;j<old;j++) {{
+        if (entries[j].{occupied}) {{
+            word i=locate_{id}(r,entries[j].key);
+            r->entries[i]=entries[j];
+        }}
+    }}"#
+        )
+    };
     writeln!(
         out,
         r#"
 struct entry_{id} {{ {k} key; {field} {flag} }};
 struct obj_{id} {{ word n, cap; struct entry_{id} *entries; {meta} }};
 static inline {id} new_{id}(void) {{ return heap(sizeof(struct obj_{id})); }}
+static inline word slot_{id}({id} r, word i) {{ return {slot}; }}
 static inline word locate_{id}({id} r, {k} key) {{
     bits mask=(bits)r->cap-1;
     bits h=(bits){hash};
@@ -406,43 +467,41 @@ static inline word locate_{id}({id} r, {k} key) {{
     h*=UINT64_C(0xff51afd7ed558ccd);
     h^=h>>33;
     for (bits i=h&mask;;i=(i+1)&mask) {{
-        struct entry_{id} *e=&r->entries[i];
-        if (!e->{used} || ({eq})) return (word)i;
+        word j=slot_{id}(r,(word)i);
+        if (j<0) return (word)i;
+        struct entry_{id} *e=&r->entries[j];
+        if ({eq}) return (word)i;
     }}
 }}
 static inline word find_{id}({id} r, {k} key) {{
     {special_find}
     word i=locate_{id}(r,key);
-    return r->entries[i].{used} ? i : -1;
+    return slot_{id}(r,i);
 }}
 static void grow_{id}({id} r) {{
     word old=r->cap;
     if (old>INT64_MAX/2) fail("MemoryError","table too large");
     struct entry_{id} *entries=r->entries;
     r->cap=old ? old*2 : 8;
-    size_t bytes=bytes_for(r->cap,sizeof(*entries));
+    size_t bytes=bytes_for({count},sizeof(*entries));
     r->entries={alloc};
-    for (word j=0;j<old;j++) {{
-        if (entries[j].{used}) {{
-            word i=locate_{id}(r,entries[j].key);
-            r->entries[i]=entries[j];
-        }}
-    }}
+    {rehash}
 }}
 static inline void insert_{id}({id} r,{k} key{input}) {{
     {special_add}
     if (r->n>=r->cap-r->cap/3) grow_{id}(r);
     word i=locate_{id}(r,key);
-    if (!r->entries[i].{used}) {{
-        r->n++;
+    word found=slot_{id}(r,i);
+    if (found<0) {{
+        {open}
         r->entries[i].key=key;
-        {mark}
-    }}
+        ++r->n;
+    }} else i=found;
     {store}
 }}
 static inline void clear_{id}({id} r) {{
     {special_clear}
-    if (r->n && r->cap) memset(r->entries,0,(size_t)r->cap*sizeof(*r->entries));
+    if (r->n && r->cap) memset(r->entries,0,(size_t)({live})*sizeof(*r->entries));
     r->n=0;
 }}"#
     )

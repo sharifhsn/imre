@@ -91,6 +91,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     }
                     let allocates = inst.allocation == crate::Allocation::Buffer
                         || matches!(inst.action, Action::Iterator | Action::New(..))
+                        || (matches!(inst.action, Action::Member(imre_analysis::Member::View(_)))
+                            && matches!(
+                                p.types.get(inst.ty),
+                                Layout::DictView { identity: true, .. }
+                            ))
                         || matches!(inst.action,Action::Cell if matches!(p.types.get(inst.ty),Layout::Cell(_)))
                         || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target)&&!p.direct_environment(target));
                     if allocates == (inst.allocation == crate::Allocation::None) {
@@ -150,6 +155,17 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || !matches!(p.types.get(inst.ty), Layout::Target(Kind::Member(imre_analysis::Member::Affix(method)),payload) if *payload == Ty::affix_receiver(*method) && *payload == input_type())
                             {
                                 return Err(err("bad bound sequence receiver".into()));
+                            }
+                        }
+                        Action::Member(imre_analysis::Member::View(which)) => {
+                            if args.len() != 1
+                                || body.op(v) != Op::Call
+                                || !matches!(p.types.get(inst.ty), Layout::DictView{table,projection,..}
+                                if projection==which && *table==input_type() && matches!(p.types.get(*table),Layout::Dict(_,_,crate::Order::Insertion)))
+                            {
+                                return Err(err(
+                                    "dictionary view requires a live ordered mapping".into()
+                                ));
                             }
                         }
                         Action::Member(method @ imre_analysis::Member::Affix(direction)) => {
@@ -405,7 +421,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                         continue;
                                     }
                                     Input::Kwargs => {
-                                        let Layout::Dict(key, value) = p.types.get(dst) else {
+                                        let Layout::Dict(key, value, _) = p.types.get(dst) else {
                                             return Err(err(
                                                 "keyword pack needs a dictionary".into()
                                             ));

@@ -291,3 +291,37 @@ tests numerical boundaries against independent reference results.
 samples. The whole-program tests corrupt a conversion proof and require
 rejection, including in wrap64. Native tests compare CPython and the
 independent wrapping answers, including NaN and infinity exceptions.
+
+## Mapping order, projection and cursor lifetime
+
+A dictionary with only scalar probes stores its payload in hash slots.
+Key iteration or a live view requests insertion order on the abstract
+receiver. Layout selection merges this demand across the same alias
+groups that choose key and payload storage. The ordered layout uses
+one-based bucket indices and a packed prefix of entries. Replacement
+updates just the payload. Growth rebuilds the index without moving the
+logical position of an existing key. Clear releases the old storage.
+An empty dictionary can have no entries or buckets allocated.
+
+A view subscribes to the original mapping, including writes through
+aliases and across calls. A keys or values projection uses the existing
+element domain. An items projection constructs a typed pair at a
+separate product site. No projection copies the table. A new view needs
+a separate allocation only if its identity can escape observation
+analysis. A cursor retains the mapping, snapshots its size and owns its
+position. Advancing checks for a size change even after yielding the last
+item. Failure sticks, and reaching the end releases the source so later
+mutation cannot restart the cursor. Direct loops, product adapters and
+materializing consumers use the same entry selection logic.
+
+The zero-length fact used to omit impossible projections is scoped to
+mapping cursors. Applying that rule to all iterables broke the
+`stream-negative` differential case. With no normal result for an
+out-of-range first element, the current solver still needs the induction
+body to supply the result type for subsequent expressions. The eventual
+general solution needs to distinguish absence of a normal continuation
+from an unsatisfied type dependency.
+
+Individual dictionary deletions, the associated order holes and
+mutation checks, reverse iteration and full set operations on views
+remain outside this implementation.

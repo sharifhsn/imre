@@ -41,6 +41,7 @@ impl Groups {
                         | Kind::List
                         | Kind::Set
                         | Kind::Dict
+                        | Kind::DictView(_)
                         | Kind::Range
                         | Kind::Iterator
                 ) {
@@ -209,6 +210,7 @@ impl<'a> Selector<'a> {
             | Kind::List
             | Kind::Set
             | Kind::Dict
+            | Kind::DictView(_)
             | Kind::Step
             | Kind::Member(_) => {
                 let sites = fact.sites.as_slice().ok_or("unbounded storage roots")?;
@@ -291,7 +293,28 @@ impl<'a> Selector<'a> {
             Some(Kind::Dict) => Layout::Dict(
                 self.slot_type(root, Place::Key)?,
                 self.slot_type(root, Place::Element)?,
+                if self
+                    .groups
+                    .members(root)
+                    .iter()
+                    .any(|s| self.a.ordered.contains(s))
+                {
+                    crate::Order::Insertion
+                } else {
+                    crate::Order::Unobserved
+                },
             ),
+            Some(Kind::DictView(projection)) => Layout::DictView {
+                table: self.slot_type(root, Place::IteratorSource)?,
+                projection,
+                item: self.slot_type(root, Place::Element)?,
+                identity: self.groups.members(root).iter().any(|s| {
+                    self.a
+                        .exposure
+                        .get(s)
+                        .is_none_or(|x| x.identity || x.unknown)
+                }),
+            },
             Some(Kind::Range) => {
                 let mut ty = Ty::WORD;
                 if !self.a.policy.wrap() {

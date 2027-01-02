@@ -240,6 +240,12 @@ impl Emit<'_> {
             }
             return Err("comparison requires per-creation callable identity".into());
         }
+        if matches!(op, Is | IsNot)
+            && let (L::DictView { identity: true, .. }, L::DictView { identity: true, .. }) =
+                (left, right)
+        {
+            return Ok(format!("((void*)({a}){symbol}(void*)({b}))"));
+        }
         if equality && (x.ty == Ty::NONE || y.ty == Ty::NONE) {
             let other = if x.ty == Ty::NONE { y } else { x };
             if matches!(self.layout(other.ty), L::Nullable(_)) {

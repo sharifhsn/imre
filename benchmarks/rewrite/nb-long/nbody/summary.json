@@ -1,0 +1,87 @@
+{
+  "args": [
+    "200000"
+  ],
+  "expected": "-0.1690751638285245\n-0.16908371256964036",
+  "cpython": {
+    "wall_s": 0.88,
+    "user_s": 0.88,
+    "sys_s": 0.0,
+    "peak_kib": 7296
+  },
+  "python_source": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+  "codon_source": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+  "native": {
+    "default": {
+      "bytes": 8208816,
+      "sha256": "a4cbd6ad2ba1ef9633883ba9c54fbf3a21deace04664bae5cc80a33e1408cde1",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 9,
+        "int_mul": 0,
+        "int_sub": 1,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.05,
+        "user_s": 0.05,
+        "sys_s": 0.0,
+        "peak_kib": 4384
+      }
+    },
+    "wrap64": {
+      "bytes": 8210224,
+      "sha256": "15be85f11dc2e997f82e13d8520e31de149c6ed3f1a9ae0e86349b5a52c48f02",
+      "ir_calls": {
+        "low_word": 3,
+        "wrap_word": 2,
+        "imre_int_retain": 1,
+        "imre_int_release": 1,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 0,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 8,
+        "int_mul": 0,
+        "int_sub": 1,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.05,
+        "user_s": 0.05,
+        "sys_s": 0.0,
+        "peak_kib": 4260
+      }
+    },
+    "codon": {
+      "bytes": 121256,
+      "sha256": "7d3bbb454137b15acdf605d0124d436c2f2a65c482294bbe71818f4ad202ed4b",
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.05,
+        "sys_s": 0.0,
+        "peak_kib": 7132
+      }
+    },
+    "portable": {
+      "bytes": 104872,
+      "sha256": "0c697642c2d4efb63e5a0145e7ead4634b80d71faa28426869f97c0c914141cd",
+      "process": {
+        "wall_s": 0.06,
+        "user_s": 0.06,
+        "sys_s": 0.0,
+        "peak_kib": 7104
+      }
+    }
+  },
+  "profiles": {},
+  "wrap_wins": 10,
+  "paired_wall_ratio": 0.9965904721236343
+}

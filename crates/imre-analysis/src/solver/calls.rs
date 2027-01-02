@@ -242,6 +242,7 @@ impl Solver<'_> {
                     Fact::object(Kind::Tuple(items.len() as u32), root)
                 }
                 Input::Kwargs => {
+                    self.init_length(root, Some(Interval::point(call.keywords().len() as i64)));
                     for &(key, v) in call.keywords() {
                         let item = self.operand(v);
                         self.write(
@@ -277,6 +278,12 @@ impl Solver<'_> {
         let Some(sites) = target.sites.as_slice() else {
             return Fact::unknown();
         };
+        if let Member::View(view) = m {
+            if !args.is_empty() {
+                return self.unknown(site, "dictionary view expects no arguments");
+            }
+            return self.dict_view(site, view, target);
+        }
         let element = match m {
             Member::Extend if args.len() == 1 => {
                 if args[0].has(Kind::Iterator) {
@@ -463,6 +470,15 @@ impl Solver<'_> {
                         Some(Interval::point(0))
                     };
                     self.init_length(site, n);
+                } else if b == Dict {
+                    self.init_length(
+                        site,
+                        Some(if args.is_empty() {
+                            Interval::point(0)
+                        } else {
+                            Interval::LENGTH
+                        }),
+                    );
                 }
                 if let Some(arg) = args.first() {
                     if arg.has(Kind::Iterator) {

@@ -27,7 +27,18 @@ impl Solver<'_> {
                 Interval::point(self.p.name(text).chars().count() as i64)
             })),
             Some(Kind::Tuple(n)) => Some(Interval::point(i64::from(n))),
-            Some(Kind::Range | Kind::List) => {
+            Some(Kind::DictView(_)) => {
+                let table = self.each(src, Place::IteratorSource);
+                if table.bottom() {
+                    return None;
+                }
+                if table.kind() == Some(Kind::Dict) {
+                    self.cardinality(&table)
+                } else {
+                    Some(Interval::LENGTH)
+                }
+            }
+            Some(Kind::Range | Kind::List | Kind::Dict) => {
                 let n = self.each(src, Place::Length);
                 if n.bottom() {
                     None

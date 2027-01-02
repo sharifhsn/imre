@@ -129,7 +129,14 @@ impl Affix {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProjectionKind {
+    Keys,
+    Values,
+    Items,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Member {
+    View(ProjectionKind),
     Affix(Affix),
     Append,
     Pop,
@@ -157,6 +164,7 @@ pub enum Kind {
     Tuple(u32),
     Slice,
     Dict,
+    DictView(ProjectionKind),
     Cell,
     Argv,
     Class(Class),
@@ -189,6 +197,9 @@ impl Kind {
             Self::Slice => "slice",
             Self::Set => "set",
             Self::Dict | Self::ModuleRegistry => "dict",
+            Self::DictView(ProjectionKind::Keys) => "dict_keys",
+            Self::DictView(ProjectionKind::Values) => "dict_values",
+            Self::DictView(ProjectionKind::Items) => "dict_items",
             Self::Module(_) => "module",
             _ => return None,
         })

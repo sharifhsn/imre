@@ -171,6 +171,8 @@ pub struct Analysis {
     pub hierarchy: crate::Hierarchy,
     pub deleted: BTreeSet<Place>,
     pub frames: Vec<Frame>,
+    /// Mapping allocations whose key order can be observed by a live consumer.
+    pub ordered: BTreeSet<Site>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
     pub projections: BTreeMap<Site, Projection>,
     pub sections: BTreeMap<Site, Section>,
@@ -202,6 +204,7 @@ impl Analysis {
             deleted: BTreeSet::new(),
             calls: crate::CallGraph::default(),
             frames,
+            ordered: BTreeSet::new(),
             adapters: BTreeMap::new(),
             projections: BTreeMap::new(),
             sections: BTreeMap::new(),

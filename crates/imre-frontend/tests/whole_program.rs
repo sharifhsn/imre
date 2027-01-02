@@ -606,7 +606,11 @@ fn packed_arguments_share_one_binding_and_preserve_keyword_order() {
     );
     assert!(matches!(
         plan.types.get(plan.body(call.callee).ty(args[4])),
-        imre_layout::Layout::Dict(imre_layout::Ty::TEXT, imre_layout::Ty::WORD)
+        imre_layout::Layout::Dict(
+            imre_layout::Ty::TEXT,
+            imre_layout::Ty::WORD,
+            imre_layout::Order::Unobserved
+        )
     ));
 }
 
@@ -1168,4 +1172,50 @@ fn floating_recurrence_widens_before_an_unbounded_truncation() {
     let a = solve(&p, Integers::Python);
     assert!(!a.frame(Func::new(1)).result.interval.word());
     assert!(a.stats.transfers < 500);
+}
+
+#[test]
+fn order_and_view_identity_are_independent_storage_observations() {
+    use imre_layout::{Action, Allocation, Layout, Order, Ty};
+    let p = program(
+        "a={1:2}\nb={1:2}\nprint(a[1])\ndef read(d):return list(d.values())[0]\nprint(read(b))\nx=b.keys()\nprint(x is b.keys())",
+    );
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    for order in [Order::Insertion, Order::Unobserved] {
+        assert!(
+            plan.types
+                .lookup(&Layout::Dict(Ty::WORD, Ty::WORD, order))
+                .is_some()
+        );
+    }
+    let mut seen = Vec::new();
+    for frame in plan.bodies.iter().flatten() {
+        for instr in frame.values.iter().flatten() {
+            if let Action::Member(Member::View(kind)) = instr.action {
+                let Layout::DictView { identity, .. } = plan.types.get(instr.ty) else {
+                    panic!()
+                };
+                assert_eq!(*identity, kind == ProjectionKind::Keys);
+                assert_eq!(*identity, instr.allocation != Allocation::None);
+                seen.push(kind);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 3);
+    let instr = plan.bodies[1]
+        .as_mut()
+        .unwrap()
+        .values
+        .iter_mut()
+        .flatten()
+        .find(|x| matches!(x.action, Action::Member(Member::View(_))))
+        .unwrap();
+    instr.action = Action::Member(Member::View(ProjectionKind::Items));
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("ordered mapping")
+    );
 }

@@ -93,7 +93,13 @@ pub enum Layout {
     Slice(Vec<Ty>),
     List(Ty),
     Set(Ty),
-    Dict(Ty, Ty),
+    Dict(Ty, Ty, Order),
+    DictView {
+        table: Ty,
+        projection: imre_analysis::ProjectionKind,
+        item: Ty,
+        identity: bool,
+    },
     Range(Ty),
     Iterator {
         source: Traversal,
@@ -121,6 +127,7 @@ impl Layout {
             Self::List(_) => Kind::List,
             Self::Set(_) => Kind::Set,
             Self::Dict(..) => Kind::Dict,
+            Self::DictView { projection, .. } => Kind::DictView(*projection),
             Self::Range(_) => Kind::Range,
             Self::Record(class) => Kind::Record(*class),
             Self::Iterator { .. } => Kind::Iterator,
@@ -284,20 +291,30 @@ impl Ty {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    Unobserved,
+    Insertion,
+}
 /// Occupancy is part of the storage plan. The implicit zero bucket has
 /// no address and is only legal for a set, never a dictionary value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Occupancy {
     Flag,
     ZeroWithSideBit,
+    Index,
 }
 
 impl Layout {
+    pub fn mapping(&self) -> bool {
+        matches!(self, Self::Dict(..) | Self::DictView { .. })
+    }
     pub fn table(&self) -> Option<(Ty, Option<Ty>, Occupancy)> {
         Some(match *self {
             Self::Set(Ty::WORD) => (Ty::WORD, None, Occupancy::ZeroWithSideBit),
             Self::Set(key) => (key, None, Occupancy::Flag),
-            Self::Dict(key, value) => (key, Some(value), Occupancy::Flag),
+            Self::Dict(key, value, Order::Unobserved) => (key, Some(value), Occupancy::Flag),
+            Self::Dict(key, value, Order::Insertion) => (key, Some(value), Occupancy::Index),
             _ => return None,
         })
     }

@@ -24,6 +24,166 @@ def lines(*rows):
 
 
 SAME = {
+    "view-keyword-order": """
+        def read(**kwargs):
+            for k,v in kwargs.items():print(k,v)
+            return sum(kwargs.values())
+        print(read(z=1, c=2, b=3, a=4))
+    """,
+    "view-alias-empty": """
+        def assign(d):
+            d[3]=4
+        def read(view):
+            for x in view: print(x)
+        d={}
+        v=d.values()
+        read(v)
+        assign(d)
+        read(v)
+        print(list(v)[0])
+    """,
+    "view-zero-dict": """
+        def f():
+            d=dict()
+            for x in d.values():
+                print(x)
+            return len(d)
+        print(f())
+    """,
+    "view-membership": """
+        d={0:"a",2:"b",3:"c"}
+        a=d.keys()
+        b=d.values()
+        c=d.items()
+        print(-0.0 in a, 2 in a, True not in a)
+        print("b" in b, "c" in b,"e" not in b)
+        print((0,"a") in c, (False,"a") in c, (2,"c") not in c, (8,"a") in c, 0 in c)
+        d.clear()
+        print((0,"a") not in c,"a" in b,0 in a)
+    """,
+    "view-same-size": """
+        d={0:2,1:3,2:4}
+        for k in d:
+            print(k)
+            if k==0:
+                d.clear()
+                d[8]=5
+                d[7]=6
+                d[6]=7
+        print(any(d.keys()),all(d.values()),sum(d))
+        for x in d.values():print(x)
+    """,
+    "view-empty": """
+        d={}
+        a=d.keys()
+        b=d.values()
+        c=d.items()
+        print(bool(a),len(b),bool(c),len(list(a)),len(list(b)),len(list(c)))
+        print(1 in a,2 in b,(1,2) in c)
+        for k,v in c: print(1)
+    """,
+    "view-retain-cursor": """
+        d={"x":2,"y":3}
+        it=iter(d.values())
+        a=d.values()
+        d["y"]=4
+        print(sum(it),len(a))
+        d["z"]=6
+        print(sum(it),sum(a),len(a))
+    """,
+    "view-overwrite-grow": """
+        d={1:0,2:0,3:0,4:0,5:0,6:0}
+        for i,v in d.items():
+            print(i,v)
+            d[6]+=1
+        print(d[6])
+    """,
+    "dict-views-live": """
+        d={"b":1,"a":2,"b":3}
+        v=d.values()
+        k=d.keys()
+        it=d.items()
+        print(len(v),bool(it),len(k))
+        for x in v: print(x)
+        d["b"]=4
+        d["c"]=5
+        for x in k: print(x)
+        for x,y in it: print(x,y)
+        print(list(d)[1],list(v)[0],list(k)[2],list(it)[1][1])
+        d.clear()
+        print(bool(v),len(k),len(it))
+        d["z"]=6
+        print(list(v)[0])
+        for a in d: print(a)
+    """,
+    "dict-views-grow": """
+        def fill(d):
+            for i in range(200):
+                d[(i*71)%203]=i
+                if i%3==0:
+                    d[0]=-i
+        d={}
+        view=d.items()
+        fill(d)
+        n=0
+        for i,(k,v) in enumerate(view):
+            if i%10==0: print(i,k,v)
+            n+=k+v
+        print(n,len(d))
+        n=0
+        for x,y in zip(d.keys(),d.values()):
+            n+=(d[x]==y)
+        print(n)
+        a=list(view)
+        d.clear()
+        print(a[34][0],a[150][1],len(view))
+        fill(d)
+        print(len(view),list(view)[34][0],list(view)[150][1])
+    """,
+    "dict-views-identity": """
+        d={0:5}
+        a=d.keys()
+        b=a
+        c=d.keys()
+        print(a is b, a is c, c is not b)
+        x=d.values()
+        print(x is x,x is d.values(),x is a)
+        def f(d): return d.items()
+        print(f(d) is f(d))
+    """,
+    "dict-views-replacement": """
+        d={0:2,1:3,2:4,3:5}
+        for k,v in d.items():
+            print(k,v)
+            d[3]=d[3]+1
+        for i in d.values(): print(i)
+        it=iter(d.keys())
+        for k in it: print(k)
+        d[8]=99
+        for k in it: print(k)
+    """,
+    "dict-views-retained": """
+        def values(d): return d.values()
+        def make(): return values({"a":10,"b":20})
+        v=make()
+        print(len(v))
+        for x in v: print(x)
+        for x in v: print(x)
+    """,
+    "dict-views-alias": """
+        def populate(d):
+            d[8]=4
+            d[9]=3
+        def it(d):
+            return iter(d.values())
+        d={1:2}
+        populate(d)
+        a=it(d)
+        d[1]=-1
+        for v in a: print(v)
+        d[7]=8
+        print(sum(d.values()))
+    """,
     "table-order-independent": """
         def update(s,n):
             if n%2: s.add(0)
@@ -2462,6 +2622,32 @@ CASES = {
     ),
 }
 ERRORS = {
+    "dict-view-mutation": (
+        """
+        d={1:10,2:20}
+        for x in d.values():
+            print(x)
+            d[3]=0
+    """,
+        "RuntimeError",
+    ),
+    "dict-key-mutation": (
+        """
+        a={1:10}
+        for k in a:
+            a[2]=1
+    """,
+        "RuntimeError",
+    ),
+    "dict-view-pre-step": (
+        """
+        d={0:1}
+        x=iter(d.items())
+        d.clear()
+        for k,v in x: print(k,v)
+    """,
+        "RuntimeError",
+    ),
     "float-overflow-trunc": (
         """
         print(int((1e300*1e300)/1e300))

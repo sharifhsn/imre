@@ -57,6 +57,8 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
     if !matches!(
         kind,
         Kind::List
+            | Kind::Dict
+            | Kind::DictView(_)
             | Kind::Range
             | Kind::Tuple(_)
             | Kind::Iterator

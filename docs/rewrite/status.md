@@ -725,3 +725,14 @@ functions out of 12,216. All 102 distinct unsupported literal sites
 disappeared. This still fails analysis. Bytearray, mutable buffers,
 `bytes.maketrans`, class construction, exception handling and other
 dependencies remain open.
+
+### Dictionary views and native N-body
+
+Live keys, values and items projections removed all eleven outstanding
+`values` lookups on the Black entry graph. The same run now reports
+856 issues at 815 distinct sites, with 303 functions reachable out of
+12,216. This measures partial analysis, not a working formatter.
+Unmodified N-body now produces both CPython energy lines at 10,000
+and 200,000 steps. The initial view implementation wins the short process
+measurement against Codon but loses the timed computation. See the
+[comparison and raw samples](../../benchmarks/rewrite/README.md).

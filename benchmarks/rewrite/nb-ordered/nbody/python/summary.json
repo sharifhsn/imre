@@ -1,0 +1,103 @@
+{
+  "case": "nbody",
+  "policy": "python",
+  "expected": "-0.1690751638285245\n-0.16901644126443113",
+  "cpu": [
+    4
+  ],
+  "source": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+  "args": [
+    "10000"
+  ],
+  "compiler": "55483145dcabee6fc749429213f48c96c1b7017a747d388ca07946e906260a85",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 26128,
+    "sha256": "39b10b0d3e472fbbebabc0be0586efca0025a0f318227e751d3462b8bb43793c",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 23,
+      "GC_malloc_atomic": 12,
+      "GC_realloc": 2,
+      "__gmpz_init": 4,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.0,
+    "user_s": 0.0,
+    "sys_s": 0.0,
+    "peak_kib": 1280
+  },
+  "baseline": "504feb967e89627e63a96d0e794246ca7150de1ac85f19c951c3063341b89274",
+  "codon": "7d3bbb454137b15acdf605d0124d436c2f2a65c482294bbe71818f4ad202ed4b",
+  "median": {
+    "wall_ns": {
+      "candidate": 4816964.5,
+      "baseline": 4796436.0,
+      "codon": 9324445.5
+    },
+    "execution_ns": {
+      "candidate": 3189921.5,
+      "baseline": 2582431.0,
+      "codon": 2972245.0
+    }
+  },
+  "profile": {
+    "instructions": 25269267,
+    "observed_calls": {
+      "GC_malloc": 23,
+      "GC_malloc_atomic": 10,
+      "GC_malloc_kind": 36,
+      "GC_realloc": 1
+    },
+    "top_self": [
+      [
+        "main",
+        11851586
+      ],
+      [
+        "0x000000000007dcf0",
+        10502100
+      ],
+      [
+        "pow",
+        2000400
+      ],
+      [
+        "0x0000000000163280",
+        114893
+      ],
+      [
+        "0x000000000000a220",
+        93580
+      ],
+      [
+        "0x000000000000f230",
+        76379
+      ],
+      [
+        "0x0000000000064ff0",
+        55096
+      ],
+      [
+        "0x000000000000ae90",
+        51396
+      ],
+      [
+        "0x000000000000e870",
+        50359
+      ],
+      [
+        "0x0000000000013780",
+        36146
+      ]
+    ]
+  }
+}

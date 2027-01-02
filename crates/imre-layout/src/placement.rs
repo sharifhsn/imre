@@ -30,6 +30,11 @@ impl Budget {
         slots: &BTreeMap<Place, Ty>,
     ) -> Allocation {
         let bytes = match inst.action {
+            Action::Member(imre_analysis::Member::View(_))
+                if matches!(types.get(inst.ty), Layout::DictView { identity: true, .. }) =>
+            {
+                8
+            }
             Action::Iterator => {
                 let Layout::Iterator { source, .. } = types.get(inst.ty) else {
                     return Allocation::Managed;
@@ -124,6 +129,7 @@ impl crate::Plan<'_> {
             | Layout::Float
             | Layout::List(_)
             | Layout::Set(_)
+            | Layout::DictView { .. }
             | Layout::Dict(..) => 8,
             Layout::Integer | Layout::Text | Layout::Bytes => 16,
             _ => return None,

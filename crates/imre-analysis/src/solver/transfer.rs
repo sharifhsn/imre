@@ -275,6 +275,13 @@ impl Solver<'_> {
             Op::Tuple | Op::List | Op::SetLiteral | Op::Dict => {
                 if op == Op::List {
                     self.init_length(site, Some(crate::Interval::point(args.len() as i64)))
+                } else if op == Op::Dict {
+                    let pairs = args.len() as i64 / 2;
+                    // Duplicate literal keys need not extend the dense prefix.
+                    self.init_length(
+                        site,
+                        Some(crate::Interval::new(i64::from(pairs != 0), pairs)),
+                    );
                 }
                 let kind = match op {
                     Op::Tuple => Kind::Tuple(args.len() as u32),
@@ -360,6 +367,7 @@ impl Solver<'_> {
                         self.write(Place::Element(s), v);
                         if args[0].has(Kind::Dict) {
                             self.write(Place::Key(s), &args[1]);
+                            self.resize(s);
                         }
                     } else {
                         self.effect(Obs::Delete(Place::Element(s)));
@@ -384,7 +392,27 @@ impl Solver<'_> {
                     ..Fact::of(Kind::Step)
                 }
             }
-            Op::Ready => Fact::boolean(None),
+            Op::Ready => {
+                // A mapping with no possible entries has no key or payload
+                // type, even when its items view has a product root. Filter
+                // only those cursors. An apparently empty induction range
+                // can still ground the element types of parallel lists until
+                // exceptional exits are modeled in the normal value lattice.
+                if let Some(root) = args[0].sites.only()
+                    && !self.out.adapters.contains_key(&root)
+                {
+                    let source = self.read(Place::IteratorSource(root));
+                    if matches!(source.kind(), Some(Kind::Dict | Kind::DictView(_))) {
+                        let Some(n) = self.cardinality(&source) else {
+                            return Fact::default();
+                        };
+                        if n.max == Some(0) {
+                            return Fact::boolean(Some(false));
+                        }
+                    }
+                }
+                Fact::boolean(None)
+            }
             Op::Item => self.each(&args[0], Place::Element),
             Op::Exception | Op::Sent => self.unknown(site, "unresolved continuation payload"),
             Op::Unsupported(s) => self.unknown(site, format!("unsupported {}", self.p.name(s))),
@@ -400,6 +428,11 @@ impl Solver<'_> {
     }
 
     pub(super) fn items(&mut self, source: &Fact) -> Fact {
+        if source.has(Kind::Dict)
+            && let Some(sites) = source.sites.as_slice()
+        {
+            self.out.ordered.extend(sites);
+        }
         source.items_with(self.out.policy.wrap(), |place| self.read(place))
     }
 
@@ -480,6 +513,9 @@ impl Solver<'_> {
                 }
                 Kind::Set | Kind::List | Kind::Dict => {
                     let method = match label {
+                        "keys" if k == Kind::Dict => Member::View(crate::ProjectionKind::Keys),
+                        "values" if k == Kind::Dict => Member::View(crate::ProjectionKind::Values),
+                        "items" if k == Kind::Dict => Member::View(crate::ProjectionKind::Items),
                         "append" => Member::Append,
                         "pop" => Member::Pop,
                         "add" => Member::Add,

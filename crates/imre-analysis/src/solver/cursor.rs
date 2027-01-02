@@ -6,6 +6,42 @@ use crate::{Adapter, Fact, Interval, Kind, Place, Site};
 use imre_ir::Binary;
 
 impl Solver<'_> {
+    /// A view keeps its mapping alive and reuses its storage. Subscribe
+    /// to the original key and value cells, including future writes.
+    /// Only items() needs a product, with a distinct component per lane.
+    pub(super) fn dict_view(
+        &mut self,
+        site: Site,
+        view: crate::ProjectionKind,
+        target: &Fact,
+    ) -> Fact {
+        use crate::ProjectionKind::*;
+        let Some(roots) = target.sites.as_slice() else {
+            return self.unknown(site, "unbounded view receiver");
+        };
+        self.out.ordered.extend(roots);
+        let source = Fact {
+            sites: target.sites.clone(),
+            ..Fact::of(Kind::Dict)
+        };
+        self.write(Place::IteratorSource(site), &source);
+        let item = match view {
+            Keys => self.each(&source, Place::Key),
+            Values => self.each(&source, Place::Element),
+            Items => {
+                let tuple = site.product();
+                let key = self.each(&source, Place::Key);
+                let value = self.each(&source, Place::Element);
+                self.component(tuple, 0, &key);
+                self.component(tuple, 1, &value);
+                Fact::object(Kind::Tuple(2), tuple)
+            }
+        };
+        self.write(Place::Element(site), &item);
+        self.effect(Obs::Allocate(site));
+        Fact::object(Kind::DictView(view), site)
+    }
+
     pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
         if source.kind() == Some(Kind::Iterator) {
             return source.clone();

@@ -10,6 +10,8 @@ impl Emit<'_> {
         match self.layout(x.ty) {
             Layout::Range(_)
             | Layout::List(_)
+            | Layout::Dict(..)
+            | Layout::DictView { .. }
             | Layout::Tuple(_)
             | Layout::Bytes
             | Layout::Argv => self.length(x).map(Some),
@@ -47,6 +49,11 @@ impl Emit<'_> {
             Layout::List(elem) => {
                 let apply = emit(*elem, format!("({s})->data[i]"))?;
                 writeln!(out, " for(word i=0;i<{};i++) {{ {apply} }}", limit()?).unwrap();
+            }
+            Layout::Dict(..) | Layout::DictView { .. } => {
+                let item = self.mapping_item(x, "i")?;
+                let apply = consume(item, "i")?;
+                writeln!(out, " for (word i=0;i<{};++i) {{ {apply} }}", limit()?).unwrap();
             }
             Layout::Bytes | Layout::Argv => {
                 let apply = if x.ty == Ty::BYTES {

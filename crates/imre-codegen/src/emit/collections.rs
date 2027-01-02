@@ -4,6 +4,7 @@ impl Emit<'_> {
     pub(super) fn length(&self, x: &View) -> ResultC<String> {
         Ok(match self.layout(x.ty) {
             Layout::List(_) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
+            Layout::DictView { .. } => format!("({})->n", self.view_table(x)),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
             Layout::Argv => "((word)im_argc)".into(),
             Layout::Range(n) => {
@@ -82,7 +83,7 @@ impl Emit<'_> {
                             writeln!(out, " insert_{id}({v},{});", self.convert(x, *k)?).unwrap();
                         }
                     }
-                    Layout::Dict(k, a) => {
+                    Layout::Dict(k, a, _) => {
                         writeln!(out, " {v}=new_{id}();").unwrap();
                         for pair in args.as_chunks::<2>().0 {
                             writeln!(
@@ -146,7 +147,7 @@ impl Emit<'_> {
                             self.convert(&View::new(*elem, address), dst.ty)?
                         }
                     }
-                    Layout::Dict(k, val) => {
+                    Layout::Dict(k, val, _) => {
                         let tab = t(src().ty);
                         if let Some(value) = args.get(2) {
                             let key = self.convert(&args[1], *k)?;
@@ -227,6 +228,13 @@ impl Emit<'_> {
         let s = &x.code;
         let params = &args[1..];
         match (self.layout(x.ty), m, params) {
+            (Layout::Dict(_, _, Order::Insertion), Member::View(_), []) => {
+                if matches!(self.layout(dst.ty), Layout::DictView { identity: true, .. }) {
+                    writeln!(out, " {}->table={s};", dst.code).unwrap();
+                    return Ok(dst.code.clone());
+                }
+                return Ok(s.clone());
+            }
             (
                 Layout::Target(_, Ty::TEXT | Ty::BYTES),
                 Member::Affix(direction),
@@ -261,6 +269,57 @@ impl Emit<'_> {
             _ => return Err(format!("unsupported {m:?} on {:?}", self.layout(x.ty))),
         }
         Ok("0".into())
+    }
+
+    /// The view has no copy of the mapping or its entry storage. A
+    /// separate wrapper exists only when two live views can be compared
+    /// by identity. Iteration always resolves the current dense prefix.
+    pub(super) fn view_table(&self, x: &View) -> String {
+        match self.layout(x.ty) {
+            Layout::DictView { identity: true, .. } => format!("({})->table", x.code),
+            _ => x.code.clone(),
+        }
+    }
+
+    pub(super) fn mapping_item(&self, x: &View, index: &str) -> ResultC<View> {
+        use imre_analysis::ProjectionKind::*;
+        let (table, which, item) = match self.layout(x.ty) {
+            Layout::DictView {
+                table,
+                projection,
+                item,
+                ..
+            } => (*table, *projection, *item),
+            Layout::Dict(key, _, _) => (x.ty, Keys, *key),
+            _ => return Err("expected mapping traversal".into()),
+        };
+        let Layout::Dict(key, value, Order::Insertion) = self.layout(table) else {
+            return Err("mapping iteration requires ordered storage".into());
+        };
+        let pos = format!("({})->entries[{index}]", self.view_table(x));
+        let k = View::new(*key, format!("{pos}.key"));
+        let v = View::new(*value, format!("{pos}.value"));
+        Ok(match which {
+            Keys => k,
+            Values => v,
+            Items => {
+                let Layout::Tuple(parts) = self.layout(item) else {
+                    return Err("missing item product".into());
+                };
+                if parts.len() != 2 {
+                    return Err("dictionary item needs a pair".into());
+                }
+                View::new(
+                    item,
+                    format!(
+                        "({}){{.a0={},.a1={}}}",
+                        t(item),
+                        self.convert(&k, parts[0])?,
+                        self.convert(&v, parts[1])?
+                    ),
+                )
+            }
+        })
     }
 
     fn probe(&self, container: &View, stored: Ty, query: &View) -> ResultC<String> {
@@ -325,7 +384,47 @@ impl Emit<'_> {
                 };
                 Ok(format!(r#"(fail("TypeError","{message}"),false)"#))
             }
-            Layout::Dict(k, _) | Layout::Set(k) => {
+            Layout::DictView {
+                table, projection, ..
+            } => {
+                use imre_analysis::ProjectionKind::*;
+                let src = View::new(*table, self.view_table(container));
+                let Layout::Dict(k, v, Order::Insertion) = self.layout(*table) else {
+                    return Err("invalid mapping view".into());
+                };
+                if *k == Ty::ERASED && matches!(projection, Values) {
+                    return Ok("false".into());
+                }
+                match projection {
+                    Keys => self.contains(key, &src),
+                    Values => {
+                        let item = self.mapping_item(container, "pos")?;
+                        let equal = self.compare(Compare::Eq, &item, key)?;
+                        let n = self.length(container)?;
+                        Ok(format!(
+                            "({{ bool hit=false; for(word pos=0;pos<{n};++pos) if({equal}) {{ hit=true;break; }} hit; }})"
+                        ))
+                    }
+                    Items => {
+                        let Layout::Tuple(parts) = self.layout(key.ty) else {
+                            return Ok("false".into());
+                        };
+                        let [a, b] = parts.as_slice() else {
+                            return Ok("false".into());
+                        };
+                        let find =
+                            self.probe(&src, *k, &View::new(*a, format!("({}).a0", key.code)))?;
+                        if *k == Ty::ERASED {
+                            return Ok(format!("(({find})>=0)"));
+                        }
+                        let value = View::new(*v, format!("({})->entries[pos].value", src.code));
+                        let query = View::new(*b, format!("({}).a1", key.code));
+                        let eq = self.compare(Compare::Eq, &value, &query)?;
+                        Ok(format!("({{word pos={find}; pos>=0 && ({eq});}})"))
+                    }
+                }
+            }
+            Layout::Dict(k, _, _) | Layout::Set(k) => {
                 Ok(format!("({}>=0)", self.probe(container, *k, key)?))
             }
             _ => Err(format!(

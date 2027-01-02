@@ -96,6 +96,7 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Expo
                 Some(
                     Kind::Record(_)
                         | Kind::Iterator
+                        | Kind::DictView(_)
                         | Kind::List
                         | Kind::Set
                         | Kind::Dict

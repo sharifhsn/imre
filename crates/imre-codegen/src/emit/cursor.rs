@@ -46,6 +46,10 @@ impl Emit<'_> {
                 .unwrap();
             }
             writeln!(out, " {v}->source{i}={};", self.convert(lane, ty)?).unwrap();
+            if self.layout(ty).mapping() {
+                let source = View::new(ty, format!("{v}->source{i}"));
+                writeln!(out, " {v}->size{i}={};", self.length(&source)?).unwrap();
+            }
         }
         Ok(())
     }
@@ -112,6 +116,16 @@ impl Emit<'_> {
                 } else {
                     writeln!(out, " {s}.start=int_add({s}.start,{s}.step);").unwrap();
                 }
+            }
+            Layout::Dict(..) | Layout::DictView { .. } => {
+                let source = View::new(input, &s);
+                let n = self.length(&source)?;
+                let item = self.mapping_item(&source, &i)?;
+                let next = self.convert(&item, dst.ty)?;
+                writeln!(out,r#" if (!{s}) return step;
+ if (x->size{lane}!={n}) {{ x->size{lane}=-1; fail("RuntimeError","dictionary changed size during iteration"); }}
+ if ({i}>=x->size{lane}) {{ {s}=NULL; return step; }}
+ {v}={next}; ++{i};"#).unwrap();
             }
             Layout::List(elem) => {
                 let next = value(*elem, format!("{s}->data[{i}]"))?;
